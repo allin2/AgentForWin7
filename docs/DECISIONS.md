@@ -5676,3 +5676,12 @@ Claude P2-1、P2-3 已补测试，P2-4 已修复；P2-2 按裁决保留为 K7。
 - 接口：IPC 保持 schemaVersion 9 并严格绑定 `(workspaceId, conversationId)`。新增动作 `a9.conversation.remind.set|cancel|ack` 与 `a9.conversation.wake`，沿用 ADR-0322 的驻留工作区范围解析；`scope.conversationId` 必须等于 `payload.conversationId`。快照与工作区列表新增 `dueReminders`（有界，不含对话正文）。通知通道 `a9:notification` 只传显示文本与身份，Renderer 不获得文件、进程、凭据或网络权限。既有动作、参数和错误码不变；新增结构化错误码 `A9_REMINDER_TIME_INVALID`、`A9_REMINDER_TIME_PAST`、`A9_REMINDER_STALE`、`A9_REMINDER_NOT_DUE`、`A9_CONVERSATION_ARCHIVED`、`A9_CONVERSATION_WORKSPACE_MISMATCH` 与告警 `A9_REMINDER_RESCHEDULE_FAILED`。
 - 边界：不新增依赖、原生模块或外部程序，不升级 Electron 或 Node。托盘图标使用内嵌 16×16 PNG。关窗后的托盘常驻与系统级定时不在本决定内。本决定不改变安全红线、审计、审批或进程权限语义；重启不自动重放请求或写入，队列保持暂停。Win7 实机的最小化气泡、125% DPI 与重启补报为 `NOT_PERFORMED`，开发机无法覆盖 Electron 托盘气泡。
 - 编号说明：本分支最高编号为 ADR-0340，`main` 已使用到 ADR-0346，本条取 ADR-0347；合入时若编号被占用，顺延编号并同步任务书和索引，不改写任何 Accepted ADR 正文。
+
+## ADR-0348 A9-72 左栏摘要的读取范围修正
+
+- 状态：Accepted（2026-11-22 UTC，A9-72 独立审核 P2-1 的后继修正）。局部替代 ADR-0347「决定（分组与读取）」中“不读取任何对话的事实、检查点、事件或时间线”的表述；ADR-0347 其余内容与正文不变。
+- 事实：`getDirectorySummary()` 不加载任何对话的事实载荷、检查点、时间线、消息或工具结果，也不把这些内容放入 IPC 或快照。为得到每条对话的活动状态和最近活动时间，摘要路径沿用 A9-54 之前已有的有界聚合：`listConversations` 对 `a9_approvals`、`a9_events`（待回答问询与其已回答配对，使用 `json_extract` 比较 `questionId` 与 `revision`）、`a9_tasks` 做 `EXISTS` 判断；`getConversationInboxSummary` 对 `a9_runs`、`a9_approvals`、`a9_events` 做 `MAX` 聚合；对话处于等待状态时，`getConversationAttentionKey` 读取该对话最新一条待审批或待回答事件的 id。前两类语句的最外层是 `a9_sessions`；等待状态下的关键字查询是只返回一个 id 的单行查询（`SELECT approval_id … LIMIT 1`、`SELECT MAX(e.id) …`）。所有这些语句都不返回历史表的载荷列。
+- 为什么不优化：待回答是否已被回答只能由 `question_pending` 与 `question_resolved` 两类事件配对得出，没有不依赖事件扫描的等价列；去掉配对会把已回答问询显示成仍待回答，改变既有语义。按会话的事件索引 `idx_a9_events_session (session_id, id)` 存在，`a9_runs`、`a9_approvals` 没有按会话的索引。
+- 影响：摘要成本随“该工作区对话数 × 每条对话的事件/运行/审批行数”增长，不再随对话事实载荷大小增长；本机未做大数据量基准，该成本为 NOT_PERFORMED，仅由测试证明语句形状（见下）。
+- 验证口径：`a9-reminder-runtime.test.ts` 的探针检查每条语句涉及的全部表（含子查询）和返回列；摘要路径不得出现返回 `payload_json`、`binding_json`、`outcome_json` 的语句，没有等待项时不得有最外层读取历史表的语句，有待审批项时最外层历史表读取只能是上述单 id 查询；历史表只能是 `a9_approvals`、`a9_events`、`a9_runs`、`a9_tasks`；对照用例证明完整首屏快照会读取 `a9_checkpoints` 等历史行。
+- 边界：不改变 Schema、接口或安全语义；若以后要把成本降为与事件数无关，需另立任务增加汇总列或索引（需要 Schema 变更，不在 A9-72 范围）。

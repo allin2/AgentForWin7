@@ -18,8 +18,8 @@ Decision: ADR-0347（Accepted）
 
 | 编号 | 交付项 | 要点 |
 |---|---|---|
-| A | 左栏有界摘要与历史首屏 | 左栏刷新只读 `getDirectorySummary()`，不读其他目录对话正文；打开对话只加载目标对话的历史首屏；工作区身份核对改用 `getActiveConversationId()`。 |
-| B | 收件箱与撰写区（FR-01～04、FR-12） | 默认跨工作区收件箱，可切「按工作区」并记住选择；组可折叠，组头显示待处理数并可在该目录新建对话；置顶、活跃、运行中、稍后提醒、已结束、归档入口；待审批/待回答优先并可定位原卡片；未读结果在实际显示或手动整理前保留；切换排列和后台对话回到活跃区时保留当前对话、草稿和焦点；撰写区始终标明「可写」或「只读并行」并可跳到写槽位占用者。 |
+| A | 左栏有界摘要与历史首屏 | 左栏刷新只读 `getDirectorySummary()`，不加载任何对话的事实载荷、检查点、时间线（读取范围的准确表述见 ADR-0348）；打开对话只加载目标对话的历史首屏；工作区身份核对改用 `getActiveConversationId()`。 |
+| B | 收件箱与撰写区（FR-01～04、FR-12） | 默认跨工作区收件箱，可切「按工作区」并记住选择；组可折叠，组头显示待处理数并可在该目录新建对话；置顶、活跃、运行中、稍后提醒、已结束、归档入口（分组优先级见 §5 末尾）；待审批/待回答优先并可定位原卡片；未读结果在实际显示或手动整理前保留；切换排列和后台对话回到活跃区时保留当前对话、草稿和焦点；撰写区始终标明「可写」或「只读并行」并可跳到写槽位占用者。 |
 | C | 提醒（FR-05、06、08） | 右键「稍后提醒」：15 分钟、30 分钟、1 小时、明天 09:00、自定义未来时间；每对话一个提醒，可改时、取消、立即唤醒；设置后进入可折叠「稍后提醒」并显示到期时间，打开对话保留提醒；唤醒后按置顶与运行状态归组，旧定时失效且不再通知；到期记录本机保存，重启补报，休眠恢复重算。 |
 | D | 通知（FR-07～09） | 到期提醒、新待审批、新待回答共用一个入口；前台不抢焦点小弹窗（打开对话，多条合并）；最小化或后台使用 Win7 托盘气泡，仅通用文案和数量，点击打开到期列表；非 Windows 软失败并记录结构化诊断。 |
 
@@ -37,11 +37,11 @@ Decision: ADR-0347（Accepted）
 
 | 层 | 源码 | 新增或扩展的测试 |
 |---|---|---|
-| State | `src/state/src/a9-persistence.ts`、`index.ts`：`setConversationReminder`、`clearConversationReminder`（cancel/wake/ack）、`markConversationReminderDue/Notified`、`listConversationReminders`、`getConversationAttentionKey` | `src/state/tests/a9-reminder-persistence.test.ts`（19 项） |
-| 运行时与登记 | `a9-agent-runtime.js`（`getDirectorySummary`、提醒更新、受限运行时拒绝实现）、`a9-workspace-registry.js`（摘要目录、`dueReminders`、`reminderRecords`、`onPersistenceReady`） | `tests/product/a9-reminder-runtime.test.ts`（19 项，真实 SQLite，含正文读取探针） |
+| State | `src/state/src/a9-persistence.ts`、`index.ts`（含按到期时间排序、截断诊断）：`setConversationReminder`、`clearConversationReminder`（cancel/wake/ack）、`markConversationReminderDue/Notified`、`listConversationReminders`、`getConversationAttentionKey` | `src/state/tests/a9-reminder-persistence.test.ts`（20 项） |
+| 运行时与登记 | `a9-agent-runtime.js`（`getDirectorySummary`、提醒更新、受限运行时拒绝实现）、`a9-workspace-registry.js`（摘要目录、`dueReminders`、`reminderRecords`、`onPersistenceReady`） | `tests/product/a9-reminder-runtime.test.ts`（20 项，真实 SQLite，含全表与返回列探针） |
 | IPC 与预加载 | `a9-product-ipc.js`（4 个动作、`dueReminders`、`onReminderChanged`）、`preload.js`（4 个绑定方法、`onA9Notification`） | `tests/product/a9-reminder-runtime.test.ts`、`a9-preload-capability.test.ts`（新增 2 项） |
-| 调度与通知 | `a9-reminder-service.js`、`a9-notification-center.js`、`main.js`（接线、托盘、`powerMonitor`） | `a9-reminder-service.test.ts`（10 项）、`a9-notification-center.test.ts`（13 项）、`a9-startup-window.test.ts`（新增 1 项） |
-| Renderer | `renderer/a9-inbox-model.js`（纯函数）、`a9-workbench.js/.css`、`workbench.html` | `a9-inbox-model.test.ts`（9 项）、`a9-workbench-contract.test.ts`（新增 13 项） |
+| 调度与通知 | `a9-reminder-service.js`、`a9-notification-center.js`、`main.js`（接线、托盘、`powerMonitor`） | `a9-reminder-service.test.ts`（12 项）、`a9-notification-center.test.ts`（16 项）、`a9-startup-window.test.ts`（新增 2 项） |
+| Renderer | `renderer/a9-inbox-model.js`（纯函数）、`a9-workbench.js/.css`、`workbench.html` | `a9-inbox-model.test.ts`（9 项）、`a9-workbench-contract.test.ts`（新增 16 项） |
 
 ## 5. 已改动的既有断言
 
@@ -54,6 +54,8 @@ Decision: ADR-0347（Accepted）
 | 同文件 A9-56 行菜单 | `{活跃:['b1','a1','b2','a2'], 已结束:[…]}` | `{活跃:['b1','b2','a2'], 运行中:['a1'], 已结束:[…]}` | 同上 |
 | 同文件 A9-56 视口与键盘 | 方向键 置顶→结束对话→置顶 | 置顶→稍后提醒…→结束对话→置顶 | 菜单新增「稍后提醒…」 |
 | `a9-startup-window.test.ts` 夹具 | 本地模块白名单 | 增加两个新模块的直通加载 | `main.js` 新增两个模块 |
+
+分组优先级（复审修复后，口径取自需求稿 FR-06 与 §2）：置顶 > 待处理（待审批、待回答，另含失败、中断、提醒到期）> 稍后提醒（已设待触发提醒，包括正在运行的对话，后台任务继续运行）> 运行中 > 活跃 > 已结束。已设提醒的行在任意分组都在行内可见文字里显示到期时间；立即唤醒后按置顶与当前运行状态归组。本轮没有再修改既有断言（运行中且无提醒的分组结果不变）。
 
 夹具扩展（非断言）：收件箱夹具的 `forScope` 增加 4 个提醒方法，`root` 增加 `win7AgentInboxModel`。
 
@@ -95,7 +97,45 @@ Decision: ADR-0347（Accepted）
 6. 已知预存问题：基线 `8e8caa57` 上 `a9-batch2-contract` 的 `B2-A37-02 required fields…` 同样超过 60 s 不返回，属日常集合排除的慢检查，不是本任务引入。
 
 
-## 9. 未执行项与已知限制
+## 9. 复审修复轮（独立审核 P0=0、P1=3、P2=8）
+
+证据等级均为开发机（Linux，Node 20.17.0）。不新建分支，不推送。
+
+| 编号 | 修复 | 位置 | 新增测试 |
+|---|---|---|---|
+| P1-1 | 运行中且设了提醒、没有待处理项的对话进入「稍后提醒」；待处理优先于稍后提醒；已设提醒的行在行内可见文字显示到期时间（运行中、待审批行也显示） | `renderer/a9-workbench.js` `classifyInbox`、`appendConversationRow` | `a9-workbench-contract.test.ts`：运行中 + 提醒进入稍后提醒并显示到期时间；运行中 + 提醒 + 待审批留在活跃区且显示到期时间；唤醒后回到运行中 |
+| P1-2 | `markDue` 失败后该提醒按 60 秒退避，同一 id 退避窗口内只记一次诊断，不阻塞其他提醒 | `a9-reminder-service.js` | `a9-reminder-service.test.ts`：`SQLITE_READONLY` 恒抛，10 分钟假时间内重装次数和诊断数有界 |
+| P1-3 | 通知中心同时识别 `needs_input` 与目录实际输出的 `waiting_input`；扫描与抑制共用同一判定 | `a9-notification-center.js` `attentionKind` | `a9-notification-center.test.ts`：`waiting_input` 驱动出 question，抑制与扫描一致 |
+| P2-1 | 选择 ADR-0348：摘要路径的事件/运行聚合依赖问询配对语义，无法在不改变语义下去掉，故修正读取范围表述；ADR-0347 正文未改 | `docs/DECISIONS.md`、索引、本任务书、STATUS | 见 P2-2 |
+| P2-2 | 探针检查每条语句涉及的全部表（含子查询）与返回列；等待状态单独覆盖；对照用例保留 | `a9-reminder-runtime.test.ts` | 同文件 |
+| P2-3 | 设定新提醒时先丢弃该对话仍在 400 ms 合并窗口内的旧提醒 | `a9-notification-center.js` `forgetConversationReminders`、`main.js` | 通知中心单测 + 启动夹具顺序检查 |
+| P2-4 | 扫描失败诊断同一错误码 60 秒内只记一次，恢复记一次 `A9_NOTIFY_SCAN_RECOVERED` | `a9-notification-center.js` | 通知中心单测 |
+| P2-5 | 单次定时器不超过 60 秒，到点按墙钟重算剩余时间 | `a9-reminder-service.js` `SEGMENT_MS` | 服务单测：时钟前跳后在下一段触发；长等待按段重装 |
+| P2-6 | 列表按到期时间排序；超过 512 条时只取最早的并加入持久化诊断 `A9_REMINDER_LIST_TRUNCATED`（快照诊断中可见，同码只保留一条） | `a9-persistence.ts` | State 测试：515 条，保留最早 512 条，截断诊断一条 |
+| P2-7 | 补「空闲满 7 天仍留在活跃区并显示已完成；看过之后才结束」 | 测试 | `a9-workbench-contract.test.ts` |
+| P2-8 | STATUS 中 A9-71 条目改为指向 A9-72；合并弹窗总数扣除被渲染层过滤的条目（主进程截断的条目仍计入）；提醒操作遇到忙或无范围时在行上显示原因 | `docs/STATUS.md`、`a9-workbench.js` | `a9-workbench-contract.test.ts` |
+
+首败与证据：
+1. P1-2 在旧服务上复现：同一假时钟脚本 1001 次循环，重装 1001 次、诊断 1001 条、假时间前进 0 ms（0 ms 空转）；修复后同样 1001 次循环对应假时间 60,000,000 ms，即每 60 秒一次。
+2. 新增 P1-1 UI 用例首次失败是我的断言漏算了基础快照里已有提醒的 `a2`；改为期望 `['a2','a3','b2']`。随后一次失败是把自动「已查看」调用当成提醒调用，改为排除 `visit`。
+3. 新增 P2-2 探针用例首次类型检查失败（better-sqlite3 声明里没有 `columns()`），改为 `any` 访问。
+4. 新增启动夹具用例首次类型检查失败（`productMain` 只在夹具函数内），改为直接读取 `main.js` 路径；该次全量 Shell 运行因此 1 个套件无法编译，修正后重跑。
+5. ADR-0348 初稿写成“最外层都是 a9_sessions”，与等待状态下的单 id 查询不符；已改写，并增加有待审批项时的探针用例证明只读取单 id、不返回载荷列。
+
+复审修复后的验证（开发机）：
+
+| 命令 | 结果 | 耗时 |
+|---|---|---|
+| `npm run verify:quick` | 通过：7 个模块 | 10 s |
+| `npm run test:local -- --module state --module shell` | 通过：State 34 套件 / 456 项；Shell 92 套件 / 1862 项通过、12 项跳过 | 85 s |
+| `--module state --test-file tests/a9-reminder-persistence.test.ts` | 通过：1 套件 / 20 项 | 3 s |
+| `--module shell --test-file …`（与首轮相同的 10 个文件） | 通过：10 套件 / 255 项 | 16 s |
+| `npm run docs:check` | `{"ok":true,"checked_files":429,"task_files":96}` | – |
+| `git diff --check` | 通过，退出码 0 | – |
+
+A9-39 逐行变异慢检查仍按日常集合规则 `NOT_PERFORMED`。ADR-0348 所述聚合成本在大数据量下的耗时未做基准：`NOT_PERFORMED`。
+
+## 10. 未执行项与已知限制
 
 | 项目 | 状态 |
 |---|---|

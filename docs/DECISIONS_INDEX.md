@@ -344,3 +344,4 @@
 | ADR-0338 | A9-70 配对 checkpoint 的旧版拒读标记 | Accepted |
 | ADR-0340 | A9-71 同目录一写多只读并行对话模型与持久化边界 | Accepted |
 | ADR-0347 | A9-72 收件箱分组、提醒持久化与通知边界 | Accepted |
+| ADR-0348 | A9-72 左栏摘要的读取范围修正 | Accepted |
