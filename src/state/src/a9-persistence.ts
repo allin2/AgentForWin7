@@ -32,6 +32,27 @@ export interface A9ConversationInbox {
   lastVisitedAt: string | null;
 }
 
+/** ADR-0347: one pending reminder per conversation, stored under metadata_json.reminder (version 1). */
+export interface A9ConversationReminder {
+  version: 1;
+  id: string;
+  dueAt: string;
+  createdAt: string;
+  status: 'pending' | 'due';
+  firedAt: string | null;
+  notifiedAt: string | null;
+}
+
+export interface A9ReminderRecord {
+  sessionId: string;
+  workspacePath: string;
+  title: string;
+  reminder: A9ConversationReminder;
+}
+
+export const A9_REMINDER_MAX_AHEAD_MS = 366 * 24 * 60 * 60 * 1000;
+const A9_REMINDER_LIST_LIMIT = 512;
+
 export interface A9PersistenceDiagnostic {
   code: string;
   detail: string;
@@ -863,6 +884,7 @@ export class A9PersistenceManager {
       const now = new Date().toISOString();
       this.db.prepare("UPDATE a9_sessions SET state = 'archived', updated_at = ? WHERE session_id = ?")
         .run(now, sessionId);
+      this.dropConversationReminderKey(sessionId);
       const next = this.db.prepare(`
         SELECT session_id FROM a9_sessions
         WHERE workspace_path = ? AND state = 'active' AND session_id <> ?
@@ -1065,6 +1087,140 @@ export class A9PersistenceManager {
     this.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?')
       .run(JSON.stringify({ ...metadata, inbox }), sessionId);
     return parseConversationInbox(inbox);
+  }
+
+  getConversationReminder(sessionId: string): A9ConversationReminder | null {
+    return this.parseReminderOf(sessionId, this.getConversationMetadata(sessionId).reminder);
+  }
+
+  /**
+   * Sets or replaces the single pending reminder. The new id invalidates every earlier
+   * timer, toast and balloon that carries the old id. updated_at is not touched.
+   */
+  setConversationReminder(sessionId: string, workspacePath: string, dueAt: string,
+    now: string = new Date().toISOString()): A9ConversationReminder {
+    const conversation = this.requireReminderTarget(sessionId, workspacePath);
+    if (typeof dueAt !== 'string' || !isIsoTimestamp(dueAt)) {
+      throw a9PersistenceError('A9_REMINDER_TIME_INVALID', '提醒时间格式无效。');
+    }
+    const delta = Date.parse(dueAt) - Date.parse(now);
+    if (delta <= 0) throw a9PersistenceError('A9_REMINDER_TIME_PAST', '提醒时间必须晚于当前时间。');
+    if (delta > A9_REMINDER_MAX_AHEAD_MS) throw a9PersistenceError('A9_REMINDER_TIME_INVALID', '提醒时间最多设为未来 366 天。');
+    const reminder: A9ConversationReminder = { version: 1, id: crypto.randomUUID(), dueAt: new Date(dueAt).toISOString(),
+      createdAt: now, status: 'pending', firedAt: null, notifiedAt: null };
+    this.writeReminder(conversation.sessionId, reminder);
+    return reminder;
+  }
+
+  /** Cancel, wake and acknowledge all drop the record; a stale id never touches a newer reminder. */
+  clearConversationReminder(sessionId: string, workspacePath: string, reminderId: string,
+    reason: 'cancel' | 'wake' | 'ack', now: string = new Date().toISOString()): A9ConversationReminder {
+    this.requireReminderTarget(sessionId, workspacePath);
+    const current = this.getConversationReminder(sessionId);
+    if (!current || current.id !== reminderId) {
+      throw a9PersistenceError('A9_REMINDER_STALE', '提醒已变化或已失效，请刷新后重试。');
+    }
+    if (reason === 'ack' && current.status !== 'due') {
+      throw a9PersistenceError('A9_REMINDER_NOT_DUE', '提醒尚未到期。');
+    }
+    const metadata = { ...this.getConversationMetadata(sessionId) };
+    delete metadata.reminder;
+    if (reason === 'wake') {
+      const previous = metadata.inbox;
+      metadata.inbox = { ...(previous && typeof previous === 'object' && !Array.isArray(previous) ? previous : {}),
+        ...parseConversationInbox(previous), settledAt: null, activeSince: now, version: 1 };
+    }
+    this.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?').run(JSON.stringify(metadata), sessionId);
+    return current;
+  }
+
+  /**
+   * Persists the due transition before any notification is attempted. Returns null when the
+   * reminder was changed, cancelled or woken in the meantime, so a stale timer never notifies.
+   */
+  markConversationReminderDue(sessionId: string, reminderId: string,
+    now: string = new Date().toISOString()): A9ConversationReminder | null {
+    const current = this.getConversationReminder(sessionId);
+    if (!current || current.id !== reminderId || current.status !== 'pending' || Date.parse(current.dueAt) > Date.parse(now)) return null;
+    const metadata = { ...this.getConversationMetadata(sessionId) };
+    const due: A9ConversationReminder = { ...current, status: 'due', firedAt: now };
+    const previous = metadata.inbox;
+    // A due conversation leaves the 稍后提醒 folder, is no longer manually settled and counts as fresh activity.
+    this.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?').run(JSON.stringify({ ...metadata, reminder: due,
+      inbox: { ...(previous && typeof previous === 'object' && !Array.isArray(previous) ? previous : {}),
+        ...parseConversationInbox(previous), settledAt: null, activeSince: now, version: 1 } }), sessionId);
+    return due;
+  }
+
+  markConversationReminderNotified(sessionId: string, reminderId: string,
+    now: string = new Date().toISOString()): boolean {
+    const current = this.getConversationReminder(sessionId);
+    if (!current || current.id !== reminderId || current.status !== 'due' || current.notifiedAt) return false;
+    const metadata = this.getConversationMetadata(sessionId);
+    this.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?')
+      .run(JSON.stringify({ ...metadata, reminder: { ...current, notifiedAt: now } }), sessionId);
+    return true;
+  }
+
+  /** Bounded scan of every active conversation that carries a reminder, in any workspace. */
+  listConversationReminders(): A9ReminderRecord[] {
+    const rows = this.db.prepare(`
+      SELECT session_id, workspace_path, title, metadata_json FROM a9_sessions
+      WHERE state = 'active'
+        AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.reminder.version') END = 1
+      ORDER BY session_id LIMIT ?
+    `).all(A9_REMINDER_LIST_LIMIT) as any[];
+    const out: A9ReminderRecord[] = [];
+    for (const row of rows) {
+      const metadata = safeParse(String(row.metadata_json), { buffer: this.diagnosticBuffer, table: 'a9_sessions', rowId: row.session_id });
+      const reminder = this.parseReminderOf(row.session_id, metadata.reminder);
+      if (reminder) out.push({ sessionId: row.session_id, workspacePath: row.workspace_path, title: row.title, reminder });
+    }
+    return out;
+  }
+
+  /** Identity of the item that currently needs the user, so a notification fires once per new item. */
+  getConversationAttentionKey(sessionId: string): string | null {
+    const approval = this.db.prepare(`SELECT approval_id FROM a9_approvals WHERE session_id = ? AND decision = 'pending'
+      ORDER BY created_at DESC, approval_id DESC LIMIT 1`).get(sessionId) as any;
+    if (approval && typeof approval.approval_id === 'string') return `approval:${approval.approval_id}`;
+    const question = this.db.prepare(`SELECT MAX(e.id) AS id FROM a9_events e WHERE e.session_id = ? AND ${UNRESOLVED_QUESTION_EVENT}`)
+      .get(sessionId) as any;
+    return question && question.id !== null && question.id !== undefined ? `question:${question.id}` : null;
+  }
+
+  private requireReminderTarget(sessionId: string, workspacePath: string): A9ConversationRecord {
+    const conversation = this.requireConversation(sessionId);
+    if (!sameWorkspacePath(conversation.workspacePath, workspacePath)) {
+      throw a9PersistenceError('A9_CONVERSATION_WORKSPACE_MISMATCH', '对话不属于当前工作区。');
+    }
+    if (conversation.state === 'archived') {
+      throw a9PersistenceError('A9_CONVERSATION_ARCHIVED', '已归档对话不能设置提醒。');
+    }
+    return conversation;
+  }
+
+  private writeReminder(sessionId: string, reminder: A9ConversationReminder): void {
+    const metadata = this.getConversationMetadata(sessionId);
+    this.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?')
+      .run(JSON.stringify({ ...metadata, reminder }), sessionId);
+  }
+
+  private dropConversationReminderKey(sessionId: string): void {
+    const metadata = { ...this.getConversationMetadata(sessionId) };
+    if (!('reminder' in metadata)) return;
+    delete metadata.reminder;
+    this.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?').run(JSON.stringify(metadata), sessionId);
+  }
+
+  private parseReminderOf(sessionId: string, value: unknown): A9ConversationReminder | null {
+    if (value === undefined || value === null) return null;
+    const parsed = parseConversationReminder(value);
+    if (!parsed) {
+      this.diagnosticBuffer.add({ code: 'A9_REMINDER_INVALID', detail: 'Persisted reminder is invalid and is ignored.',
+        count: 1, table: 'a9_sessions', rowId: sessionId });
+    }
+    return parsed;
   }
 
   getConversationInboxSummary(sessionId: string): {
@@ -2950,6 +3106,26 @@ export function normalizeConversationTitle(value: string, maxLength: number): st
     .trim()
     .slice(0, maxLength)
     .trim();
+}
+
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+function isIsoTimestamp(value: unknown): value is string {
+  return typeof value === 'string' && ISO_TIMESTAMP.test(value) && Number.isFinite(Date.parse(value));
+}
+
+function parseConversationReminder(value: unknown): A9ConversationReminder | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const item = value as Record<string, unknown>;
+  if (item.version !== 1 || typeof item.id !== 'string' || !item.id || item.id.length > 80) return null;
+  if (!isIsoTimestamp(item.dueAt) || !isIsoTimestamp(item.createdAt)) return null;
+  if (item.status !== 'pending' && item.status !== 'due') return null;
+  for (const key of ['firedAt', 'notifiedAt']) {
+    if (item[key] !== null && item[key] !== undefined && !isIsoTimestamp(item[key])) return null;
+  }
+  if (item.status === 'pending' && item.firedAt) return null;
+  return { version: 1, id: item.id, dueAt: item.dueAt as string, createdAt: item.createdAt as string,
+    status: item.status, firedAt: (item.firedAt as string | null | undefined) ?? null,
+    notifiedAt: (item.notifiedAt as string | null | undefined) ?? null };
 }
 
 function parseConversationInbox(value: unknown): A9ConversationInbox {
