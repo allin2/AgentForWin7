@@ -17,6 +17,7 @@
 
 ## 当前交付、进行中的工作与授权
 
+- [A9-72](tasks/A9_72_INBOX_REMINDERS.md)：`APPROVED_FOR_IMPLEMENTATION`，分支 `box/a9-72-inbox-reminders`（基线 `8e8caa57`，决定 ADR-0347）。左栏摘要只读有界数据、跨工作区收件箱与按工作区排列、稍后提醒（版本化 `metadata_json.reminder`，不升级 Schema）和统一通知（前台弹窗、Win7 托盘气泡）已在开发机实现并验证，结果见任务书 §8。Win7 实机、Electron 托盘气泡、打包、门 A/B 与推送为 `NOT_PERFORMED`。
 - [A9-71](tasks/A9_71_SAME_WORKSPACE_READONLY_CONCURRENCY.md#8-云端接续基线) 已通过开发机独立复审，P0=0、P1=0、P2=0。云端接续分支为 `staging/box/a9-71-cloud-handoff`。后续待办为左栏摘要、收件箱分组、稍后提醒及通知。[接续待办](plans/A9_INBOX_REMINDERS_AND_SAME_WORKSPACE_CONVERSATIONS.md#7-云端接续待办)
 
 - [A9-70](tasks/A9_70_OFFICE_WORKFLOW_BATCH1.md#10-当前交付与接续点)：`APPROVED_FOR_IMPLEMENTATION`。cloud-main 上 OpenCode Hydrogen/xhigh 已基于 `a9-70-p1b` 本地提交 P2～P6 并完成 `claude-opus-5-5`/`high` 独立只读审核（`71b341b..1a3730d` 检出 `P0=0`、`P1=3`、`P2=9`）后的 P1 全量修复与 P2 加固，覆盖流式 ZIP32、DOCX 模板强制数据与边界样张确认门、PPTX 五版式与模板填充、离线单文件 HTML 看板与独立会话 Chromium 108 受限预览、只读邮箱（Worker 隔离、Mock 标 `SURROGATE`、EML/GBK、Win7 危险附件阻断）、办公界面引导/勾选/样张与技能目标确认安装（真实 SQLite checkpoint 撤销）及 `office-lite` 闭包检查。当前均为开发机证据（Node `20.17.0` + Electron `22.3.27`/Node `16.17.1`/Chromium `108`），不声明 Windows Explorer（无 KB2704299 可能乱码 UTF-8 中文名）或 ZIP64，不声明任意排版分页保真，Worker 超时待 Win7 实测；Win10、Win7 实机、正式门 A/B 与公开推送发布为 `NOT_PERFORMED`，不变更 alpha.8 已发布结果。

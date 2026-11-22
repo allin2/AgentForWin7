@@ -50,8 +50,12 @@ A9-71 同目录一写多只读并行对话已完成开发机验证和独立复�
 云端接续分支为 `staging/box/a9-71-cloud-handoff`，开发机证据绑定见[任务书 §8](A9_71_SAME_WORKSPACE_READONLY_CONCURRENCY.md#8-云端接续基线)。
 左栏分组、提醒和通知见[接续待办](../plans/A9_INBOX_REMINDERS_AND_SAME_WORKSPACE_CONVERSATIONS.md#7-云端接续待办)。
 
+A9-72 左栏摘要、收件箱分组、稍后提醒与通知（2026-11-22 UTC，沿用 A9-71 复审通过基线）：`APPROVED_FOR_IMPLEMENTATION`，实际分支 `box/a9-72-inbox-reminders`，基线 `8e8caa57`，决定见 ADR-0347。
+开发机实现与验证见下表任务书；Win7 实机、Electron 托盘气泡、打包、门 A/B 与推送均为 `NOT_PERFORMED`。
+
 | 任务书 | 类型 | 状态 | Phase-Gate | Win7 验证 |
 |---|---|---|---|---|
+| [A9-72（左栏摘要、收件箱分组、稍后提醒与通知，ADR-0347）](A9_72_INBOX_REMINDERS.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_72_DEVELOPER_VERIFIED | NOT_PERFORMED |
 | [A9-71（同目录一写多只读并行对话，ADR-0340）](A9_71_SAME_WORKSPACE_READONLY_CONCURRENCY.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_71_DEVELOPER_VERIFIED | NOT_PERFORMED |
 | [A9-70（第一批办公场景改造：文件整理、模板套打与只读邮箱接口；文件整理及配对转移后端已实施，开发机检查中）](A9_70_OFFICE_WORKFLOW_BATCH1.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_70_IMPLEMENTATION_AUTHORIZED | NOT_PERFORMED |
 | [A9 Settings：上下文预算、输入框上限与 thinking 设置](A9_SETTINGS_CONTEXT_COMPOSER_THINKING.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_SETTINGS_IMPLEMENTATION | NOT_PERFORMED |

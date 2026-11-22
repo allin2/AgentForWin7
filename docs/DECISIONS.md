@@ -5664,3 +5664,15 @@ Claude P2-1、P2-3 已补测试，P2-4 已修复；P2-2 按裁决保留为 K7。
 - 数据与接口：保留 `a9_workspaces.permission_mode` 作为工作区默认模式与 `a9_workspace_conversation_state.active_session_id` 记录最近焦点会话，在 `a9_sessions.metadata_json` 增加版本化会话模式覆盖字段（`modeOverride`、`version=1`），不升级 `A9_SCHEMA_VERSION`、不新增表或列；旧版应用仍可打开同一数据库。IPC v9 请求继续严格绑定 `(workspaceId, conversationId)`，停止动作只作用于对应会话，工作区关闭/退出覆盖全部会话实例回收。默认目录（ADR-0323）维持 1 对 1 绑定。
 - 适用替代：补充并局部放宽 ADR-0319 与 A9-52 中同工作区禁止多会话并发只读执行与运行中切换的限制，以及 `maxConcurrentRequests: 2` 的全应用请求并发上限；不放宽单写槽位、整轮 Checkpoint 单写基线、重启不自动重放及跨进程写锁语义。
 - 边界：本决定不包含同物理目录多写者或 Git Worktree 自动派生合并；不新增依赖或系统权限，Win7 实机、门 A/B、推送与发布仍须逐次报批，合同见 [A9-71](tasks/A9_71_SAME_WORKSPACE_READONLY_CONCURRENCY.md)。
+
+## ADR-0347 A9-72 收件箱分组、提醒持久化与通知边界
+
+- 状态：Accepted（2026-11-22 UTC，A9-72 获批范围内；需求见 [A9 收件箱、稍后提醒与同目录多对话需求](plans/A9_INBOX_REMINDERS_AND_SAME_WORKSPACE_CONVERSATIONS.md)，任务书见 [A9-72](tasks/A9_72_INBOX_REMINDERS.md)）。
+- 背景：A9-71 之后左栏每轮刷新都会为每个工作区读取其当前对话的历史首屏，会话越长刷新越慢；收件箱只有活跃/已结束两组，无法区分运行中与稍后处理；待审批、待回答和到期事项没有统一的通知入口，Win7 最小化时用户收不到提示。
+- 决定（分组与读取）：左栏与通知扫描只消费有界摘要 `getDirectorySummary()`，不读取任何对话的事实、检查点、事件或时间线；打开对话时才读取目标对话的历史首屏。收件箱分为置顶、活跃、运行中、稍后提醒、已结束和归档入口。待审批、待回答、失败、中断和提醒到期的对话始终留在活跃区；未置顶的运行中对话进入可折叠的「运行中」；手动结束仍可结束，未读结果不会因空闲时间自动折叠。「按工作区」排列、各组折叠状态只保存在本机偏好中，读取失败时回到默认值。
+- 决定（提醒持久化）：每条对话至多一个提醒，保存在既有 `a9_sessions.metadata_json` 的版本化键 `reminder`（`version=1`：`id`、`dueAt`、`createdAt`、`status=pending|due`、`firedAt`、`notifiedAt`）。不升级 `A9_SCHEMA_VERSION`（保持 4），不新增表或列；读取遇到版本不符、字段缺失或损坏的记录视为无提醒、不改写并记录 `A9_REMINDER_INVALID` 诊断。每次设置生成新的 `id`，旧 id 上的定时器、弹窗和气泡因此失效；转为到期、确认、取消、唤醒都按精确 `id` 原子完成，不匹配返回 `A9_REMINDER_STALE`（到期标记返回空）。时间必须晚于当前且不超过 366 天。归档会清除提醒；唤醒和到期都会把已结束的对话放回活跃区，但不启动任何模型请求、写入或队列。
+- 决定（调度）：主进程只为最近的待触发时间保留一个定时器；启动、系统唤醒、设置、改时、取消和唤醒后重新计算。超过 32 位定时器上限的等待分段，读取失败 60 秒后重试。退出期间到期的记录在下次启动时合并补报，已到期但从未送达的记录只在启动时补报一次。
+- 决定（通知）：到期提醒、新待审批、新待回答共用一个入口，400 ms 内到达的多条合并。窗口前台显示不抢焦点的小弹窗（含「打开对话」，绑定原工作区、对话和提醒）；最小化或后台时使用 Electron 22 `Tray.displayBalloon`，气泡仅含通用文案和数量，不含标题、路径、提示词或文件名，点击打开待处理列表。托盘只在气泡待显示期间临时创建、最长 60 秒后销毁。非 Windows 不创建托盘、不报错，记录一次 `A9_NOTIFY_BALLOON_UNSUPPORTED`。弹窗只是指向，提醒、结果已读、审批和执行各自记录；关闭弹窗或系统抑制气泡不丢事项，仍可从左栏和待处理列表找回。首次扫描和首次出现的工作区只建立基线，不为已有待办补发通知；设置提醒时对话当前已等待的事项视为已通知。
+- 接口：IPC 保持 schemaVersion 9 并严格绑定 `(workspaceId, conversationId)`。新增动作 `a9.conversation.remind.set|cancel|ack` 与 `a9.conversation.wake`，沿用 ADR-0322 的驻留工作区范围解析；`scope.conversationId` 必须等于 `payload.conversationId`。快照与工作区列表新增 `dueReminders`（有界，不含对话正文）。通知通道 `a9:notification` 只传显示文本与身份，Renderer 不获得文件、进程、凭据或网络权限。既有动作、参数和错误码不变；新增结构化错误码 `A9_REMINDER_TIME_INVALID`、`A9_REMINDER_TIME_PAST`、`A9_REMINDER_STALE`、`A9_REMINDER_NOT_DUE`、`A9_CONVERSATION_ARCHIVED`、`A9_CONVERSATION_WORKSPACE_MISMATCH` 与告警 `A9_REMINDER_RESCHEDULE_FAILED`。
+- 边界：不新增依赖、原生模块或外部程序，不升级 Electron 或 Node。托盘图标使用内嵌 16×16 PNG。关窗后的托盘常驻与系统级定时不在本决定内。本决定不改变安全红线、审计、审批或进程权限语义；重启不自动重放请求或写入，队列保持暂停。Win7 实机的最小化气泡、125% DPI 与重启补报为 `NOT_PERFORMED`，开发机无法覆盖 Electron 托盘气泡。
+- 编号说明：本分支最高编号为 ADR-0340，`main` 已使用到 ADR-0346，本条取 ADR-0347；合入时若编号被占用，顺延编号并同步任务书和索引，不改写任何 Accepted ADR 正文。
