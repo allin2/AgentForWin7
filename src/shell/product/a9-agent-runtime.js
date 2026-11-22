@@ -1876,10 +1876,26 @@ function createA9AgentRuntime(options) {
       throw Object.assign(new Error('运行中、待审批或待回答的对话不能结束。'), { code: 'A9_CONVERSATION_BUSY' });
     }
     const now = new Date().toISOString();
-    const patch = action === 'settle' ? { settledAt: now }
+    // A9-72：手动结束是用户主动整理，同时清除该对话的未读结果标记。
+    const patch = action === 'settle' ? { settledAt: now, lastVisitedAt: now }
       : action === 'reopen' ? { settledAt: null, activeSince: now } : { lastVisitedAt: now };
     persistence.mergeConversationInbox(sessionId, canonicalWorkspace, patch);
     return { ok: true, conversationId: sessionId };
+  }
+
+  /**
+   * A9-72 (ADR-0347): one reminder per conversation, stored in metadata_json.reminder.
+   * Reminder actions never touch execution, approvals, drafts or the queue, so they are
+   * allowed on every resident conversation like the other inbox actions (ADR-0322).
+   */
+  function updateConversationReminder(sessionId, action, input = {}) {
+    const now = new Date().toISOString();
+    if (action === 'set') {
+      const reminder = persistence.setConversationReminder(sessionId, canonicalWorkspace, input.dueAt, now);
+      return { ok: true, conversationId: sessionId, reminder };
+    }
+    const cleared = persistence.clearConversationReminder(sessionId, canonicalWorkspace, input.reminderId, action, now);
+    return { ok: true, conversationId: sessionId, reminderId: cleared.id };
   }
 
   function markInboxActive(targetSessionId) {
@@ -3457,6 +3473,58 @@ function createA9AgentRuntime(options) {
     return { ok: true, mode: effectiveModeOf(currentSession) };
   }
 
+  /** A9-72: reminder state plus the identity of what currently needs the user (for once-only notices). */
+  function reminderSummary(item) {
+    const reminder = persistence.getConversationReminder(item.sessionId);
+    const waiting = item.activity === 'waiting_approval' || item.activity === 'waiting_input';
+    const attentionKey = waiting ? persistence.getConversationAttentionKey(item.sessionId) : null;
+    return { ...(reminder ? { reminder } : {}), ...(attentionKey ? { attentionKey } : {}) };
+  }
+
+  /** Bounded per-conversation rows shared by the full snapshot and the left-column summary; no history bodies. */
+  function conversationSummaries(conversations, holderId) {
+    return conversations.map(item => ({ ...item,
+      ...persistence.getConversationInboxSummary(item.sessionId),
+      ...(item.state === 'active' ? reminderSummary(item) : {}),
+      hasDraft: composer.hasContent(item.sessionId),
+      effectiveMode: effectiveModeOfOverride(item.modeOverride) ?? 'needs_selection',
+      ...(item.sessionId === holderId ? { holdsWriteSlot: true } : {}),
+      ...(sessions.get(item.sessionId)?.agentStatus === 'cancelling' ? { activity: 'cancelling' } : {}),
+    }));
+  }
+
+  /**
+   * A9-72 A: the left column and the notification scan read only this bounded summary.
+   * It never reads conversation facts, checkpoints, events or timeline of any conversation,
+   * so refreshing it costs the same whether the active conversation has ten or ten thousand turns.
+   */
+  function getDirectorySummary() {
+    const session = activeSession();
+    const blockReason = sessionBlockReason(session);
+    const conversations = persistence.listConversations(canonicalWorkspace);
+    const holder = workspaceWriteSlotHolder();
+    const holderConversation = conversations.find(item => item.sessionId === holder?.sessionId && item.state === 'active');
+    const holderId = holderConversation?.sessionId || null;
+    let workdir;
+    try { workdir = getWorkdirInfo(); }
+    catch (error) {
+      if (error.code === 'A9_WORKDIR_NOT_AUTO') workdir = undefined;
+      else if (error.code === 'A9_WORKDIR_IDENTITY_CHANGED') workdir = { ...getWorkdirInfo({ verifyIdentity: false }), created: false, identityChanged: true };
+      else throw error;
+    }
+    return {
+      status: 'ready',
+      workspaceRoot,
+      ...(workdir ? { workdir } : {}),
+      agentStatus: session.agentStatus,
+      activeConversationId: a9SessionId,
+      conversations: conversationSummaries(conversations, holderId),
+      conversationControls: { canActivate: true, canSwitch: !blockReason, reason: blockReason,
+        maxActive: modules.state.A9_MAX_ACTIVE_CONVERSATIONS || 16 },
+      ...(holder ? { writeSlot: { conversationId: holderId, title: holderConversation?.title ?? null, reason: holder.reason } } : {}),
+    };
+  }
+
   function getSnapshot(options = {}) {
     if (!options.conversationPage) ensureProviderContextRestored();
     const session = activeSession();
@@ -3538,13 +3606,7 @@ function createA9AgentRuntime(options) {
       agentStatus: session.agentStatus,
       ...(session.agentStatus === 'needs_input' ? { questionState: { awaitingReply: true } } : {}),
       activeConversationId: a9SessionId,
-      conversations: conversations.map(item => ({ ...item,
-        ...persistence.getConversationInboxSummary(item.sessionId),
-        hasDraft: composer.hasContent(item.sessionId),
-        effectiveMode: effectiveModeOfOverride(item.modeOverride) ?? 'needs_selection',
-        ...(item.sessionId === holderId ? { holdsWriteSlot: true } : {}),
-        ...(sessions.get(item.sessionId)?.agentStatus === 'cancelling' ? { activity: 'cancelling' } : {}),
-      })),
+      conversations: conversationSummaries(conversations, holderId),
       conversationControls: {
         canActivate: true,
         canSwitch: !blockReason,
@@ -4227,6 +4289,10 @@ function createA9AgentRuntime(options) {
     settleConversation: sessionId => updateConversationInbox(sessionId, 'settle'),
     reopenConversation: sessionId => updateConversationInbox(sessionId, 'reopen'),
     visitConversation: sessionId => updateConversationInbox(sessionId, 'visit'),
+    setConversationReminder: (sessionId, dueAt) => updateConversationReminder(sessionId, 'set', { dueAt }),
+    cancelConversationReminder: (sessionId, reminderId) => updateConversationReminder(sessionId, 'cancel', { reminderId }),
+    wakeConversation: (sessionId, reminderId) => updateConversationReminder(sessionId, 'wake', { reminderId }),
+    acknowledgeConversationReminder: (sessionId, reminderId) => updateConversationReminder(sessionId, 'ack', { reminderId }),
     canLeaveWorkspace,
     getWorkdirInfo,
     getWorkdirConversationId: () => a9SessionId,
@@ -4238,6 +4304,8 @@ function createA9AgentRuntime(options) {
     },
     setMode,
     getSnapshot,
+    getDirectorySummary,
+    getActiveConversationId: () => a9SessionId,
     whenReady: whenCheckpointRecoveryReady,
     listCheckpoints,
     queryEvents,
@@ -4422,6 +4490,12 @@ function createSqliteUnavailableRuntime(reason) {
     settleConversation() { return { ok: false, error: { code: 'ELECTRON_SQLITE_UNAVAILABLE' } }; },
     reopenConversation() { return { ok: false, error: { code: 'ELECTRON_SQLITE_UNAVAILABLE' } }; },
     visitConversation() { return { ok: false, error: { code: 'ELECTRON_SQLITE_UNAVAILABLE' } }; },
+    setConversationReminder() { return { ok: false, error: { code: 'ELECTRON_SQLITE_UNAVAILABLE' } }; },
+    cancelConversationReminder() { return { ok: false, error: { code: 'ELECTRON_SQLITE_UNAVAILABLE' } }; },
+    wakeConversation() { return { ok: false, error: { code: 'ELECTRON_SQLITE_UNAVAILABLE' } }; },
+    acknowledgeConversationReminder() { return { ok: false, error: { code: 'ELECTRON_SQLITE_UNAVAILABLE' } }; },
+    getActiveConversationId() { return this.getSnapshot().activeConversationId; },
+    getDirectorySummary() { return this.getSnapshot(); },
     canLeaveWorkspace() { return { allowed: true, reason: null }; },
     getWorkdirInfo() { return {}; },
     getTransferWorkspace() { throw Object.assign(new Error('ELECTRON_SQLITE_UNAVAILABLE'), { code: 'ELECTRON_SQLITE_UNAVAILABLE' }); },
@@ -4487,6 +4561,12 @@ function createDiagnosticsRuntime(outcome) {
     settleConversation() { return { ok: false, error: { code: 'A9_DIAGNOSTICS_MODE' } }; },
     reopenConversation() { return { ok: false, error: { code: 'A9_DIAGNOSTICS_MODE' } }; },
     visitConversation() { return { ok: false, error: { code: 'A9_DIAGNOSTICS_MODE' } }; },
+    setConversationReminder() { return { ok: false, error: { code: 'A9_DIAGNOSTICS_MODE' } }; },
+    cancelConversationReminder() { return { ok: false, error: { code: 'A9_DIAGNOSTICS_MODE' } }; },
+    wakeConversation() { return { ok: false, error: { code: 'A9_DIAGNOSTICS_MODE' } }; },
+    acknowledgeConversationReminder() { return { ok: false, error: { code: 'A9_DIAGNOSTICS_MODE' } }; },
+    getActiveConversationId() { return this.getSnapshot().activeConversationId; },
+    getDirectorySummary() { return this.getSnapshot(); },
     canLeaveWorkspace() { return { allowed: true, reason: null }; },
     getWorkdirInfo() { return {}; },
     getTransferWorkspace() { throw Object.assign(new Error('A9_DIAGNOSTICS_MODE'), { code: 'A9_DIAGNOSTICS_MODE' }); },

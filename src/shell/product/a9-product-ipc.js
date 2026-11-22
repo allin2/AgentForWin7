@@ -43,6 +43,10 @@ const A9_ACTIONS = Object.freeze({
   CONVERSATION_SETTLE: 'a9.conversation.settle',
   CONVERSATION_REOPEN: 'a9.conversation.reopen',
   CONVERSATION_VISIT: 'a9.conversation.visit',
+  CONVERSATION_REMIND_SET: 'a9.conversation.remind.set',
+  CONVERSATION_REMIND_CANCEL: 'a9.conversation.remind.cancel',
+  CONVERSATION_REMIND_ACK: 'a9.conversation.remind.ack',
+  CONVERSATION_WAKE: 'a9.conversation.wake',
   DRAFT_SAVE: 'a9.draft.save',
   QUEUE_UPDATE: 'a9.queue.update',
   CHECKPOINT_LIST: 'a9.checkpoint.list',
@@ -82,6 +86,12 @@ function exactObject(value, keys, code, optionalKeys = []) {
 // A9-49 restricted runtimes hold no conversation; their snapshot scope carries only the workspace.
 const A9_RESTRICTED_STATUSES = Object.freeze(['electron_sqlite_unavailable', 'diagnostics', 'schema_refused']);
 
+// A9-72: identity checks never project a conversation's history page.
+function activeConversationIdOf(runtime) {
+  return typeof runtime.getActiveConversationId === 'function'
+    ? runtime.getActiveConversationId() : runtime.getSnapshot({ conversationPage: true }).activeConversationId;
+}
+
 function restrictedScopeRuntime(registry, request) {
   const scope = request.scope;
   if (!registry || request.schemaVersion !== 9 || !scope || typeof scope !== 'object' || Array.isArray(scope)) return null;
@@ -117,7 +127,16 @@ function createA9ProductRequestHandler(options) {
           (request.schemaVersion !== 9 || !request.scope || !registry)) {
         throw Object.assign(new Error('A9_SCOPE_REQUIRED'), { code: 'A9_SCOPE_REQUIRED' });
       }
-      const inboxAction = [A9_ACTIONS.CONVERSATION_SETTLE, A9_ACTIONS.CONVERSATION_REOPEN, A9_ACTIONS.CONVERSATION_VISIT].includes(request.action);
+      // ADR-0347: reminders only change a timestamped record, so like ADR-0322 they may target any resident workspace.
+      const reminderMethods = Object.freeze({
+        [A9_ACTIONS.CONVERSATION_REMIND_SET]: 'setConversationReminder',
+        [A9_ACTIONS.CONVERSATION_REMIND_CANCEL]: 'cancelConversationReminder',
+        [A9_ACTIONS.CONVERSATION_REMIND_ACK]: 'acknowledgeConversationReminder',
+        [A9_ACTIONS.CONVERSATION_WAKE]: 'wakeConversation',
+      });
+      const reminderAction = Object.prototype.hasOwnProperty.call(reminderMethods, request.action);
+      const inboxAction = reminderAction
+        || [A9_ACTIONS.CONVERSATION_SETTLE, A9_ACTIONS.CONVERSATION_REOPEN, A9_ACTIONS.CONVERSATION_VISIT].includes(request.action);
       if (inboxAction && (request.schemaVersion !== 9 || !request.scope)) {
         throw Object.assign(new Error('A9_SCOPE_REQUIRED'), { code: 'A9_SCOPE_REQUIRED' });
       }
@@ -165,7 +184,8 @@ function createA9ProductRequestHandler(options) {
         const values = request.payload;
         if (request.action === A9_ACTIONS.WORKSPACE_LIST) {
           exactObject(values, [], 'A9_PAYLOAD_INVALID');
-          return { ok: true, workspaces: registry.directory(), accounting: registry.accounting() };
+          return { ok: true, workspaces: registry.directory(), accounting: registry.accounting(),
+            ...(registry.dueReminders ? { dueReminders: registry.dueReminders() } : {}) };
         }
         if (selectionInFlight) throw Object.assign(new Error('A9_WORKSPACE_SELECTION_BUSY'), { code: 'A9_WORKSPACE_SELECTION_BUSY' });
         selectionInFlight = true;
@@ -196,8 +216,7 @@ function createA9ProductRequestHandler(options) {
           const entry = registry.open(workspace);
           if (registry.assertRuntimeAvailable) registry.assertRuntimeAvailable(entry.runtime);
           if (entry.runtime.assertAvailable) entry.runtime.assertAvailable();
-          const snapshot = entry.runtime.getSnapshot({ conversationPage: true });
-          if (values.conversationId && values.conversationId !== snapshot.activeConversationId) {
+          if (values.conversationId && values.conversationId !== activeConversationIdOf(entry.runtime)) {
             const response = await entry.runtime.activateConversation(values.conversationId);
             if (!response || !response.ok) return response;
           } else if (values.createConversation) {
@@ -209,8 +228,7 @@ function createA9ProductRequestHandler(options) {
           }
           if (config.selectWorkspace) await config.selectWorkspace(entry.workspaceRoot);
           registry.activate(entry.workspaceRoot);
-          const current = entry.runtime.getSnapshot({ conversationPage: true });
-          return { ok: true, scope: { workspaceId: entry.workspaceId, conversationId: current.activeConversationId } };
+          return { ok: true, scope: { workspaceId: entry.workspaceId, conversationId: activeConversationIdOf(entry.runtime) } };
         } finally { selectionInFlight = false; }
       }
       if (registry && request.schemaVersion < 9 && request.action !== A9_ACTIONS.SNAPSHOT_GET) {
@@ -297,6 +315,7 @@ function createA9ProductRequestHandler(options) {
             return { ok: true, snapshot: { ...snapshot, ...(active ? {
               scope: { workspaceId: active.workspaceId, conversationId: snapshot.activeConversationId },
               workspaces: registry.directory(), accounting: registry.accounting(),
+              ...(registry.dueReminders ? { dueReminders: registry.dueReminders() } : {}),
             } : {}) } };
           }
         case A9_ACTIONS.HISTORY_SEARCH:
@@ -440,7 +459,7 @@ function createA9ProductRequestHandler(options) {
             throw Object.assign(new Error('A9_PAYLOAD_INVALID: cancelled replies must not contain an answer'), { code: 'A9_PAYLOAD_INVALID' });
           }
           // A9-66 F-007: identity check only; never project the full history here.
-          if (payload.conversationId !== runtime.getSnapshot({ conversationPage: true }).activeConversationId) {
+          if (payload.conversationId !== activeConversationIdOf(runtime)) {
             throw Object.assign(new Error('A9_PAYLOAD_INVALID: conversation mismatch'), { code: 'A9_PAYLOAD_INVALID' });
           }
           return await runtime.answerQuestion(payload);
@@ -485,6 +504,32 @@ function createA9ProductRequestHandler(options) {
             throw Object.assign(new Error('A9_RUNTIME_UNAVAILABLE'), { code: 'A9_RUNTIME_UNAVAILABLE' });
           }
           return await runtime[method](payload.conversationId);
+        }
+        case A9_ACTIONS.CONVERSATION_REMIND_SET:
+        case A9_ACTIONS.CONVERSATION_REMIND_CANCEL:
+        case A9_ACTIONS.CONVERSATION_REMIND_ACK:
+        case A9_ACTIONS.CONVERSATION_WAKE: {
+          const setting = request.action === A9_ACTIONS.CONVERSATION_REMIND_SET;
+          exactObject(request.payload, setting ? ['conversationId', 'dueAt'] : ['conversationId', 'reminderId'], 'A9_PAYLOAD_INVALID');
+          const valid = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.length <= max;
+          if (!valid(payload.conversationId, 256) || (setting ? !valid(payload.dueAt, 40) : !valid(payload.reminderId, 80))) {
+            throw Object.assign(new Error('A9_PAYLOAD_INVALID'), { code: 'A9_PAYLOAD_INVALID' });
+          }
+          if (request.scope.conversationId !== payload.conversationId) {
+            throw Object.assign(new Error('A9_SCOPE_INVALID'), { code: 'A9_SCOPE_INVALID' });
+          }
+          const method = reminderMethods[request.action];
+          if (typeof runtime[method] !== 'function') {
+            throw Object.assign(new Error('A9_RUNTIME_UNAVAILABLE'), { code: 'A9_RUNTIME_UNAVAILABLE' });
+          }
+          const result = await runtime[method](payload.conversationId, setting ? payload.dueAt : payload.reminderId);
+          // The change is already persisted. A scheduler failure is reported, never hidden, and the
+          // next scan (start, resume, any reminder change) recomputes the nearest due time.
+          if (config.onReminderChanged) {
+            try { config.onReminderChanged({ action: request.action, scope: request.scope, reminderId: result.reminder ? result.reminder.id : result.reminderId }); }
+            catch (error) { return { ...result, warning: { code: 'A9_REMINDER_RESCHEDULE_FAILED', message: String(error && error.code || 'unknown').slice(0, 80) } }; }
+          }
+          return result;
         }
         case A9_ACTIONS.QUEUE_UPDATE: {
           exactObject(payload, ['conversationId', 'operation'], 'A9_PAYLOAD_INVALID', ['text', 'itemId']);
