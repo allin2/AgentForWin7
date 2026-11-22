@@ -3405,7 +3405,11 @@
   /** 主进程推送：toast 显示小弹窗，open-due-list 打开待处理列表（托盘气泡点击）。 */
   function handleA9Notification(message) {
     if (!message || message.schemaVersion !== 1) return null;
-    if (message.type === 'open-due-list') { openNoticePanel(); return 'panel'; }
+    if (message.type === 'open-due-list') {
+      openNoticePanel();
+      if (typeof refreshSnapshot === 'function') void refreshSnapshot();
+      return 'panel';
+    }
     if (message.type !== 'toast' || !Array.isArray(message.items)) return null;
     const scope = state.snapshot && state.snapshot.scope;
     // 正在查看的对话出现的新审批/问询已经在屏幕上，不再弹窗；到期提醒始终提示。
@@ -3413,6 +3417,8 @@
       && !(item.kind !== 'reminder_due' && !state.browse && scope && scope.workspaceId === item.workspaceId
         && state.activeConversationId === item.conversationId));
     if (!items.length) return null;
+    // 空闲时轮询已停止：主进程推送到期或后台待办后立即刷新一次，保持左栏分组与待处理计数同步。
+    if (typeof refreshSnapshot === 'function') void refreshSnapshot();
     // 总数与可见条目一致：渲染层过滤掉的条目不计入；主进程只带前 20 条时，其余仍计入总数。
     const filtered = message.items.length - items.length;
     const total = Number.isSafeInteger(message.total) && message.total - filtered >= items.length ? message.total - filtered : items.length;

@@ -2685,6 +2685,7 @@ describe('A9 unified desktop workbench contract', () => {
     t.context.renderNoticeEntry(snapshot);
     expect(t.context.handleA9Notification({ schemaVersion: 1, type: 'open-due-list' })).toBe('panel');
     expect(t.el('a9-due-panel').hidden).toBe(false);
+    expect(t.context.refreshSnapshot).toHaveBeenCalled();
     // 15 秒后自动消失（定时器由 root.setTimeout 提供）。
     expect(t.timeouts.length).toBeGreaterThan(0);
   });
