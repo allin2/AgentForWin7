@@ -19,7 +19,15 @@ const SCAN_MS = 2000;
 const SEEN_LIMIT = 2000;
 const TOAST_ITEM_LIMIT = 20;
 const BALLOON_LIFETIME_MS = 60 * 1000;
+// The same scan error is written once per window; recovery is written once.
+const SCAN_DIAGNOSTIC_WINDOW_MS = 60 * 1000;
 const BALLOON_TITLE = 'A9 提醒';
+
+// The directory reports the current conversation as needs_input and background ones as the persisted
+// waiting_input (the Renderer folds both). Both spellings mean a question; anything else with an attention key is an approval.
+function attentionKind(conversation) {
+  return conversation.activity === 'needs_input' || conversation.activity === 'waiting_input' ? 'question' : 'approval';
+}
 
 function balloonContent(count) {
   return `有 ${count} 条对话需要你处理，点击查看。`;
@@ -42,6 +50,7 @@ function createA9NotificationCenter(options) {
   let trayTimer = null;
   let trayCount = 0;
   let unsupportedRecorded = false;
+  let scanFailure = null; // { code, recordedAt }
   const diagnostics = [];
   const stats = { toasts: 0, balloons: 0, merged: 0, suppressed: 0 };
 
@@ -183,7 +192,7 @@ function createA9NotificationCenter(options) {
       for (const conversation of workspace.conversations || []) {
         if (!conversation.attentionKey) continue;
         keys.set(conversation.sessionId, conversation.attentionKey);
-        const kind = conversation.activity === 'needs_input' ? 'question' : 'approval';
+        const kind = attentionKind(conversation);
         const item = { kind, workspaceId: workspace.workspaceId, conversationId: conversation.sessionId,
           title: conversation.title, workspaceName: workspace.displayName, attentionKey: conversation.attentionKey };
         if (observed.has(workspace.workspaceId)) {
@@ -197,9 +206,26 @@ function createA9NotificationCenter(options) {
     return notify(added);
   }
 
+  function noteScanFailure(error) {
+    const code = String(error && (error.code || error.message) || error || 'unknown').slice(0, 120);
+    const at = now();
+    if (scanFailure && scanFailure.code === code && at - scanFailure.recordedAt < SCAN_DIAGNOSTIC_WINDOW_MS) return;
+    scanFailure = { code, recordedAt: at };
+    record('A9_NOTIFY_SCAN_FAILED', error);
+  }
+  function noteScanRecovered() {
+    if (!scanFailure) return;
+    const previous = scanFailure.code;
+    scanFailure = null;
+    record('A9_NOTIFY_SCAN_RECOVERED', previous);
+  }
+
   function scan() {
-    try { return scanDirectory(config.readDirectory()); }
-    catch (error) { record('A9_NOTIFY_SCAN_FAILED', error); return 0; }
+    let workspaces;
+    try { workspaces = config.readDirectory(); }
+    catch (error) { noteScanFailure(error); return 0; }
+    noteScanRecovered();
+    return scanDirectory(workspaces);
   }
 
   /**
@@ -209,12 +235,12 @@ function createA9NotificationCenter(options) {
   function suppressConversation(conversationId) {
     let workspaces;
     try { workspaces = config.readDirectory(); }
-    catch (error) { record('A9_NOTIFY_SCAN_FAILED', error); return 0; }
+    catch (error) { noteScanFailure(error); return 0; }
     let count = 0;
     for (const workspace of workspaces || []) {
       for (const conversation of workspace.conversations || []) {
         if (conversation.sessionId !== conversationId || !conversation.attentionKey) continue;
-        remember(itemKey({ kind: conversation.activity === 'needs_input' ? 'question' : 'approval',
+        remember(itemKey({ kind: attentionKind(conversation),
           conversationId, attentionKey: conversation.attentionKey }));
         count += 1;
       }
@@ -236,6 +262,10 @@ function createA9NotificationCenter(options) {
     },
     /** Drops a reminder from the pending buffer after it was cancelled or woken inside the window. */
     forgetReminder(reminderId) { buffer = buffer.filter(item => item.reminderId !== reminderId); },
+    /** A replaced reminder: whatever reminder of that conversation is still waiting in the window is stale. */
+    forgetConversationReminders(conversationId) {
+      buffer = buffer.filter(item => !(item.kind === 'reminder_due' && item.conversationId === conversationId));
+    },
     startScanning() {
       if (scanTimer !== null) return;
       const tick = () => { scan(); scanTimer = setTimer(tick, config.scanMs || SCAN_MS); };
@@ -252,4 +282,4 @@ function createA9NotificationCenter(options) {
   };
 }
 
-module.exports = { createA9NotificationCenter, balloonContent, BALLOON_TITLE, COALESCE_MS, SCAN_MS };
+module.exports = { createA9NotificationCenter, attentionKind, balloonContent, BALLOON_TITLE, COALESCE_MS, SCAN_MS };

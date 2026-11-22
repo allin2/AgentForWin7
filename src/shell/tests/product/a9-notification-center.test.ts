@@ -1,4 +1,4 @@
-const { createA9NotificationCenter, balloonContent, BALLOON_TITLE } = require('../../product/a9-notification-center');
+const { createA9NotificationCenter, attentionKind, balloonContent, BALLOON_TITLE } = require('../../product/a9-notification-center');
 
 // A9-72 (ADR-0347): one notification entry; toast in the foreground, generic Win7 tray balloon in the background.
 describe('A9-72 notification centre', () => {
@@ -127,6 +127,29 @@ describe('A9-72 notification centre', () => {
     expect(delivered).toEqual([]);
   });
 
+  it('review P2-3: a replaced reminder is dropped from the merge window; the new one is not announced from there', () => {
+    const center = make();
+    center.notifyDue([due('c1', 'old'), due('c2', 'keep')]);
+    center.forgetConversationReminders('c1');
+    flush();
+    expect(toasts[0].items.map((item: any) => item.reminderId)).toEqual(['keep']);
+  });
+
+  it('review P2-4: a repeating scan error is recorded once per window and recovery once', () => {
+    let fail = true; let at = Date.parse('2026-11-20T08:00:00.000Z');
+    const center = createA9NotificationCenter({ platform: 'win32', isForeground: () => true, sendToRenderer() {}, now: () => at,
+      readDirectory: () => { if (fail) throw Object.assign(new Error('db'), { code: 'SQLITE_BUSY' }); return []; },
+      setTimer: (fn: () => void, ms: number) => { timers.push({ fn, ms }); return 1; }, clearTimer() {}, record: (entry: any) => diagnostics.push(entry) });
+    for (let i = 0; i < 30; i += 1) { center.scan(); at += 2000; }
+    expect(diagnostics.filter(item => item.code === 'A9_NOTIFY_SCAN_FAILED')).toHaveLength(1);
+    at += 60_000; center.scan();
+    expect(diagnostics.filter(item => item.code === 'A9_NOTIFY_SCAN_FAILED')).toHaveLength(2);
+    fail = false; center.scan(); center.scan();
+    expect(diagnostics.filter(item => item.code === 'A9_NOTIFY_SCAN_RECOVERED')).toHaveLength(1);
+    fail = true; at += 2000; center.scan();
+    expect(diagnostics.filter(item => item.code === 'A9_NOTIFY_SCAN_FAILED')).toHaveLength(3);
+  });
+
   describe('new approvals and questions from the directory scan', () => {
     it('the first scan and a first-seen workspace only set the baseline; a later new item notifies once', () => {
       const center = make();
@@ -148,6 +171,22 @@ describe('A9-72 notification centre', () => {
       workspaces = [workspace('wA', [pendingConversation('c', 'question:2', 'needs_input')])];
       center.scan(); flush();
       expect(toasts.map(item => item.items[0].kind)).toEqual(['question', 'question']);
+    });
+
+    it('review P1-3: a background question reported by the real directory shape (waiting_input) is a question, not an approval', () => {
+      expect(attentionKind({ activity: 'waiting_input' })).toBe('question');
+      expect(attentionKind({ activity: 'needs_input' })).toBe('question');
+      expect(attentionKind({ activity: 'waiting_approval' })).toBe('approval');
+      expect(attentionKind({ activity: 'needs_approval' })).toBe('approval');
+      const center = make();
+      workspaces = [workspace('wB', [])]; center.scan();
+      workspaces = [workspace('wB', [pendingConversation('bg', 'question:7', 'waiting_input')])];
+      center.scan(); flush();
+      expect(toasts[0].items).toEqual([expect.objectContaining({ kind: 'question', conversationId: 'bg' })]);
+      // suppress and scan agree on the kind, so snoozing a background question hides exactly that item.
+      workspaces = [workspace('wB', [pendingConversation('bg', 'question:8', 'waiting_input')])];
+      expect(center.suppressConversation('bg')).toBe(1);
+      expect(center.scan()).toBe(0);
     });
 
     it('ignores workspaces that are not resident and conversations without a pending item', () => {

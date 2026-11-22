@@ -139,6 +139,13 @@ describe('A9-17 real main entry startup ordering', () => {
     expect(() => h.app.emit('will-quit')).not.toThrow();
   });
 
+  test('A9-72 review P2-3: replacing a reminder drops the old one from the merge window before suppressing what already waits', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', '..', 'product', 'main.js'), 'utf8');
+    const branch = source.slice(source.indexOf("if (action === 'a9.conversation.remind.set')"));
+    expect(branch.indexOf('forgetConversationReminders(scope.conversationId)')).toBeGreaterThan(-1);
+    expect(branch.indexOf('forgetConversationReminders')).toBeLessThan(branch.indexOf('suppressConversation'));
+  });
+
   test('defers host creation until ready-to-show and gates valid IPC', async () => {
     const h = loadMainHarness();
     await Promise.resolve();

@@ -2221,7 +2221,8 @@
    * A9-72（ADR-0347）分组：置顶 → 活跃 → 运行中 → 稍后提醒 → 已结束。
    * - 置顶会话保留在置顶组，状态在原行更新；提醒只在行上显示到期时间。
    * - 待审批、待回答、失败、中断和提醒到期的会话留在活跃组靠前位置，即使设了提醒也不被收起。
-   * - 未置顶且正在运行的会话进入「运行中」；设了待触发提醒的空闲会话进入「稍后提醒」。
+   * - 设了待触发提醒且没有待处理项的会话（包括正在运行的）进入「稍后提醒」，后台任务继续运行；
+   *   其余未置顶且正在运行的会话进入「运行中」。已设提醒的行在任意分组都显示到期时间。
    * - 未读结果不会因空闲满 7 天自动结束；只有看到该次结果或手动结束后才离开活跃组。
    */
   function classifyInbox(items, now = Date.now()) {
@@ -2242,10 +2243,11 @@
       // 离开后由保存的 lastVisitedAt 继续留在活跃组，直到手动结束或满 7 天。
       const idleFor = item.viewed ? 0 : activityAt === null ? null : now - activityAt;
       const autoSettle = !item.hasDraft && !item.unread && idleFor !== null && idleFor >= INBOX_AUTO_SETTLE_MS;
+      // 优先级：置顶 > 待处理（待审批/待回答/失败/中断/提醒到期）> 稍后提醒（含运行中）> 运行中 > 活跃/已结束。
       const bucket = item.pinned ? 'pinned'
         : attention ? 'active'
-          : running ? 'running'
-            : item.reminderPending ? 'snoozed'
+          : item.reminderPending ? 'snoozed'
+            : running ? 'running'
               : live ? 'active' : (item.settledAt || autoSettle) ? 'settled' : 'active';
       item.bucket = bucket;
       item.settleInDays = bucket === 'active' && !live && !item.hasDraft && !item.unread && !item.viewed && idleFor !== null
@@ -2382,7 +2384,12 @@
     const labels = { set: '设置提醒', cancel: '取消提醒', wake: '立即唤醒', ack: '清除到期提醒' };
     const label = labels[action];
     if (state.browse && browseBlocked(label)) return null;
-    if (!item.scope || state.reminderBusy || state.inboxActionBusy) return null;
+    // 不静默忽略：行上显示原因，用户可以稍后重试。
+    if (!item.scope || state.reminderBusy || state.inboxActionBusy) {
+      state.inboxActionError = { key: item.key, message: !item.scope ? `${label}失败：该对话暂不可操作，请刷新后重试。` : '正在处理上一项对话操作，请稍候。' };
+      if (state.snapshot) renderConversationDirectory(state.snapshot);
+      return null;
+    }
     state.reminderBusy = item.key;
     state.inboxActionError = null;
     let response = null;
@@ -2658,7 +2665,7 @@
     const label = `${conversation.title || '新对话'}，${defaultWorkdir ? `默认目录 ${directoryName}` : workspace.displayName}，${statusText}${conversation.hasDraft ? '，有未发送草稿' : ''}${countdown ? `，${countdown}` : ''}${reminderText ? `，${reminderText}` : ''}${updated ? `，更新于 ${updated}` : ''}${reason ? `，${reason}` : ''}`;
     button.setAttribute('aria-label', label);
     button.title = `${conversation.title || '新对话'}\n${workspace.workspaceRoot || workspace.displayName}\n${statusText}${updated ? ` · ${updated}` : ''}${reason ? `\n${reason}` : ''}`;
-    if (status) { meta.textContent = status.text; meta.className = `conversation-state ${status.kind}`; }
+    if (status) { meta.textContent = reminderText ? `${status.text} · ${reminderText}` : status.text; meta.className = `conversation-state ${status.kind}`; }
     else if (reminderText) { meta.textContent = reminderText; meta.className = 'conversation-state snoozed'; }
     if (compact || archived) {
       title.appendChild(workspaceBadgeNode(badgeWorkspace));
@@ -3406,7 +3413,9 @@
       && !(item.kind !== 'reminder_due' && !state.browse && scope && scope.workspaceId === item.workspaceId
         && state.activeConversationId === item.conversationId));
     if (!items.length) return null;
-    const total = Number.isSafeInteger(message.total) && message.total >= items.length ? message.total : items.length;
+    // 总数与可见条目一致：渲染层过滤掉的条目不计入；主进程只带前 20 条时，其余仍计入总数。
+    const filtered = message.items.length - items.length;
+    const total = Number.isSafeInteger(message.total) && message.total - filtered >= items.length ? message.total - filtered : items.length;
     return showNoticeToast(items, total);
   }
 

@@ -12,7 +12,7 @@ const minutes = (count: number) => new Date(Date.now() + count * 60_000).toISOSt
 // A9-72 (ADR-0347): bounded left-column reads (deliverable A) and persisted reminders through scoped IPC (deliverable C).
 describe('A9-72 directory summary, reminders and scoped IPC on real SQLite', () => {
   let root: string, a: string, b: string, registry: any, handler: any, runtime: any, db: any;
-  let databases: any[], sql: string[], changed: any[], failChange: boolean;
+  let databases: any[], sql: Array<{ text: string; columns: string[] }>, changed: any[], failChange: boolean;
   const scope = () => ({ workspaceId: registry.getActive().workspaceId, conversationId: registry.getActive().runtime.getActiveConversationId() });
   const send = (action: string, payload: any, target: any = scope(), schemaVersion = 9) =>
     handler({}, { schemaVersion, action, payload, ...(target ? { scope: target } : {}) });
@@ -23,7 +23,13 @@ describe('A9-72 directory summary, reminders and scoped IPC on real SQLite', () 
       openDatabase: (file: string, flags: any) => {
         const opened = new Database(file, flags);
         const prepare = opened.prepare.bind(opened);
-        opened.prepare = (text: string) => { sql.push(String(text)); return prepare(text); };
+        opened.prepare = (text: string) => {
+          const statement: any = prepare(text);
+          let columns: string[] = [];
+          try { columns = statement.columns().map((column: any) => String(column.name)); } catch (_writeStatement) { /* statements that return no rows have no columns */ }
+          sql.push({ text: String(text), columns });
+          return statement;
+        };
         databases.push(opened);
         return opened;
       },
@@ -36,11 +42,23 @@ describe('A9-72 directory summary, reminders and scoped IPC on real SQLite', () 
       }),
     });
   };
-  // A body read is a statement whose first FROM is a history table. The activity column of the conversation list
-  // only probes a9_events inside EXISTS(...) for pending questions; that is a bounded existence check, not a body read.
-  const firstTable = (text: string) => (/^\s*SELECT[\s\S]*?\bFROM\s+(\w+)/i.exec(text) || [])[1];
-  const isBodyRead = (text: string) => ['a9_events', 'a9_checkpoints', 'a9_turns'].includes(String(firstTable(text)));
-  const bodyReads = () => sql.filter(isBodyRead);
+  // The probe looks at every table a statement touches, including sub-queries. A "history row read" is a statement whose
+  // top-level FROM/JOIN is a history table, or whose result columns carry fact payloads. Aggregates and EXISTS probes over
+  // history tables inside a9_sessions queries (activity, last-activity time) return no rows of those tables and are listed
+  // separately in HISTORY_PROBES so any new table they touch fails the test.
+  const HISTORY = ['a9_events', 'a9_checkpoints', 'a9_turns', 'a9_runs', 'a9_tasks', 'a9_approvals'];
+  const PAYLOAD_COLUMNS = /^(payload_json|binding_json|outcome_json)$/;
+  const tablesOf = (text: string) => Array.from(text.matchAll(/\b(?:FROM|JOIN)\s+(\w+)/gi), match => match[1].toLowerCase());
+  const topLevelTables = (text: string) => {
+    let depth = 0, outer = '';
+    for (const ch of text) { if (ch === '(') depth += 1; else if (ch === ')') depth -= 1; else if (depth === 0) outer += ch; }
+    return tablesOf(outer);
+  };
+  const isHistoryRowRead = (text: string, columns: string[] = []) =>
+    topLevelTables(text).some(table => HISTORY.includes(table)) || columns.some(column => PAYLOAD_COLUMNS.test(column));
+  const historyRowReads = () => sql.filter(item => isHistoryRowRead(item.text, item.columns));
+  const historyProbeTables = () => Array.from(new Set(sql.flatMap(item => tablesOf(item.text)).filter(table => HISTORY.includes(table)))).sort();
+  const HISTORY_PROBES = ['a9_approvals', 'a9_events', 'a9_runs', 'a9_tasks'];
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'w7ca-a9-72-'));
     databases = []; sql = []; changed = []; failChange = false;
@@ -65,7 +83,8 @@ describe('A9-72 directory summary, reminders and scoped IPC on real SQLite', () 
       sql = [];
       const summary = registry.getActive().runtime.getDirectorySummary();
       const list = registry.directory();
-      expect(bodyReads()).toEqual([]);
+      expect(historyRowReads().map(item => item.text.trim().slice(0, 80))).toEqual([]);
+      expect(historyProbeTables().filter(table => !HISTORY_PROBES.includes(table))).toEqual([]);
       expect(summary.conversations[0]).toEqual(expect.objectContaining({ sessionId: summary.activeConversationId }));
       expect(summary).not.toHaveProperty('facts');
       expect(summary).not.toHaveProperty('checkpoints');
@@ -73,10 +92,27 @@ describe('A9-72 directory summary, reminders and scoped IPC on real SQLite', () 
       expect(list.every((item: any) => item.opened)).toBe(true);
     });
 
+    it('with a pending approval the only top-level history read is the single-id attention-key query and no payload column is returned', () => {
+      const id = runtime.getActiveConversationId();
+      db.prepare(`INSERT INTO a9_approvals (approval_id, session_id, turn_id, tool_name, binding_json, decision, created_at)
+        VALUES ('ap1', ?, 't1', 'delete', '{"secret":"x"}', 'pending', ?)`).run(id, new Date().toISOString());
+      sql = [];
+      const summary = registry.getActive().runtime.getDirectorySummary();
+      expect(summary.conversations.find((item: any) => item.sessionId === id).attentionKey).toBe('approval:ap1');
+      const reads = historyRowReads();
+      expect(reads.length).toBeGreaterThan(0);
+      for (const read of reads) {
+        expect(read.text).toMatch(/SELECT approval_id FROM a9_approvals[\s\S]*LIMIT 1/);
+        expect(read.columns).toEqual(['approval_id']);
+      }
+      expect(JSON.stringify(summary)).not.toContain('secret');
+    });
+
     it('control: the full first-screen snapshot does read conversation bodies, so the spy can see them', () => {
       sql = [];
       registry.getActive().runtime.getSnapshot({ conversationPage: true });
-      expect(bodyReads().length).toBeGreaterThan(0);
+      expect(historyRowReads().length).toBeGreaterThan(0);
+      expect(historyProbeTables()).toEqual(expect.arrayContaining(['a9_checkpoints']));
     });
 
     it('switching reads only the target conversation first screen, not the other conversations', async () => {
@@ -103,7 +139,7 @@ describe('A9-72 directory summary, reminders and scoped IPC on real SQLite', () 
       }
       await runtime.activateConversation(second);
       runtime.getSnapshot({ conversationPage: true });
-      const bodyQueries = seen.filter(item => isBodyRead(item.text));
+      const bodyQueries = seen.filter(item => isHistoryRowRead(item.text));
       expect(bodyQueries.length).toBeGreaterThan(0);
       for (const query of bodyQueries) expect(query.args.flat()).not.toContain(first);
     });
@@ -113,7 +149,7 @@ describe('A9-72 directory summary, reminders and scoped IPC on real SQLite', () 
       sql = [];
       const result = await send('a9.workspace.activate', { workspaceId: registry.getActive().workspaceId }, null);
       expect(result.error).toBeUndefined();
-      expect(bodyReads()).toEqual([]);
+      expect(historyRowReads()).toEqual([]);
     });
   });
 

@@ -51,7 +51,7 @@ export interface A9ReminderRecord {
 }
 
 export const A9_REMINDER_MAX_AHEAD_MS = 366 * 24 * 60 * 60 * 1000;
-const A9_REMINDER_LIST_LIMIT = 512;
+export const A9_REMINDER_LIST_LIMIT = 512;
 
 export interface A9PersistenceDiagnostic {
   code: string;
@@ -78,6 +78,9 @@ class PersistenceDiagnosticBuffer {
       existing.count = Math.min(100_000, (existing.count ?? 0) + 1);
       return;
     }
+    // Reminder diagnostics are raised again on every scheduler scan: keep one entry per code (and per row for invalid records).
+    if (entry.code === 'A9_REMINDER_LIST_TRUNCATED' && existing) return;
+    if (entry.code === 'A9_REMINDER_INVALID' && this.entries.some((item) => item.code === entry.code && item.rowId === entry.rowId)) return;
     if (this.entries.length >= MAX_PERSISTENCE_DIAGNOSTICS) return;
     this.entries.push({ ...entry });
   }
@@ -1162,14 +1165,24 @@ export class A9PersistenceManager {
     return true;
   }
 
-  /** Bounded scan of every active conversation that carries a reminder, in any workspace. */
+  /**
+   * Bounded scan of every active conversation that carries a reminder, in any workspace. Records are ordered by due
+   * time, so the reminders closest to firing are always kept; if more than the limit exist, the rest are not read and
+   * a structured diagnostic (A9_REMINDER_LIST_TRUNCATED) is added to the persistence diagnostics shown in the UI.
+   */
   listConversationReminders(): A9ReminderRecord[] {
     const rows = this.db.prepare(`
       SELECT session_id, workspace_path, title, metadata_json FROM a9_sessions
       WHERE state = 'active'
         AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.reminder.version') END = 1
-      ORDER BY session_id LIMIT ?
-    `).all(A9_REMINDER_LIST_LIMIT) as any[];
+      ORDER BY json_extract(metadata_json, '$.reminder.dueAt'), session_id LIMIT ?
+    `).all(A9_REMINDER_LIST_LIMIT + 1) as any[];
+    if (rows.length > A9_REMINDER_LIST_LIMIT) {
+      rows.length = A9_REMINDER_LIST_LIMIT;
+      this.diagnosticBuffer.add({ code: 'A9_REMINDER_LIST_TRUNCATED',
+        detail: `More than ${A9_REMINDER_LIST_LIMIT} reminders exist; only the earliest ${A9_REMINDER_LIST_LIMIT} are scheduled.`,
+        count: 1, table: 'a9_sessions', rowId: '' });
+    }
     const out: A9ReminderRecord[] = [];
     for (const row of rows) {
       const metadata = safeParse(String(row.metadata_json), { buffer: this.diagnosticBuffer, table: 'a9_sessions', rowId: row.session_id });

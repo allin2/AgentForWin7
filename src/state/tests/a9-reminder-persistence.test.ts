@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import Database from 'better-sqlite3';
-import { A9PersistenceManager, A9_SCHEMA_VERSION, SqliteDatabase } from '../src';
+import { A9PersistenceManager, A9_REMINDER_LIST_LIMIT, A9_SCHEMA_VERSION, SqliteDatabase } from '../src';
 
 const now = '2026-11-20T00:00:00.000Z';
 const at = (minutes: number) => new Date(Date.parse(now) + minutes * 60_000).toISOString();
@@ -142,5 +142,25 @@ describe('A9-72 persisted reminders (ADR-0347)', () => {
     expect(manager.getConversationAttentionKey('s')).toBe('approval:ap1');
     manager.db.prepare("UPDATE a9_approvals SET decision = 'approved'").run();
     expect(manager.getConversationAttentionKey('s')).toBeNull();
+  });
+
+  it('lists the earliest-due reminders first and reports truncation once instead of silently dropping the rest', () => {
+    const total = A9_REMINDER_LIST_LIMIT + 3;
+    // Created in reverse due order so that ordering by session id would keep the wrong ones.
+    for (let i = 0; i < total; i += 1) {
+      const id = `m-${String(total - i).padStart(4, '0')}`;
+      manager.createConversation(id, path.join(root, `w${i % 40}`));
+      manager.setConversationReminder(id, path.join(root, `w${i % 40}`), at(10 + (total - i)), now);
+    }
+    const first = manager.listConversationReminders();
+    expect(first).toHaveLength(A9_REMINDER_LIST_LIMIT);
+    const dues = first.map(item => Date.parse(item.reminder.dueAt));
+    expect(dues).toEqual([...dues].sort((a, b) => a - b));
+    expect(first[0].reminder.dueAt).toBe(at(11));
+    expect(first.some(item => item.sessionId === `m-${String(total).padStart(4, '0')}`)).toBe(false);
+    manager.listConversationReminders();
+    const reported = manager.getDiagnostics().filter(item => item.code === 'A9_REMINDER_LIST_TRUNCATED');
+    expect(reported).toHaveLength(1);
+    expect(reported[0].detail).toContain(String(A9_REMINDER_LIST_LIMIT));
   });
 });

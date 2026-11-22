@@ -1167,8 +1167,11 @@ registerDiagnosticIpc('product:a9-request', withStartupBarrier(createA9ProductRe
   workspaceRegistry: a9Workspaces,
   onReminderChanged: ({ action, scope, reminderId }) => {
     a9Reminders.reschedule();
-    if (action === 'a9.conversation.remind.set') a9Notifications.suppressConversation(scope.conversationId);
-    else if (reminderId) a9Notifications.forgetReminder(reminderId);
+    if (action === 'a9.conversation.remind.set') {
+      // The replaced reminder may still sit in the 400 ms merge window: drop it, then treat what already waits as announced.
+      a9Notifications.forgetConversationReminders(scope.conversationId);
+      a9Notifications.suppressConversation(scope.conversationId);
+    } else if (reminderId) a9Notifications.forgetReminder(reminderId);
   },
   openWorkdir: async workspacePath => {
     const error = await shell.openPath(workspacePath);

@@ -1,4 +1,4 @@
-const { createA9ReminderService, TIMER_MAX_MS } = require('../../product/a9-reminder-service');
+const { createA9ReminderService, TIMER_MAX_MS, SEGMENT_MS, MARK_BACKOFF_MS } = require('../../product/a9-reminder-service');
 
 // A9-72 (ADR-0347): one timer for the nearest pending reminder, restart catch-up and stale-id safety, on a fake clock.
 describe('A9-72 reminder scheduler', () => {
@@ -30,13 +30,13 @@ describe('A9-72 reminder scheduler', () => {
   };
   beforeEach(() => { clock = Date.parse('2026-11-20T08:00:00.000Z'); timers = []; nextId = 1; records = []; marked = []; due = []; diagnostics = []; failList = false; });
 
-  it('keeps exactly one timer, armed for the nearest pending reminder', () => {
-    records = [record('a', 'pending', 30 * 60_000), record('b', 'pending', 5 * 60_000), record('c', 'due', -1000, { firedAt: iso(-500), notifiedAt: iso(-400) })];
+  it('keeps exactly one timer, armed for the nearest pending reminder (never longer than one segment)', () => {
+    records = [record('a', 'pending', 30 * 60_000), record('b', 'pending', 30_000), record('c', 'due', -1000, { firedAt: iso(-500), notifiedAt: iso(-400) })];
     const service = make();
     service.start();
     expect(timers).toHaveLength(1);
-    expect(timers[0].ms).toBe(5 * 60_000);
-    expect(service.status()).toMatchObject({ armed: true, nextDueAt: iso(5 * 60_000) });
+    expect(timers[0].ms).toBe(30_000);
+    expect(service.status()).toMatchObject({ armed: true, nextDueAt: iso(30_000) });
     service.reschedule(); service.reschedule();
     expect(timers).toHaveLength(1);
   });
@@ -47,7 +47,7 @@ describe('A9-72 reminder scheduler', () => {
     advance(5 * 60_000);
     expect(due).toEqual([{ ids: ['a'], source: 'timer' }]);
     expect(timers).toHaveLength(1);
-    expect(timers[0].at).toBe(clock + 15 * 60_000);
+    expect(timers[0].at).toBe(clock + SEGMENT_MS);
     advance(15 * 60_000);
     expect(due.map(item => item.ids)).toEqual([['a'], ['b']]);
     expect(timers).toHaveLength(0);
@@ -106,13 +106,63 @@ describe('A9-72 reminder scheduler', () => {
     expect(due).toEqual([]);
   });
 
-  it('splits waits longer than the 32-bit timer limit and keeps a 366-day reminder valid', () => {
+  it('splits long waits into segments (below the 32-bit timer limit) and keeps a 366-day reminder valid', () => {
     records = [record('a', 'pending', 366 * 24 * 60 * 60_000)];
     const service = make(); service.start();
-    expect(timers[0].ms).toBe(TIMER_MAX_MS);
-    advance(TIMER_MAX_MS);
+    expect(timers[0].ms).toBe(SEGMENT_MS);
+    expect(SEGMENT_MS).toBeLessThan(TIMER_MAX_MS);
+    advance(SEGMENT_MS);
     expect(due).toEqual([]);
     expect(timers).toHaveLength(1);
+    expect(timers[0].ms).toBe(SEGMENT_MS);
+  });
+
+  it('a system clock moved forward fires the reminder at the next segment, not at the old delay', () => {
+    records = [record('a', 'pending', 6 * 60 * 60_000)];
+    const service = make(); service.start();
+    clock += 6 * 60 * 60_000; // wall clock jumped; no resume event
+    const first = timers.shift()!;
+    expect(first.ms).toBe(SEGMENT_MS);
+    first.fn();
+    expect(due).toEqual([{ ids: ['a'], source: 'timer' }]);
+  });
+
+  it('a mark-due write that always fails backs off: bounded re-arms and diagnostics, other reminders still fire on time', () => {
+    records = [record('bad', 'pending', -1000), record('ok', 'pending', 3 * 60_000)];
+    let attempts = 0;
+    const service = createA9ReminderService({ now: () => clock,
+      setTimer: (fn: () => void, ms: number) => { const id = nextId++; timers.push({ id, at: clock + ms, fn, ms }); return id; },
+      clearTimer: (id: number) => { timers = timers.filter(item => item.id !== id); },
+      listReminders: () => records,
+      markDue: (sessionId: string, reminderId: string, now: string) => {
+        if (sessionId === 'bad') { attempts += 1; throw Object.assign(new Error('readonly'), { code: 'SQLITE_READONLY' }); }
+        const f = records.find(item => item.sessionId === sessionId)!; f.reminder = { ...f.reminder, status: 'due', firedAt: now }; return f.reminder;
+      },
+      onDue: (batch: any[]) => due.push({ ids: batch.map(item => item.sessionId), source: 'x' }),
+      record: (entry: any) => diagnostics.push(entry) });
+    let armed = 0;
+    const originalPush = timers.push.bind(timers);
+    timers.push = (...items: any[]) => { armed += items.length; return originalPush(...items); };
+    service.start();
+    expect(attempts).toBe(1);
+    expect(timers.every(item => item.ms > 0)).toBe(true);
+    // Ten minutes of fake time, advanced one timer at a time.
+    const end = clock + 10 * 60_000;
+    let guard = 0;
+    while (guard++ < 1000) {
+      const next = timers.slice().sort((a, b) => a.at - b.at)[0];
+      if (!next || next.at > end) break;
+      clock = Math.max(clock, next.at);
+      timers = timers.filter(item => item !== next);
+      next.fn();
+    }
+    expect(guard).toBeLessThan(100);
+    expect(armed).toBeLessThan(40);
+    expect(attempts).toBeLessThanOrEqual(Math.ceil(10 * 60_000 / MARK_BACKOFF_MS) + 1);
+    const failures = diagnostics.filter(item => item.code === 'A9_REMINDER_MARK_FAILED');
+    expect(failures.length).toBe(attempts);
+    expect(failures[0]).toMatchObject({ detail: 'SQLITE_READONLY' });
+    expect(due.filter(item => item.ids.includes('ok'))).toHaveLength(1);
   });
 
   it('retries after a scan failure and records a structured diagnostic instead of staying silent', () => {

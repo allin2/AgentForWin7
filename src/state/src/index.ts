@@ -138,6 +138,7 @@ export {
   A9ConversationReminder,
   A9ReminderRecord,
   A9_REMINDER_MAX_AHEAD_MS,
+  A9_REMINDER_LIST_LIMIT,
   A9OpenOptions,
   A9OpenOutcome,
   A9PersistenceManager,

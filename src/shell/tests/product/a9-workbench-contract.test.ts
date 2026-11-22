@@ -2494,6 +2494,72 @@ describe('A9 unified desktop workbench contract', () => {
     expect(t.row('a1').children[0].disabled).toBe(true);
   });
 
+  it('A9-72 review P1-1: a running conversation with a reminder goes to 稍后提醒 and shows its due time; a pending approval keeps it in 活跃 with the due time still visible', () => {
+    const t = createInboxHarness();
+    t.context.loadInboxPrefs();
+    t.context.state.inboxOpen = { snoozed: true };
+    const { b, snapshot, inFuture } = reminderSnapshot();
+    const pending = (id: string) => ({ version: 1, id, status: 'pending', dueAt: inFuture(3600_000), createdAt: new Date().toISOString(), firedAt: null, notifiedAt: null });
+    // a3 在当前工作区运行中；b2 在后台运行；b1 待审批。
+    const withReminders = { ...snapshot,
+      conversations: snapshot.conversations.map((item: any) => item.sessionId === 'a3' ? { ...item, reminder: pending('rem-a3') } : item),
+      workspaces: [snapshot.workspaces[0], { ...snapshot.workspaces[1], conversations: snapshot.workspaces[1].conversations.map((item: any) =>
+        item.sessionId === 'b1' ? { ...item, reminder: pending('rem-b1') } : item.sessionId === 'b2' ? { ...item, reminder: pending('rem-b2') } : item) }] };
+    t.render(withReminders);
+    const groups = t.groups();
+    const snoozedName = Object.keys(groups).find(name => name.startsWith('稍后提醒'))!;
+    expect(groups[snoozedName].sort()).toEqual(['a2', 'a3', 'b2']);
+    expect(groups.活跃).toContain('b1');
+    expect(groups.活跃[0]).toBe('b1');
+    const label = (id: string) => t.row(id).children[0].getAttribute('aria-label');
+    const visible = (id: string) => t.row(id).children[0].children.map((child: any) => child.textContent).join('|');
+    // 到期时间在行的可见文字里，而不只是无障碍标签。
+    for (const id of ['a3', 'b2', 'b1']) {
+      expect(label(id)).toMatch(/提醒 /);
+      expect(visible(id)).toMatch(/提醒 /);
+    }
+    expect(visible('a3')).toContain('运行中');
+    expect(visible('b1')).toContain('待审批');
+    // 后台任务继续运行：提醒不改变活动状态，也不调用任何接口。
+    expect(t.calls.filter(([name]: any) => name !== 'visit')).toEqual([]);
+    // 立即唤醒之后按运行状态归组：回到「运行中」，原提醒不再显示。
+    const woken = { ...withReminders, conversations: withReminders.conversations.map((item: any) => { const { reminder, ...rest } = item; return item.sessionId === 'a3' ? rest : item; }) };
+    t.render(woken);
+    expect(Object.keys(t.groups()).some(name => name.startsWith('运行中'))).toBe(true);
+    expect(Object.entries(t.groups()).find(([name]) => name.startsWith('运行中'))![1]).toContain('a3');
+    expect(visible('a3')).not.toMatch(/提醒 /);
+    expect(b).toHaveLength(64);
+  });
+
+  it('A9-72 review P2-7: an unread result is not auto-settled after 7 idle days and is found in 活跃; once seen it settles', () => {
+    const t = createInboxHarness();
+    t.context.loadInboxPrefs();
+    const { snapshot, iso } = reminderSnapshot();
+    const old = (fields: any) => ({ ...snapshot, conversations: snapshot.conversations.map((item: any) =>
+      item.sessionId === 'a4' ? { ...item, lastActivityAt: iso(30 * DAY), updatedAt: iso(30 * DAY), ...fields } : item) });
+    t.render(old({ lastCompletedAt: iso(30 * DAY), lastVisitedAt: iso(31 * DAY) }));
+    expect(t.groups().活跃).toContain('a4');
+    expect(t.row('a4').children[0].getAttribute('aria-label')).toContain('已完成');
+    t.render(old({ lastCompletedAt: iso(30 * DAY), lastVisitedAt: iso(29 * DAY) }));
+    t.context.state.inboxSettledOpen = true;
+    t.render(old({ lastCompletedAt: iso(30 * DAY), lastVisitedAt: iso(29 * DAY) }));
+    expect(t.groups().已结束).toContain('a4');
+  });
+
+  it('A9-72 review P2-8: a reminder action blocked by a running one shows a visible reason on the row instead of returning silently', async () => {
+    const t = createInboxHarness();
+    t.context.loadInboxPrefs();
+    const { a, snapshot } = reminderSnapshot();
+    t.render(snapshot);
+    t.context.state.reminderBusy = `${a}:a2`;
+    const item = t.context.classify([{ key: `${a}:a4`, sessionId: 'a4', activity: 'idle', scope: { workspaceId: a, conversationId: 'a4' }, workspace: { workspaceId: a, displayName: 'alpha' }, lastActivityAt: new Date().toISOString() }])[0];
+    expect(await t.context.runReminderAction('cancel', item, {})).toBeNull();
+    expect(t.context.state.inboxActionError).toEqual({ key: `${a}:a4`, message: '正在处理上一项对话操作，请稍候。' });
+    expect(t.calls.filter(([name]: any) => String(name).startsWith('remind.'))).toEqual([]);
+    expect(await t.context.runReminderAction('set', { ...item, scope: null }, { dueAt: new Date().toISOString() })).toBeNull();
+    expect(t.context.state.inboxActionError.message).toContain('暂不可操作');
+  });
+
   function createNoticeHarness(snapshot: any) {
     const h = createPaneHarness();
     const inbox = script.slice(script.indexOf('  function conversationStatusLabel('), script.indexOf('  function hydrateDraft('));
@@ -2600,6 +2666,11 @@ describe('A9 unified desktop workbench contract', () => {
     const merged = t.context.handleA9Notification({ schemaVersion: 1, type: 'toast', total: 4, items: [item('x2'), item('x3', 'question'), item('x4', 'reminder_due')] });
     expect(merged.textContent).toContain('4 条对话需要你处理');
     expect(merged.textContent).toContain('查看列表');
+    // 总数与可见条目一致：被渲染层过滤掉的条目（正在查看的对话）不计入；主进程截断到 20 条时其余仍计入。
+    const filteredToast = t.context.handleA9Notification({ schemaVersion: 1, type: 'toast', total: 3, items: [item('a1', 'approval', a), item('f1'), item('f2')] });
+    expect(filteredToast.textContent).toContain('2 条对话需要你处理');
+    const truncated = t.context.handleA9Notification({ schemaVersion: 1, type: 'toast', total: 25, items: [item('g1'), item('g2')] });
+    expect(truncated.textContent).toContain('25 条对话需要你处理');
     // 最多同时 3 条。
     t.context.handleA9Notification({ schemaVersion: 1, type: 'toast', total: 1, items: [item('x5')] });
     t.context.handleA9Notification({ schemaVersion: 1, type: 'toast', total: 1, items: [item('x6')] });
