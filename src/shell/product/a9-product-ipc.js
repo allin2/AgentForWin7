@@ -453,7 +453,7 @@ function createA9ProductRequestHandler(options) {
           }
           return await runtime.dismissRecovered(payload);
         case A9_ACTIONS.TURN_STOP:
-          return await runtime.stop();
+          return await runtime.stop(request.scope ? request.scope.conversationId : undefined);
         case A9_ACTIONS.CONVERSATION_CREATE:
           exactObject(payload, [], 'A9_PAYLOAD_INVALID');
           return await runtime.createConversation();

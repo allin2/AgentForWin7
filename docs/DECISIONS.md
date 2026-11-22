@@ -5655,3 +5655,12 @@ Claude P2-1、P2-3 已补测试，P2-4 已修复；P2-2 按裁决保留为 K7。
 - 背景：旧版 artifactBindingVersion 1 读取器会忽略未知 pairedTransfers 字段；降级打开新工作区时，可能绕过配对撤销保护并删除唯一目标副本。
 - 决定：只在带配对转移标记的 checkpoint 使用 artifactBindingVersion 2；现有普通 checkpoint 继续使用 1。新读取器支持 1，且仅在严格验证配对字段时接受 2；配对字段与版本必须一致。旧读取器因未知绑定版本拒绝恢复，不进行自动降级或移除标记。
 - 边界：不重写历史 checkpoint 或冻结候选。TransferReceipt 仍为 v1。旧版能否读取其他普通 checkpoint 与新版本能否读取历史普通 checkpoint 分别验证，不将拒读写成恢复 PASS。
+
+## ADR-0340 A9-71 同目录一写多只读并行对话模型与持久化边界
+
+- 状态：Accepted（2026-11-16 UTC，负责人对 A9-71 回复“批准甲”，确认实现范围与 3 路全局模型请求上限）。
+- 背景：ADR-0319 与 A9-52 已实现跨工作区并行对话，但同一工作区目录仍绑定单一活动会话槽位，导致写任务运行中同目录无法新建或并行执行只读查代码与问答（报 `A9_CONVERSATION_BUSY`）。同时 Win7 面临 `MAX_PATH` 限制、NTFS 文件句柄独占锁与非 Git 目录普遍存在，不适合默认套娃建 Worktree 或直接开放同物理目录多写者。
+- 决定：同一工作区共享目录身份、`a9_workspace_locks` 跨进程写锁与 `A9WorkspaceService`，将执行态（消息恢复、草稿、队列、问询、模型 loop、停止控制与取消信号）按 `conversationId` 独立维护；每工作区最多允许 1 条会话持有写槽位（`full_access` 轮次执行、待审批、待回答或持有未确认清理后台进程时占用），其余同目录并发对话仅允许以 `read_only` 模式运行（工具面仅限只读集合，不冻结目录基线）。写槽位已被占用时，在 `+` 入口选同一目录新建对话直接建为 `read_only` 并行会话；在 `full_access` 会话直接发送必须显式拒绝并提示原因，禁止静默降级为只读执行。原写对话释放写槽位且只读对话空闲时，允许用户手动将该对话切换为 `full_access`。全应用在途模型请求并发上限调整为 `3` 路（`maxConcurrentRequests: 3`），待后续 Win7 实机窗口复核峰值内存与句柄。
+- 数据与接口：保留 `a9_workspaces.permission_mode` 作为工作区默认模式与 `a9_workspace_conversation_state.active_session_id` 记录最近焦点会话，在 `a9_sessions.metadata_json` 增加版本化会话模式覆盖字段（`modeOverride`、`version=1`），不升级 `A9_SCHEMA_VERSION`、不新增表或列；旧版应用仍可打开同一数据库。IPC v9 请求继续严格绑定 `(workspaceId, conversationId)`，停止动作只作用于对应会话，工作区关闭/退出覆盖全部会话实例回收。默认目录（ADR-0323）维持 1 对 1 绑定。
+- 适用替代：补充并局部放宽 ADR-0319 与 A9-52 中同工作区禁止多会话并发只读执行与运行中切换的限制，以及 `maxConcurrentRequests: 2` 的全应用请求并发上限；不放宽单写槽位、整轮 Checkpoint 单写基线、重启不自动重放及跨进程写锁语义。
+- 边界：本决定不包含同物理目录多写者或 Git Worktree 自动派生合并；不新增依赖或系统权限，Win7 实机、门 A/B、推送与发布仍须逐次报批，合同见 [A9-71](tasks/A9_71_SAME_WORKSPACE_READONLY_CONCURRENCY.md)。

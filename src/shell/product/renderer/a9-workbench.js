@@ -84,16 +84,16 @@
     viewer: null,
     running: false,
     outputGapRequests: new Set(),
-    approvalDecision: null,
-    officeSelectionUpdating: false,
+    approvalDecisions: new Map(),
+    officeSelectionUpdates: new Set(),
     sampleConfirmBusy: null,
     officeSampleSignature: null,
     officeSkillsBusy: false,
-    questionReply: null,
+    questionReplies: new Map(),
     lastFocused: null,
     providerHydratedSignature: null,
     conversationSignature: null,
-    continuingTaskId: null,
+    continuingTasks: new Map(),
     managedRenderSignature: null,
     managedConfirmation: null,
     managedDismissBusy: false,
@@ -121,7 +121,7 @@
     draftHydratedConversationId: null,
     draftTimer: null,
     draftSaving: false,
-    queueBusy: false,
+    queueUpdates: new Set(),
     undoConfirmations: Object.create(null),
     // ADR-0114：事件数据层与过程渲染状态。
     inspectorEvents: new Map(),
@@ -248,7 +248,22 @@
   }
 
   function activeManagedProcesses(snapshot) {
-    return ((snapshot && snapshot.managedProcesses) || []).filter((item) => ['running', 'starting', 'running_unknown', 'identity_mismatch'].includes(item.lastProbeStatus) || item.cleanupRequired === true);
+    return (snapshot?.managedProcesses || []).filter(item =>
+      (!item.owner || item.owner.conversationId === snapshot.activeConversationId) &&
+      (['running', 'starting', 'running_unknown', 'identity_mismatch'].includes(item.lastProbeStatus) || item.cleanupRequired === true));
+  }
+
+  function canStopConversation(snapshot) {
+    return state.running || (snapshot?.controls ? snapshot.controls.canStop === true : activeManagedProcesses(snapshot).length > 0);
+  }
+
+  function renderWriteSlot(snapshot) {
+    const button = el('write-slot-owner');
+    if (!button) return;
+    const holder = snapshot?.writeSlot;
+    const elsewhere = holder?.conversationId && holder.conversationId !== snapshot.activeConversationId;
+    button.hidden = Boolean(state.browse || state.defaultConversationPending || !elsewhere);
+    if (elsewhere) button.textContent = `查看占用写槽位的对话：${holder.title || '新对话'}`;
   }
 
   function renderManagedProcesses(snapshot) {
@@ -361,6 +376,7 @@
 
   function syncComposer() {
     if (state.defaultConversationPending) {
+      renderWriteSlot(null);
       el('task-prompt').disabled = state.workspaceOperation;
       el('run-task').hidden = false;
       el('run-task').disabled = !canSubmit();
@@ -381,7 +397,7 @@
     const stop = el('cancel-task');
     const railStop = el('rail-stop');
     const hasManaged = activeManagedProcesses(snapshot).length > 0;
-    const canStop = state.running || hasManaged || Boolean(snapshot && snapshot.controls && snapshot.controls.canStop);
+    const canStop = canStopConversation(snapshot);
     const stopKind = state.running
       ? 'turn'
       : snapshot && snapshot.controls ? snapshot.controls.stopKind : hasManaged ? 'managed_process' : 'none';
@@ -398,7 +414,8 @@
     const queueButton = el('queue-task');
     if (queueButton) {
       queueButton.hidden = !state.running;
-      queueButton.disabled = state.workdirBusy || state.queueBusy || !root.win7AgentComposerController.controls(snapshot, state.running, prompt.value).canQueue;
+      queueButton.disabled = state.workdirBusy || state.queueUpdates.has(state.activeConversationId)
+        || !root.win7AgentComposerController.controls(snapshot, state.running, prompt.value).canQueue;
     }
     renderQueue(snapshot);
     stop.hidden = !canStop;
@@ -413,7 +430,7 @@
     if (runtimeUnavailable) text('session-status', `Runtime 初始化受限：${runtimeDiagnostic(snapshot)}。请打开诊断查看原始运行时事实。`);
     else if (!snapshot) text('session-status', '选择一个本地工作区后再开始任务。');
     else if (blockedMode) text('session-status', '先为当前工作区明确选择 Full Access 或 Read Only。');
-    else if (blockedApproval) text('session-status', '先处理当前绑定审批；同一工作区一次只执行一个 A9 任务。');
+    else if (blockedApproval) text('session-status', '请先处理当前对话的审批。');
     else if (blockedQuestion) text('session-status', '先回答或取消当前问题；等待时不会继续模型请求，也不会自动同意任何操作。');
     else if (!snapshot.provider || !snapshot.provider.configured) text('session-status', 'Provider 尚未配置。打开设置并完成原生 tool_calls 探测。');
     else if (!snapshot.provider.probe || snapshot.provider.probe.classification !== 'tool_calling') text('session-status', 'Provider 尚未通过原生 tool_calls 探测；任务发送保持禁用。');
@@ -423,6 +440,8 @@
       text('session-status', recovered.length > 0
         ? `检测到 ${recovered.length} 个重启恢复的 PID 事实；身份无法证明，应用不会发送终止信号。请在系统中核对并停止后再次点击“停止后台进程”。`
         : '托管后台进程仍在运行；可继续工作，或点击“停止后台进程”回收进程树。');
+    } else if (snapshot.writeSlot && snapshot.writeSlot.conversationId !== snapshot.activeConversationId) {
+      text('session-status', snapshot.mode === 'read_only' ? '当前为只读并行，可继续阅读和提问。' : snapshot.writeSlot.reason);
     }
     // A9-56（ADR-0324）：就绪时不再常驻说明；空文本由 .status-line:empty 收起，阻断与异常仍写入同一 live region。
     else text('session-status', '');
@@ -431,6 +450,7 @@
       && Boolean(snapshot.provider && snapshot.provider.configured && snapshot.provider.probe
         && snapshot.provider.probe.classification === 'tool_calling') && !hasManaged;
     el('session-status').dataset.tone = routine ? 'info' : 'block';
+    renderWriteSlot(snapshot);
   }
 
   function resizeComposer() {
@@ -1275,7 +1295,8 @@
   }
 
   function updateContinuationCard(block, recovery) {
-    if (!recovery && block.recovery && state.continuingTaskId === block.recovery.taskId) recovery = block.recovery;
+    const continuingTaskId = state.continuingTasks.get(state.activeConversationId);
+    if (!recovery && block.recovery && continuingTaskId === block.recovery.taskId) recovery = block.recovery;
     if (!recovery) {
       if (block.continueEl) { block.continueEl.remove(); block.continueEl = null; }
       return;
@@ -1307,7 +1328,7 @@
       block.continueButton = button;
     }
     block.recovery = recovery;
-    const busy = state.continuingTaskId === recovery.taskId;
+    const busy = continuingTaskId === recovery.taskId;
     block.continueButton.textContent = busy ? '正在继续' : '继续';
     block.continueButton.disabled = busy || state.running || recovery.canContinue !== true;
     const unknown = (recovery.unknownResults || []).length;
@@ -1536,7 +1557,7 @@
       snapshot.activeConversationId,
       state.eventMaxId,
       state.eventsLoading,
-      state.continuingTaskId,
+      state.continuingTasks.get(snapshot.activeConversationId),
       snapshot.recoveryTasks || [],
       state.eventsError,
       state.eventsTruncated,
@@ -2097,9 +2118,9 @@
       });
     };
     (snapshot.conversations || []).filter((item) => item.state === 'active')
-      .forEach((item) => add(current, item, snapshot.agentStatus, snapshot.activeConversationId, Boolean(controls.canSwitch), true));
+      .forEach(item => add(current, item, snapshot.agentStatus, snapshot.activeConversationId, Boolean(controls.canActivate ?? controls.canSwitch), true));
     (snapshot.workspaces || []).filter((workspace) => workspace.opened && workspace.workspaceId !== currentId).forEach((workspace) => {
-      (workspace.conversations || []).forEach((item) => add(workspace, item, workspace.status, workspace.activeConversationId, Boolean(workspace.canSwitch), false));
+      (workspace.conversations || []).forEach((item) => add(workspace, item, null, workspace.activeConversationId, Boolean(workspace.canSwitch), false));
     });
     return items;
   }
@@ -2294,11 +2315,10 @@
     if (browse && sameWorkspace && conversation.sessionId === browse.targetId) return 'none';
     if (sameWorkspace && scope && conversation.sessionId === scope.conversationId) return 'none';
     if (archived) return browsable ? 'browse' : 'none';
-    const canSwitch = Boolean(snapshot.conversationControls && snapshot.conversationControls.canSwitch);
-    if (browsable && (browse || !canSwitch)) return 'browse';
-    if (browsable && canSwitch) return 'switch';
+    const controls = snapshot.conversationControls || {};
+    if (browsable && browse && !controls.canActivate) return 'browse';
     if (conversation.switchable) return 'switch';
-    if (conversation.isCurrent && !conversation.viewed && browsable) return 'browse';
+    if (browsable) return 'browse';
     return 'none';
   }
 
@@ -2326,7 +2346,7 @@
     const status = archived ? null : inboxStatus(conversation);
     const updated = conversation.updatedAt ? new Date(conversation.updatedAt).toLocaleString() : '';
     const controls = snapshot.conversationControls || {};
-    const lockReason = conversation.isCurrent && !controls.canSwitch && !viewed
+    const lockReason = conversation.isCurrent && !(controls.canActivate ?? controls.canSwitch) && !viewed
       ? `${controls.reason || '当前任务尚未结束'}，停止或完成后可切换`
       : !conversation.isCurrent && !conversation.switchable ? '该工作区任务尚未结束，停止或完成后可切换到其他对话' : '';
     const reason = rowAction === 'return' ? '执行对话，点击返回'
@@ -2842,6 +2862,8 @@
     state.activeConversationId = snapshot.activeConversationId || null;
     if (state.renderedConversationId !== state.activeConversationId) {
       state.renderedConversationId = state.activeConversationId;
+      setFieldError('a9-turn-error', '');
+      setFieldError('a9-approval-error', '');
       resetConversationEvents();
     }
     if (snapshot.conversationPage) {
@@ -2951,7 +2973,7 @@
     const modeButton = el('a9-mode-open');
     modeButton.hidden = !ready || !workspace;
     modeButton.disabled = !ready || !workspace;
-    modeButton.textContent = `权限：${modeLabel(snapshot.mode)}`;
+    modeButton.textContent = `权限：${snapshot.modeScope === 'conversation' && snapshot.mode === 'read_only' ? '只读并行' : modeLabel(snapshot.mode)}`;
     modeButton.title = '';
     renderManagedProcesses(snapshot);
     renderTemplateSamples(snapshot);
@@ -3135,6 +3157,7 @@
   async function runConversationOperation(operation) {
     if (state.browse && browseBlocked('切换、新建、归档或恢复对话')) return null;
     if (state.workspaceOperation) return null;
+    state.workspaceOperation = true;
     state.snapshotGeneration += 1;
     state.snapshotPollingPauses += 1;
     syncSnapshotPolling();
@@ -3158,6 +3181,7 @@
       showGlobalError(errorMessage(error, '对话操作失败。'), '刷新状态', () => { void refreshSnapshot(); });
       return null;
     } finally {
+      state.workspaceOperation = false;
       state.snapshotPollingPauses -= 1;
       syncSnapshotPolling();
     }
@@ -3178,7 +3202,7 @@
   function workspaceSummary(workspace) {
     const isCurrent = state.snapshot && state.snapshot.scope && state.snapshot.scope.workspaceId === workspace.workspaceId;
     const items = isCurrent ? classifyInbox(inboxConversations(state.snapshot)).filter((item) => item.isCurrent)
-      : (workspace.conversations || []).map((item) => ({ activity: item.sessionId === workspace.activeConversationId && workspace.status ? inboxActivity(workspace.status) : inboxActivity(item.activity) }));
+      : (workspace.conversations || []).map((item) => ({ activity: inboxActivity(item.activity) }));
     const attention = items.filter((item) => inboxRank(item) <= 1).length;
     const running = items.filter((item) => item.activity === 'running' || item.activity === 'cancelling').length;
     return { attention, running };
@@ -3389,7 +3413,6 @@
       }
       state.defaultConversationPending = false;
       state.localRequest = null; state.conversationSignature = null;
-      state.approvalDecision = null; state.questionReply = null; state.continuingTaskId = null; state.queueBusy = false;
       stopLiveTracking();
       state.draftHydratedConversationId = null; state.explorerSessionId = null;
       state.explorerRequest += 1; state.explorerPath = ''; state.viewer = null;
@@ -3673,14 +3696,15 @@
     const queue = snapshot && snapshot.queue;
     panel.hidden = !queue || !queue.items.length;
     if (panel.hidden) return;
+    const busy = state.queueUpdates.has(snapshot.activeConversationId);
     text('queue-state', `${queue.paused ? '已暂停' : '顺序发送'} · ${queue.items.length}/8`);
     text('queue-note', queue.note || '仅排队内容会在上一轮正常完成后发送；停止、失败或重启后暂停。');
     const toggle = el('queue-toggle');
     toggle.textContent = queue.paused ? '继续队列' : '暂停队列';
-    toggle.disabled = state.queueBusy || !snapshot || snapshot.status !== 'ready'
+    toggle.disabled = busy || snapshot.status !== 'ready'
       || Boolean(snapshot.pendingApproval || snapshot.pendingQuestion);
     const list = el('queue-items');
-    const signature = JSON.stringify([queue.items, state.queueBusy]);
+    const signature = JSON.stringify([queue.items, busy]);
     if (list.dataset.signature === signature) return;
     list.dataset.signature = signature;
     list.textContent = '';
@@ -3691,7 +3715,7 @@
       const remove = document.createElement('button');
       remove.type = 'button'; remove.textContent = '移除';
       remove.setAttribute('aria-label', `移除第 ${index + 1} 条排队消息`);
-      remove.disabled = state.queueBusy;
+      remove.disabled = busy;
       remove.addEventListener('click', () => { void updateQueue('remove', { itemId: item.id }); });
       row.appendChild(copy); row.appendChild(remove); list.appendChild(row);
     });
@@ -3700,28 +3724,36 @@
   async function updateQueue(operation, fields = {}) {
     if (state.browse && browseBlocked('修改队列')) return;
     const snapshot = state.snapshot;
-    if (state.queueBusy || !snapshot || !snapshot.activeConversationId) return;
-    const conversationId = snapshot.activeConversationId;
+    const conversationId = snapshot?.activeConversationId;
+    if (!conversationId || state.queueUpdates.has(conversationId)) return;
+    const isVisible = bindConversationView(conversationId);
     const requestGeneration = state.snapshotGeneration;
-    const isCurrent = () => state.activeConversationId === conversationId && state.snapshotGeneration === requestGeneration;
+    const isCurrent = () => isVisible() && state.snapshotGeneration === requestGeneration;
     const prompt = el('task-prompt');
     const originalText = prompt.value;
     if (operation === 'add') {
       if (!root.win7AgentComposerController.controls(snapshot, state.running, originalText).canQueue) return;
       if (state.draftTimer) { root.clearTimeout(state.draftTimer); state.draftTimer = null; }
     }
-    state.queueBusy = true; syncComposer();
+    state.queueUpdates.add(conversationId);
+    syncComposer();
     try {
       const response = await a9.updateQueue({ conversationId, operation, ...fields,
         ...(operation === 'add' ? { text: originalText } : {}) });
       if (!isCurrent()) return;
       if (!response || response.ok !== true) {
         setFieldError('a9-turn-error', errorMessage(response, '队列更新失败，输入仍保留。'));
-      } else if (state.activeConversationId === conversationId && operation === 'add' && prompt.value === originalText) {
+      } else if (operation === 'add' && prompt.value === originalText) {
         prompt.value = ''; resizeComposer(); await saveDraftNow();
       }
     } catch (error) { if (isCurrent()) setFieldError('a9-turn-error', errorMessage(error, '队列更新结果未知，请刷新核对后再操作。')); }
-    finally { if (isCurrent()) { state.queueBusy = false; await refreshSnapshot(); syncComposer(); } }
+    finally {
+      state.queueUpdates.delete(conversationId);
+      if (isVisible()) {
+        syncComposer();
+        await refreshSnapshot();
+      }
+    }
   }
 
   async function submitPrompt() {
@@ -3779,9 +3811,11 @@
         state.localRequest = null;
         stopLiveTracking();
         await refreshSnapshot();
-        await loadConversationEvents();
-        syncComposer();
-        restoreComposerFocus();
+        if (isCurrent()) await loadConversationEvents();
+        if (isCurrent()) {
+          syncComposer();
+          restoreComposerFocus();
+        }
       }
     }
     return response;
@@ -3810,12 +3844,29 @@
     }
   }
 
+  function bindConversationView(conversationId) {
+    const workspaceId = state.snapshot?.scope?.workspaceId;
+    return () => state.activeConversationId === conversationId && state.snapshot?.scope?.workspaceId === workspaceId;
+  }
+
+  async function refreshAfterConversationTurn(isVisible) {
+    if (!isVisible()) return;
+    state.running = false;
+    stopLiveTracking();
+    state.conversationSignature = null;
+    await refreshSnapshot();
+    if (isVisible()) await loadConversationEvents();
+    if (isVisible()) syncComposer();
+  }
+
   async function continueInterruptedTask(recovery, block) {
     if (state.browse && browseBlocked('继续执行任务')) return null;
-    if (!recovery || !recovery.canContinue || state.running || state.continuingTaskId) return null;
+    if (!recovery?.canContinue || state.running || recovery.conversationId !== state.activeConversationId) return null;
+    const { conversationId, taskId } = recovery;
+    if (state.continuingTasks.has(conversationId)) return null;
+    const isVisible = bindConversationView(conversationId);
     const requestGeneration = state.snapshotGeneration;
-    const isCurrent = () => state.activeConversationId === recovery.conversationId && state.snapshotGeneration === requestGeneration;
-    state.continuingTaskId = recovery.taskId;
+    state.continuingTasks.set(conversationId, taskId);
     state.running = true;
     block.continueError = '';
     updateContinuationCard(block, recovery);
@@ -3826,27 +3877,21 @@
     const finishPolling = beginSnapshotPolling();
     let response;
     try {
-      response = await a9.continueTask(recovery.conversationId, recovery.taskId, recovery.interruptedTurnId, recovery.recoveryRevision);
-      if (isCurrent() && (!response || response.ok !== true || (response.result && !['completed', 'completed_with_warnings', 'needs_approval'].includes(response.result.outcome)))) {
+      response = await a9.continueTask(conversationId, taskId, recovery.interruptedTurnId, recovery.recoveryRevision);
+      if (isVisible() && (!response || response.ok !== true || (response.result && !['completed', 'completed_with_warnings', 'needs_approval'].includes(response.result.outcome)))) {
         block.continueError = errorMessage(response, response && response.result && response.result.finalMessage || '继续未完成，事实已保留；请刷新后再次主动尝试。');
         setFieldError('a9-turn-error', block.continueError);
       }
     } catch (error) {
-      if (!isCurrent()) return null;
+      if (!isVisible()) return null;
       block.continueError = errorMessage(error, '继续请求失败，事实保留。');
       setFieldError('a9-turn-error', block.continueError);
     } finally {
       await finishPolling();
-      if (isCurrent()) {
-      state.running = false;
-      state.continuingTaskId = null;
-      stopLiveTracking();
-      state.conversationSignature = null;
-      await refreshSnapshot();
-      await loadConversationEvents();
-      syncComposer();
-      if (block.continueEl) block.continueEl.focus({ preventScroll: true });
-      else block.root.focus({ preventScroll: true });
+      state.continuingTasks.delete(conversationId);
+      await refreshAfterConversationTurn(isVisible);
+      if (isVisible() && !state.browse && state.snapshotGeneration === requestGeneration) {
+        (block.continueEl || block.root).focus({ preventScroll: true });
       }
     }
     return response;
@@ -3854,9 +3899,7 @@
 
   async function stopTurn() {
     if (state.browse && browseBlocked('停止任务或后台进程')) return;
-    const canStop = state.running || activeManagedProcesses(state.snapshot).length > 0 ||
-      Boolean(state.snapshot && state.snapshot.controls && state.snapshot.controls.canStop);
-    if (!canStop) return;
+    if (!canStopConversation(state.snapshot) || state.workspaceOperation) return;
     el('cancel-task').disabled = true;
     setTaskState('正在停止', 'running', '正在清理当前任务和受管子进程。');
     try {
@@ -3940,6 +3983,7 @@
     const dialog = el('a9-mode-dialog');
     if (!dialog || !snapshot || snapshot.status !== 'ready') return;
     const supported = SUPPORTED_MODES.has(snapshot.mode);
+    const permissionTarget = snapshot.modeScope === 'conversation' ? '对话' : '工作区';
     const needsSelection = snapshot.mode === 'needs_selection' || !supported;
     const selectedMode = supported ? snapshot.mode : (snapshot.modeRecommended || 'full_access');
     // 轮询每 500ms 重跑本函数。对话框打开期间用户的单选必须先被尊重：只在
@@ -3953,13 +3997,15 @@
       });
     }
     text('a9-mode-workspace', snapshot.workspaceRoot || '尚未绑定工作区');
-    text('a9-mode-title', needsSelection ? '选择此工作区的权限' : '更改此工作区的权限');
+    text('a9-mode-kicker', `${permissionTarget}权限`);
+    text('a9-mode-title', `${needsSelection ? '选择' : '更改'}此${permissionTarget}的权限`);
+    text('a9-mode-legend', `${permissionTarget}权限模式`);
     text('a9-mode-badge', needsSelection ? '必须选择' : '可随时更改');
     text('a9-mode-intro', snapshot.mode === 'review'
       ? '此工作区保存了不可用的 Review 模式，写入仍会被拒绝。请选择 Full Access 或 Read Only。'
       : needsSelection
         ? '每个工作区单独保存权限。Full Access 使用当前 Windows 用户权限，不提供额外沙箱。'
-        : '模式将保存到此工作区；正在执行的任务不会被静默改变。');
+        : `模式将保存到此${permissionTarget}。`);
     text('a9-mode-apply', needsSelection ? '使用所选模式' : '保存权限模式');
     // 轮询每 500ms 重跑本函数。若直接改 hidden，浏览器会把「正持有焦点」的取消
     // 按钮隐藏，焦点随即掉回 BODY——用户表现为刚点走的焦点被弹窗抢回。因此先把
@@ -4024,7 +4070,7 @@
     const total = actions.length;
     text('a9-approval-selection-count', `已选 ${checkedIds.length} / ${total}`);
     const narrowed = checkedIds.length > 0 && checkedIds.length < total;
-    const busy = Boolean(state.approvalDecision || state.officeSelectionUpdating);
+    const busy = state.approvalDecisions.has(state.activeConversationId) || state.officeSelectionUpdates.has(state.activeConversationId);
     applyBtn.disabled = busy || !narrowed;
     if (checkedIds.length === 0) {
       text('a9-approval-selection-note', '至少保留 1 项动作；若全部不执行请点击“拒绝”。');
@@ -4051,8 +4097,6 @@
       list.textContent = '';
       text('a9-approval-selection-count', '');
       text('a9-approval-selection-note', '');
-      const approveBtn = el('a9-approval-approve');
-      if (approveBtn && !state.approvalDecision) approveBtn.disabled = false;
       return;
     }
     box.hidden = false;
@@ -4082,7 +4126,8 @@
 
   async function applyOfficeSelection() {
     if (state.browse && browseBlocked('更新整理清单')) return null;
-    if (state.officeSelectionUpdating || state.approvalDecision) return null;
+    const conversationId = state.activeConversationId;
+    if (state.officeSelectionUpdates.has(conversationId) || state.approvalDecisions.has(conversationId)) return null;
     const card = el('a9-approval-card');
     const pending = state.snapshot && state.snapshot.pendingApproval;
     const list = el('a9-approval-selection-list');
@@ -4092,8 +4137,10 @@
       .map(box => box.dataset.actionId)
       .filter(Boolean);
     if (!selectedActionIds.length) return null;
+    const isVisible = bindConversationView(conversationId);
     setFieldError('a9-approval-error', '');
-    state.officeSelectionUpdating = true;
+    state.officeSelectionUpdates.add(conversationId);
+    setApprovalBusy(true);
     const applyBtn = el('a9-approval-select-apply');
     if (applyBtn) applyBtn.disabled = true;
     try {
@@ -4105,6 +4152,7 @@
         card.dataset.taskId,
         card.dataset.turnId,
       );
+      if (!isVisible()) return response;
       if (!response || response.ok !== true) {
         setFieldError('a9-approval-error', errorMessage(response, '更新整理勾选清单失败，请重试。'));
         return response;
@@ -4112,11 +4160,11 @@
       await refreshSnapshot();
       return response;
     } catch (error) {
-      setFieldError('a9-approval-error', errorMessage(error, '更新整理勾选清单失败，请重试。'));
+      if (isVisible()) setFieldError('a9-approval-error', errorMessage(error, '更新整理勾选清单失败，请重试。'));
       return null;
     } finally {
-      state.officeSelectionUpdating = false;
-      if (state.snapshot) renderApproval(state.snapshot);
+      state.officeSelectionUpdates.delete(conversationId);
+      if (isVisible() && state.snapshot) renderApproval(state.snapshot);
     }
   }
 
@@ -4351,24 +4399,26 @@
     text('a9-approval-git', git
       ? `remote=${git.remote || '-'} · branch=${git.branch || '-'} · force=${git.force} · delete=${git.deleteTarget || '-'}`
       : `target digest: ${String(pending.bindingDigest || '').slice(0, 18)}…`);
+    setApprovalBusy(state.approvalDecisions.has(pending.conversationId) || state.officeSelectionUpdates.has(pending.conversationId));
     renderApprovalSelection(pending);
   }
 
   async function decideApproval(decision) {
     if (state.browse && browseBlocked('处理审批')) return null;
-    if (state.approvalDecision) return state.approvalDecision;
     const card = el('a9-approval-card');
     if (card.hidden || !card.dataset.approvalId) return null;
     const approvalId = card.dataset.approvalId;
     const bindingDigest = card.dataset.bindingDigest;
     const conversationId = card.dataset.conversationId;
-    const requestGeneration = state.snapshotGeneration;
-    const isCurrent = () => state.activeConversationId === conversationId && state.snapshotGeneration === requestGeneration;
+    const isVisible = bindConversationView(conversationId);
+    if (!isVisible() || state.officeSelectionUpdates.has(conversationId)) return null;
+    const existing = state.approvalDecisions.get(conversationId);
+    if (existing) return existing;
     const taskId = card.dataset.taskId;
     const turnId = card.dataset.turnId;
     setFieldError('a9-approval-error', '');
     setApprovalBusy(true);
-    state.approvalDecision = (async () => {
+    const request = (async () => {
       state.running = true;
       state.streamFollow = true;
       setTaskState('运行中', 'running', '审批已提交，Agent 正在继续执行；可随时停止。');
@@ -4378,31 +4428,28 @@
       let response;
       try {
         response = await a9.resumeApproval(approvalId, decision, bindingDigest, conversationId, taskId, turnId);
-        if (!isCurrent()) return response;
+        if (!isVisible()) return response;
         if (!response || response.ok !== true) {
           setFieldError('a9-approval-error', errorMessage(response, '审批回复失败，请刷新状态后重试。'));
           return response;
         }
-        card.hidden = true;
+        if (state.snapshot?.pendingApproval?.approvalId === approvalId) {
+          state.snapshot = { ...state.snapshot, pendingApproval: null };
+        }
         return response;
       } catch (error) {
-        if (!isCurrent()) return null;
+        if (!isVisible()) return null;
         setFieldError('a9-approval-error', errorMessage(error, '审批回复失败，请重试。'));
         return null;
       } finally {
         await finishPolling();
-        if (isCurrent()) {
-        state.running = false;
-        stopLiveTracking();
-        await refreshSnapshot();
-        await loadConversationEvents();
-        syncComposer();
-        state.approvalDecision = null;
-        setApprovalBusy(false);
-        }
+        state.approvalDecisions.delete(conversationId);
+        if (isVisible() && state.snapshot) renderApproval(state.snapshot);
+        await refreshAfterConversationTurn(isVisible);
       }
     })();
-    return state.approvalDecision;
+    state.approvalDecisions.set(conversationId, request);
+    return request;
   }
 
   function renderQuestion(snapshot) {
@@ -4424,18 +4471,21 @@
       host.appendChild(card);
       state.questionCard = root.A9QuestionCard.create(card, replyQuestion);
     }
-    state.questionCard.update(pending, state.questionReply !== null);
+    state.questionCard.update(pending, state.questionReplies.has(pending.conversationId));
   }
 
   async function replyQuestion(reply) {
     if (state.browse && browseBlocked('回答问题')) return null;
-    if (state.questionReply) return state.questionReply;
     const pending = state.snapshot && state.snapshot.pendingQuestion;
-    if (!pending) return null;
-    const requestGeneration = state.snapshotGeneration;
-    const isCurrent = () => state.activeConversationId === pending.conversationId && state.snapshotGeneration === requestGeneration;
+    if (!pending || pending.conversationId !== state.activeConversationId) return null;
+    const { conversationId, questionId, revision } = pending;
+    if (reply.questionId !== undefined
+      && (reply.conversationId !== conversationId || reply.questionId !== questionId || reply.revision !== revision)) return null;
+    const existing = state.questionReplies.get(conversationId);
+    if (existing) return existing;
+    const isVisible = bindConversationView(conversationId);
     setFieldError('a9-turn-error', '');
-    state.questionReply = (async () => {
+    const request = (async () => {
       state.running = true;
       state.streamFollow = true;
       setTaskState('正在提交回答', 'running', '回答已提交，正在核对当前任务状态；这不批准任何操作。');
@@ -4445,33 +4495,31 @@
       let response;
       try {
         response = await a9.replyQuestion(
-          pending.conversationId, pending.questionId, pending.revision, reply.decision, reply.answer,
+          conversationId, questionId, revision, reply.decision, reply.answer,
         );
-        if (!isCurrent()) return response;
+        if (!isVisible()) return response;
         if (!response || response.ok !== true) {
           setFieldError('a9-turn-error', errorMessage(response, '回答提交失败，问题仍保留。'));
           return response;
         }
-        state.snapshot = { ...state.snapshot, pendingQuestion: null };
+        const current = state.snapshot?.pendingQuestion;
+        if (current?.questionId === questionId && current.revision === revision) {
+          state.snapshot = { ...state.snapshot, pendingQuestion: null };
+        }
         return response;
       } catch (error) {
-        if (!isCurrent()) return null;
+        if (!isVisible()) return null;
         setFieldError('a9-turn-error', errorMessage(error, '回答提交失败，问题仍保留。'));
         return null;
       } finally {
         await finishPolling();
-        if (isCurrent()) {
-        state.running = false;
-        stopLiveTracking();
-        await refreshSnapshot();
-        await loadConversationEvents();
-        syncComposer();
-        state.questionReply = null;
-        if (state.snapshot) renderQuestion(state.snapshot);
-        }
+        state.questionReplies.delete(conversationId);
+        if (isVisible() && state.snapshot) renderQuestion(state.snapshot);
+        await refreshAfterConversationTurn(isVisible);
       }
     })();
-    return state.questionReply;
+    state.questionReplies.set(conversationId, request);
+    return request;
   }
 
   async function getReview(turnId) {
@@ -6140,6 +6188,13 @@
       });
     }
     el('a9-mode-open').addEventListener('click', () => { if (state.snapshot) configureModeDialog(state.snapshot, true); });
+    el('write-slot-owner').addEventListener('click', () => {
+      const snapshot = state.snapshot;
+      const conversationId = snapshot?.writeSlot?.conversationId;
+      if (!state.browse && snapshot?.scope && conversationId && conversationId !== snapshot.activeConversationId) {
+        void switchConversation(conversationId);
+      }
+    });
     el('a9-mode-apply').addEventListener('click', () => { void chooseMode(); });
     el('a9-mode-cancel').addEventListener('click', () => closeDialog(el('a9-mode-dialog')));
     el('a9-mode-dialog').addEventListener('cancel', (event) => { if (el('a9-mode-dialog').dataset.required === 'true') event.preventDefault(); });

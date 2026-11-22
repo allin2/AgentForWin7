@@ -111,6 +111,7 @@ function auditCommand(f: any, conversationId: string, turnId: string, callId: st
 it('projects actual bounded checkpoint metadata and exact audit command evidence without scans, writes or recovery', async () => {
   const f = fixture();
   try {
+    f.runtime.setMode('full_access');
     const conversationId = turn(f, 'delivery-turn', 'completed', 'verified');
     const service = new A9WorkspaceService(f.workspace);
     await service.read('note.txt'); await service.edit('note.txt', 'preserved', 'changed', { turnId: 'delivery-turn' });

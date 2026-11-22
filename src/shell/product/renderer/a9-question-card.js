@@ -24,6 +24,7 @@
     function controls() {
       if (!current) return;
       const disabled = busy || sendingFor === current;
+      root.setAttribute('aria-busy', String(disabled));
       input.disabled = disabled;
       radios.forEach((radio) => { radio.disabled = disabled; });
       submit.disabled = disabled || !(input.value.trim() || selected);
@@ -43,7 +44,6 @@
       const pending = current;
       sendingFor = pending;
       showNotice('', false);
-      root.setAttribute('aria-busy', 'true');
       controls();
       try {
         const response = await reply({ conversationId: pending.conversationId, questionId: pending.questionId,
@@ -58,10 +58,7 @@
         if (current === pending) showNotice(failure && failure.message ? failure.message : '提交失败，请重试。', true);
       } finally {
         if (sendingFor === pending) sendingFor = null;
-        if (current === pending) {
-          root.setAttribute('aria-busy', busy ? 'true' : 'false');
-          controls();
-        }
+        if (current === pending) controls();
       }
     }
     function update(pending, blocked) {
@@ -79,7 +76,6 @@
       radios = [];
       clear(root);
       root.classList.add('a9-question-card');
-      root.setAttribute('aria-busy', busy ? 'true' : 'false');
       root.appendChild(element('h3', '需要你的补充'));
       root.appendChild(element('p', pending.prompt, 'a9-question-prompt'));
       const group = element('fieldset');

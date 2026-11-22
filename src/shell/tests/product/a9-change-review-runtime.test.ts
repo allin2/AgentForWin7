@@ -24,6 +24,7 @@ describe('A9-24 runtime change review response', () => {
         new Database(file, options?.readonly ? { readonly: true } : {}),
     });
     expect(runtime.status).toBe('ready');
+    runtime.setMode('full_access');
     service = new A9WorkspaceService(workspaceRoot);
     sessionId = runtime.getSnapshot().activeConversationId;
   });

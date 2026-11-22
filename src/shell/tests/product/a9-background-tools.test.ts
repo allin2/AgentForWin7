@@ -90,12 +90,14 @@ async function scenario(auditFailure = false, releaseFailure = false, options: {
   if (options.startingAuditFailure) db.exec("CREATE TRIGGER fail_intent BEFORE INSERT ON a9_events WHEN NEW.event_type='managed_process_ownership' BEGIN SELECT RAISE(FAIL,'intent disk failed'); END");
   if (options.terminalAuditFailure) db.exec("CREATE TRIGGER fail_terminal BEFORE INSERT ON a9_managed_processes WHEN NEW.last_probe_status='failed' BEGIN SELECT RAISE(FAIL,'terminal disk failed'); END");
   if (options.queuedPrompt) await runtime.probeProvider();
-  if (options.recoveredQueueBlock) manager.adoptRecoveredFact('recovered', { pid: process.pid, command: 'recovered fact', cwd: workspace,
-    startTime: new Date().toISOString(), cleanupRequired: false });
   const pending = runtime.submitTurn('start background');
   if (options.queuedPrompt) expect(runtime.updateQueue({ conversationId: runtime.getSnapshot().activeConversationId,
     operation: 'add', text: options.queuedPrompt }).ok).toBe(true);
   const result = await pending;
+  // The first turn was admitted before the unknown cleanup fact appeared.
+  // The queued dispatch must recheck it when the scheduled callback runs.
+  if (options.recoveredQueueBlock) manager.adoptRecoveredFact('recovered', { pid: process.pid, command: 'recovered fact', cwd: workspace,
+    startTime: new Date().toISOString(), cleanupRequired: false });
   if (!options.startingAuditFailure && !options.startFailure && !result.ok) { db.close(); expect(result.ok).toBe(true); }
   if (auditFailure) db.exec("CREATE TRIGGER fail_output BEFORE INSERT ON a9_events WHEN NEW.event_type='tool_output' BEGIN SELECT RAISE(FAIL,'disk failed'); END");
   async function output(text: string) { const b = Buffer.from(text); bytes += b.length; await publish({ type: 'output_chunk', requestId: 'req', stream: 'stdout', seq: ++seq, streamOffset: bytes - b.length, byteLength: b.length, dataBase64: b.toString('base64') }); }

@@ -381,7 +381,12 @@ async function checkInFlightBrowse(f: any, kind: string) {
       expect(JSON.stringify(f.requests)).toBe(modelInputs);
       expect(contextReads).not.toHaveBeenCalled();
       expect(state(f)).toEqual(before);
-      expect((await f.call('a9.conversation.activate', { conversationId: b }, executionScope)).error.code).toBe('A9_CONVERSATION_BUSY');
+      // A9-71：同目录写槽位占用时并行激活只读/历史会话允许；A 的执行、审批与
+      // 问询身份保留在其会话中，切换查看不打断 A。
+      const activated = await f.call('a9.conversation.activate', { conversationId: b }, executionScope);
+      expect(activated.ok).toBe(true);
+      expect((await f.call('a9.conversation.activate', { conversationId: executionScope.conversationId }, f.scope())).ok).toBe(true);
+      expect(f.scope().conversationId).toBe(executionScope.conversationId);
       expect(fs.readFileSync(path.join(f.workspace, 'note.txt'), 'utf8')).toBe('preserved');
     } finally {
       try { await f.call('a9.turn.stop', {}, f.scope()); await running; }

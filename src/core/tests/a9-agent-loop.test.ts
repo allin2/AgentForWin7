@@ -113,6 +113,19 @@ describe('A9-05: A9AgentLoop and Coding Workflow', () => {
     };
   });
 
+  it('A9-71 creates distinct Turn IDs for different loops in the same clock tick', async () => {
+    const provider: A9ModelPort = { sendStreamRequest: async () => ({ id: 'reply', content: 'done', finishReason: 'stop' }) };
+    const start = () => new A9AgentLoop({ workspaceRoot: '/test/workspace', provider,
+      workspaceService: mockWorkspace, runner: mockRunner, permissionMode: PermissionMode.READ_ONLY }).runTurn('read');
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+    try {
+      const [first, second] = await Promise.all([start(), start()]);
+      expect(first.turnId).not.toBe(second.turnId);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('runs complete coding agent loop: read -> edit -> test -> complete', async () => {
     let callCount = 0;
     const mockModel: A9ModelPort = {

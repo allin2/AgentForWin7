@@ -106,7 +106,7 @@ describe('A9 unified desktop workbench contract', () => {
     expect(script).toContain("snapshot.provider.probe.classification === 'tool_calling'");
     expect(script).not.toContain('api.submitTask');
     expect(script).toContain('activeManagedProcesses(snapshot)');
-    expect(script).toContain('snapshot.controls && snapshot.controls.canStop');
+    expect(script).toContain('canStopConversation(snapshot)');
     expect(script).toContain("stopKind === 'turn' ? '停止任务' : stopKind === 'managed_process' ? '停止后台进程' : '停止'");
     expect(script).toContain('应用不会发送终止信号');
     expect(script).toContain('function renderConversation(snapshot)');
@@ -431,10 +431,11 @@ describe('A9 unified desktop workbench contract', () => {
     };
     const ready = { status: 'ready', mode: 'read_only', agentStatus: 'running',
       provider: { configured: true, probe: { classification: 'tool_calling' } } };
-    const context: any = { root: { win7AgentComposerController: require('../../product/renderer/a9-composer-controller') }, renderQueue: () => {}, state: { snapshot: ready, running: true }, el: node,
+    const context: any = { root: { win7AgentComposerController: require('../../product/renderer/a9-composer-controller') }, renderQueue: () => {},
+      state: { snapshot: ready, running: true, queueUpdates: new Set() }, el: node,
       text: (id: string, value: string) => { node(id).textContent = value; },
       SUPPORTED_MODES: new Set(['read_only', 'full_access']), activeManagedProcesses: () => [], runtimeDiagnostic: () => 'restricted' };
-    const source = script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function activeManagedProcesses('))
+    const source = script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function renderManagedProcesses('))
       + script.slice(script.indexOf('  function syncComposer('), script.indexOf('  function resizeComposer('));
     vm.runInNewContext(source + ';this.sync = syncComposer;this.sendable = canSubmit;', context);
     context.sync();
@@ -467,11 +468,11 @@ describe('A9 unified desktop workbench contract', () => {
     const ready = { status: 'ready', mode: 'full_access', agentStatus: 'idle', activeConversationId: 'c1',
       provider: { configured: true, probe: { classification: 'tool_calling' } } };
     const context: any = { root: { win7AgentComposerController: require('../../product/renderer/a9-composer-controller') }, renderQueue: () => {},
-      state: { snapshot: ready, running: false, activeConversationId: 'c1', draftTimer: null }, el: node,
+      state: { snapshot: ready, running: false, activeConversationId: 'c1', draftTimer: null, queueUpdates: new Set() }, el: node,
       text: (id: string, value: string) => { node(id).textContent = value; }, a9: { saveDraft: jest.fn() }, resizeComposer: () => {},
       SUPPORTED_MODES: new Set(['read_only', 'full_access']), activeManagedProcesses: () => [], runtimeDiagnostic: () => 'restricted' };
     const next = (marker: string) => { const start = script.indexOf(marker); return script.slice(start, script.indexOf('\n  function ', start + marker.length) + 1); };
-    const source = script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function activeManagedProcesses('))
+    const source = script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function renderManagedProcesses('))
       + script.slice(script.indexOf('  function syncComposer('), script.indexOf('  function resizeComposer('))
       + next('  function hydrateDraft(')
       + script.slice(script.indexOf('  async function saveDraftNow('), script.indexOf('  function scheduleDraftSave('));
@@ -483,7 +484,7 @@ describe('A9 unified desktop workbench contract', () => {
     expect(script).not.toContain('当前工作区已就绪。高影响操作会在执行前显示精确目标并请求批准。');
     for (const [patch, message] of [
       [{ provider: { configured: false } }, 'Provider 尚未配置'],
-      [{ pendingApproval: {} }, '先处理当前绑定审批'],
+      [{ pendingApproval: {} }, '请先处理当前对话的审批'],
       [{ pendingQuestion: {} }, '先回答或取消当前问题'],
       [{ status: 'diagnostics' }, 'Runtime 初始化受限'],
       [{ mode: 'needs_selection' }, '先为当前工作区明确选择'],
@@ -634,7 +635,7 @@ describe('A9 unified desktop workbench contract', () => {
       const state: any = {
         eventMaxId: 0, eventsTruncated: false, eventsError: '', eventsLoading: false,
         localRequest: null, conversationSignature: null, renderedConversationId: 'conversation-a',
-        streamDom: new Map(), turnEvents: new Map(), turnIdToFactTask: new Map(),
+        streamDom: new Map(), turnEvents: new Map(), turnIdToFactTask: new Map(), continuingTasks: new Map(),
         inspectorEvents: new Map(), releasedEventCount: 0,
         activeTurnId: null, truncatedNote: null, streamFollow: false,
       };
@@ -705,7 +706,7 @@ describe('A9 unified desktop workbench contract', () => {
         conversationSignature: null, renderedConversationId: 'c', streamDom: new Map(), turnEvents,
         inspectorEvents: new Map(), releasedEventCount: 0,
         turnIdToFactTask: new Map(), activeTurnId: 'turn-live', truncatedNote: null, streamFollow: false,
-        running: true, runningItems: new Set(), liveModelPreview: preview,
+        running: true, runningItems: new Set(), liveModelPreview: preview, continuingTasks: new Map(),
       };
       const context: any = {
         state, document, Date, Map, Set, Array, String, JSON, Number,
@@ -1379,7 +1380,7 @@ describe('A9 unified desktop workbench contract', () => {
       workspaces: [
         { workspaceId: a, workspaceRoot: 'C:\\work\\alpha', displayName: 'alpha', opened: true, active: true, status: 'running', activeConversationId: 's1', canSwitch: true, conversations: [] },
         { workspaceId: b, workspaceRoot: 'C:\\work\\beta', displayName: 'beta', opened: true, active: false, status: 'needs_approval', activeConversationId: 'b1', canSwitch: false,
-          conversations: [{ sessionId: 'b1', title: '待审批对话', activity: 'idle', updatedAt: '2026-11-07T08:00:00.000Z', hasDraft: false },
+          conversations: [{ sessionId: 'b1', title: '待审批对话', activity: 'needs_approval', updatedAt: '2026-11-07T08:00:00.000Z', hasDraft: false },
             { sessionId: 'b2', title: '另一对话', activity: 'idle', updatedAt: '2026-11-07T07:00:00.000Z', hasDraft: true, lastActivityAt: eightDaysAgo }] },
       ],
     };
@@ -1507,7 +1508,7 @@ describe('A9 unified desktop workbench contract', () => {
         { workspaceId: a, workspaceRoot: 'C:\\work\\alpha', displayName: 'alpha', opened: true, status: 'running', activeConversationId: 'a1', canSwitch: true, conversations: [] },
         { workspaceId: b, workspaceRoot: 'C:\\work\\beta', displayName: 'beta', opened: true, status: 'needs_input', activeConversationId: 'b1', canSwitch: false,
           conversations: [
-            { sessionId: 'b1', title: '待回答', activity: 'idle', updatedAt: iso(0), lastActivityAt: iso(0) },
+            { sessionId: 'b1', title: '待回答', activity: 'needs_input', updatedAt: iso(0), lastActivityAt: iso(0) },
             { sessionId: 'b2', title: '后台空闲', activity: 'idle', updatedAt: iso(DAY), lastActivityAt: iso(DAY), lastCompletedAt: iso(DAY) },
             { sessionId: 'b3', title: '后台已结束', activity: 'idle', updatedAt: iso(2 * DAY), lastActivityAt: iso(9 * DAY) },
           ] },
@@ -2015,7 +2016,7 @@ describe('A9 unified desktop workbench contract', () => {
     t.state.defaultConversationPending = true;
     t.state.activeConversationId = null;
     t.state.snapshot = null;
-    const functions = script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function activeManagedProcesses('))
+    const functions = script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function renderManagedProcesses('))
       + script.slice(script.indexOf('  function syncComposer('), script.indexOf('  function resizeComposer('))
       + script.slice(script.indexOf('  async function saveDraftNow('), script.indexOf('  async function runConversationOperation('));
     vm.runInNewContext(functions + ';this.sync = syncComposer;this.sendable = canSubmit;this.save = saveDraftNow;this.schedule = scheduleDraftSave;', t.context);
@@ -2072,7 +2073,7 @@ describe('A9 unified desktop workbench contract', () => {
     expect(script).toContain("response = await api.a9.startDefaultConversation(prompt, DEFAULT_CONVERSATION_MODE);");
     expect(script).toContain("const DEFAULT_CONVERSATION_MODE = 'full_access';");
     // 常规快照渲染仍按各工作区自己的模式显示，并清掉发送前提示。
-    expect(script).toContain("modeButton.textContent = `权限：${modeLabel(snapshot.mode)}`;\n    modeButton.title = '';");
+    expect(script).toContain("'只读并行' : modeLabel(snapshot.mode)}`;\n    modeButton.title = '';");
   });
 
   it('A9-55 ordinary workspace without workdir metadata hides directory management', () => {
@@ -2236,16 +2237,17 @@ describe('A9-32 recovery card uses production DOM and preserves node identity', 
     const harness = createRendererDomHarness();
     const script = fs.readFileSync(path.join(__dirname, '../../product/renderer/a9-workbench.js'), 'utf8');
     const fragment = script.slice(script.indexOf('  function updateContinuationCard('), script.indexOf('  function renderTurnDropped('));
-    const state = { running: false, continuingTaskId: null as string | null }; const click = jest.fn();
+    const state = { running: false, activeConversationId: 'current', continuingTasks: new Map<string, string>() };
+    const click = jest.fn();
     const box: any = { document: harness.document, state, continueInterruptedTask: click };
     vm.runInNewContext(fragment + ';this.render = updateContinuationCard;', box);
     const block: any = { root: new harness.FakeNode() };
     const recovery = { taskId: 'task', originalGoal: '原目标', confirmedSteps: ['read: recorded'], changedPaths: ['中文.txt'], verification: 'not_verified', unknownResults: [{ status: 'result_unknown' }], canContinue: false, blockedReason: 'A9_MANAGED_PROCESS_CLEANUP_UNCONFIRMED' };
     box.render(block, recovery); const card = block.continueEl;
     expect(card.textContent).toContain('原目标'); expect(card.textContent).toContain('副作用结果未知'); expect(card.textContent).toContain('A9_MANAGED_PROCESS_CLEANUP_UNCONFIRMED'); expect(block.continueButton.disabled).toBe(true);
-    card.scrollTop = 80; recovery.canContinue = true; recovery.blockedReason = ''; state.continuingTaskId = 'task'; box.render(block, recovery);
+    card.scrollTop = 80; recovery.canContinue = true; recovery.blockedReason = ''; state.continuingTasks.set('current', 'task'); box.render(block, recovery);
     expect(block.continueEl).toBe(card); expect(card.scrollTop).toBe(80); expect(block.continueButton.textContent).toBe('正在继续'); expect(block.continueButton.disabled).toBe(true);
-    state.continuingTaskId = null; box.render(block, recovery); expect(block.continueButton.disabled).toBe(false);
+    state.continuingTasks.delete('current'); box.render(block, recovery); expect(block.continueButton.disabled).toBe(false);
     box.render(block, null); expect(block.continueEl).toBeNull();
   });
 });

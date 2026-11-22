@@ -2948,7 +2948,7 @@ describe('A9-33 batch-2 smoke pieces', () => {
       ['task-prompt', 'run-task', 'cancel-task', 'rail-stop', 'session-status', 'cancel-task-label', 'rail-stop-label'].forEach(node);
       const code = slice(rendererSource, 'function canSubmit()', '// ADR-0114 事件数据层');
       const box: any = {
-        state: { snapshot, running }, SUPPORTED_MODES: new Set(['full_access', 'read_only']), el: node,
+        state: { snapshot, running, queueUpdates: new Set() }, SUPPORTED_MODES: new Set(['full_access', 'read_only']), el: node,
         text: (id: string, value: any) => { node(id).textContent = String(value); }, runtimeDiagnostic: () => 'diagnostic',
       };
       box.root = { win7AgentComposerController: require('../../product/renderer/a9-composer-controller') };

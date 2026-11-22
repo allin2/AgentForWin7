@@ -42,6 +42,12 @@ export interface A9PersistenceDiagnostic {
 
 const MAX_PERSISTENCE_DIAGNOSTICS = 32;
 
+const UNRESOLVED_QUESTION_EVENT = `e.event_type = 'question_pending'
+  AND NOT EXISTS (SELECT 1 FROM a9_events r WHERE r.session_id = e.session_id
+    AND r.event_type = 'question_resolved'
+    AND json_extract(r.payload_json, '$.questionId') = json_extract(e.payload_json, '$.questionId')
+    AND json_extract(r.payload_json, '$.revision') = json_extract(e.payload_json, '$.revision'))`;
+
 class PersistenceDiagnosticBuffer {
   private readonly entries: A9PersistenceDiagnostic[] = [];
 
@@ -80,6 +86,7 @@ export interface A9ConversationRecord {
   createdAt: string;
   updatedAt: string;
   lastActivatedAt: string;
+  modeOverride?: 'full_access' | 'read_only';
 }
 
 export interface A9OpenOptions {
@@ -775,20 +782,31 @@ export class A9PersistenceManager {
     return this.createConversation(newSessionId, workspacePath);
   }
 
-  createConversation(sessionId: string, workspacePath: string): A9ConversationRecord {
+  createConversation(
+    sessionId: string,
+    workspacePath: string,
+    options?: { modeOverride?: 'full_access' | 'read_only' },
+  ): A9ConversationRecord {
     const activeCount = (this.db.prepare(`
       SELECT COUNT(*) AS n FROM a9_sessions WHERE workspace_path = ? AND state = 'active'
     `).get(workspacePath) as any)?.n ?? 0;
     if (Number(activeCount) >= A9_MAX_ACTIVE_CONVERSATIONS) {
       throw a9PersistenceError('A9_CONVERSATION_LIMIT', `每个工作区最多 ${A9_MAX_ACTIVE_CONVERSATIONS} 个未归档对话。`);
     }
+    const modeOverride = options?.modeOverride;
+    if (modeOverride !== undefined && modeOverride !== 'full_access' && modeOverride !== 'read_only') {
+      throw a9PersistenceError('A9_CONVERSATION_MODE_INVALID', '对话权限模式无效。');
+    }
+    const metadataJson = modeOverride
+      ? JSON.stringify({ modeOverride: { version: 1, mode: modeOverride } })
+      : '{}';
     const now = new Date().toISOString();
     const create = this.db.transaction(() => {
       this.db.prepare(`
         INSERT INTO a9_sessions
           (session_id, workspace_path, title, title_source, state, created_at, updated_at, last_activated_at, draft_ciphertext, metadata_json)
-        VALUES (?, ?, '新对话', 'auto', 'active', ?, ?, ?, NULL, '{}')
-      `).run(sessionId, workspacePath, now, now, now);
+        VALUES (?, ?, '新对话', 'auto', 'active', ?, ?, ?, NULL, ?)
+      `).run(sessionId, workspacePath, now, now, now, metadataJson);
       this.setActiveConversation(workspacePath, sessionId, now);
     });
     create();
@@ -958,11 +976,7 @@ export class A9PersistenceManager {
       SELECT s.*,
         CASE
           WHEN EXISTS (SELECT 1 FROM a9_approvals a WHERE a.session_id = s.session_id AND a.decision = 'pending') THEN 'waiting_approval'
-          WHEN EXISTS (SELECT 1 FROM a9_events e WHERE e.session_id = s.session_id AND e.event_type = 'question_pending'
-            AND NOT EXISTS (SELECT 1 FROM a9_events r WHERE r.session_id = e.session_id
-              AND r.event_type = 'question_resolved'
-              AND json_extract(r.payload_json, '$.questionId') = json_extract(e.payload_json, '$.questionId')
-              AND json_extract(r.payload_json, '$.revision') = json_extract(e.payload_json, '$.revision'))) THEN 'waiting_input'
+          WHEN EXISTS (SELECT 1 FROM a9_events e WHERE e.session_id = s.session_id AND ${UNRESOLVED_QUESTION_EVENT}) THEN 'waiting_input'
           WHEN EXISTS (SELECT 1 FROM a9_tasks t WHERE t.session_id = s.session_id AND t.status = 'active') THEN 'running'
           WHEN EXISTS (SELECT 1 FROM a9_tasks t WHERE t.session_id = s.session_id AND t.status = 'interrupted') THEN 'interrupted'
           ELSE 'idle'
@@ -1004,6 +1018,30 @@ export class A9PersistenceManager {
     const metadata = { ...this.getConversationMetadata(sessionId), ...patch };
     this.db.prepare('UPDATE a9_sessions SET metadata_json = ?, updated_at = ? WHERE session_id = ?')
       .run(JSON.stringify(metadata), new Date().toISOString(), sessionId);
+  }
+
+  getConversationModeOverride(sessionId: string): 'full_access' | 'read_only' | null {
+    return parseConversationModeOverride(this.getConversationMetadata(sessionId).modeOverride);
+  }
+
+  setConversationModeOverride(
+    sessionId: string,
+    workspacePath: string,
+    mode: 'full_access' | 'read_only' | null,
+  ): 'full_access' | 'read_only' | null {
+    const conversation = this.requireConversation(sessionId);
+    if (!sameWorkspacePath(conversation.workspacePath, workspacePath)) {
+      throw a9PersistenceError('A9_CONVERSATION_WORKSPACE_MISMATCH', '对话不属于当前工作区。');
+    }
+    if (mode !== null && mode !== 'full_access' && mode !== 'read_only') {
+      throw a9PersistenceError('A9_CONVERSATION_MODE_INVALID', '对话权限模式必须是 full_access、read_only 或 null。');
+    }
+    const metadata = { ...this.getConversationMetadata(sessionId) };
+    if (mode === null) delete metadata.modeOverride;
+    else metadata.modeOverride = { version: 1, mode };
+    this.db.prepare('UPDATE a9_sessions SET metadata_json = ?, updated_at = ? WHERE session_id = ?')
+      .run(JSON.stringify(metadata), new Date().toISOString(), sessionId);
+    return mode;
   }
 
   getConversationInbox(sessionId: string): A9ConversationInbox {
@@ -1055,11 +1093,7 @@ export class A9PersistenceManager {
       SELECT s.*,
         CASE
           WHEN EXISTS (SELECT 1 FROM a9_approvals a WHERE a.session_id = s.session_id AND a.decision = 'pending') THEN 'waiting_approval'
-          WHEN EXISTS (SELECT 1 FROM a9_events e WHERE e.session_id = s.session_id AND e.event_type = 'question_pending'
-            AND NOT EXISTS (SELECT 1 FROM a9_events r WHERE r.session_id = e.session_id
-              AND r.event_type = 'question_resolved'
-              AND json_extract(r.payload_json, '$.questionId') = json_extract(e.payload_json, '$.questionId')
-              AND json_extract(r.payload_json, '$.revision') = json_extract(e.payload_json, '$.revision'))) THEN 'waiting_input'
+          WHEN EXISTS (SELECT 1 FROM a9_events e WHERE e.session_id = s.session_id AND ${UNRESOLVED_QUESTION_EVENT}) THEN 'waiting_input'
           WHEN EXISTS (SELECT 1 FROM a9_tasks t WHERE t.session_id = s.session_id AND t.status = 'active') THEN 'running'
           WHEN EXISTS (SELECT 1 FROM a9_tasks t WHERE t.session_id = s.session_id AND t.status = 'interrupted') THEN 'interrupted'
           ELSE 'idle'
@@ -2054,15 +2088,24 @@ export class A9PersistenceManager {
     })();
   }
 
+  /** Unanswered facts in the local database, including conversations with no resident Runtime. */
+  listPendingQuestionConversationIds(workspacePath?: string): string[] {
+    const workspaceFilter = workspacePath === undefined ? '' : 's.workspace_path = ? AND';
+    const statement = this.db.prepare(`
+      SELECT s.session_id FROM a9_sessions s
+      WHERE ${workspaceFilter} EXISTS (
+        SELECT 1 FROM a9_events e WHERE e.session_id = s.session_id AND ${UNRESOLVED_QUESTION_EVENT}
+      )
+    `);
+    const rows = (workspacePath === undefined ? statement.all() : statement.all(workspacePath)) as Array<{ session_id: string }>;
+    return rows.map(row => row.session_id);
+  }
+
   getPendingQuestion(workspacePath: string, sessionId: string): A9PendingQuestionFact | null {
     const conversation = this.requireConversation(sessionId);
     if (!sameWorkspacePath(conversation.workspacePath, workspacePath)) return null;
     const row = this.db.prepare(`SELECT id, payload_json FROM a9_events e WHERE e.session_id = ?
-      AND e.event_type = 'question_pending'
-      AND NOT EXISTS (SELECT 1 FROM a9_events r WHERE r.session_id = e.session_id
-        AND r.event_type = 'question_resolved'
-        AND json_extract(r.payload_json, '$.questionId') = json_extract(e.payload_json, '$.questionId')
-        AND json_extract(r.payload_json, '$.revision') = json_extract(e.payload_json, '$.revision'))
+      AND ${UNRESOLVED_QUESTION_EVENT}
       ORDER BY e.id DESC LIMIT 1`).get(sessionId) as any;
     if (!row) return null;
     const payload = safeParse(row.payload_json, { buffer: this.diagnosticBuffer, table: 'a9_events', rowId: row.id }) as any;
@@ -2870,7 +2913,22 @@ function sameWorkspacePath(left: string, right: string): boolean {
   return path.resolve(left) === path.resolve(right);
 }
 
+function parseConversationModeOverride(value: unknown): 'full_access' | 'read_only' | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const entry = value as Record<string, unknown>;
+  if (entry.version !== 1) return null;
+  if (entry.mode === 'full_access' || entry.mode === 'read_only') return entry.mode;
+  return null;
+}
+
 function conversationFromRow(row: any): A9ConversationRecord {
+  let modeOverride: 'full_access' | 'read_only' | null = null;
+  if (typeof row.metadata_json === 'string' && row.metadata_json !== '{}') {
+    try {
+      const parsed = JSON.parse(row.metadata_json);
+      if (parsed && typeof parsed === 'object') modeOverride = parseConversationModeOverride((parsed as any).modeOverride);
+    } catch (_err) { /* corrupt JSON diagnostics handled by getConversationMetadata */ }
+  }
   return {
     sessionId: row.session_id,
     workspacePath: row.workspace_path,
@@ -2881,6 +2939,7 @@ function conversationFromRow(row: any): A9ConversationRecord {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     lastActivatedAt: row.last_activated_at,
+    ...(modeOverride ? { modeOverride } : {}),
   };
 }
 

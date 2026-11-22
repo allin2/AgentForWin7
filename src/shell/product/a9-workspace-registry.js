@@ -67,7 +67,7 @@ function createA9WorkspaceRegistry(options) {
   let closingAll = false;
   const closing = new Set();
   const transferReservations = new Set();
-  const accounting = { maxConcurrentRequests: 2, activeRequests: 0, requests: 0, usageReports: 0, missingUsageReports: 0,
+  const accounting = { maxConcurrentRequests: 3, activeRequests: 0, requests: 0, usageReports: 0, missingUsageReports: 0,
     reportedTokens: { promptTokens: 0, completionTokens: 0, totalTokens: 0 } };
 
   let defaultRoot = null;
@@ -107,7 +107,7 @@ function createA9WorkspaceRegistry(options) {
         if (!['sendStreamRequest', 'sendRequest'].includes(property)) return value.bind(receiver);
         return async (...args) => {
           if (accounting.activeRequests >= accounting.maxConcurrentRequests) {
-            throw failure('A9_MODEL_CONCURRENCY_LIMIT', '已有两个模型请求在执行，请稍后重试；队列将暂停。');
+            throw failure('A9_MODEL_CONCURRENCY_LIMIT', '已有三个模型请求在执行，请稍后重试；队列将暂停。');
           }
           accounting.activeRequests += 1;
           accounting.requests += 1;
@@ -154,13 +154,13 @@ function createA9WorkspaceRegistry(options) {
     return next;
   }
 
-  function transferPort(ownerId) {
+  function transferPort(ownerId, ownerConversationId) {
     function resolve(id) {
       const entry = entries.get(id);
       if (!entry || closing.has(id) || closingAll || providerChanging || !entry.runtime.getTransferWorkspace) return undefined;
       assertRuntimeAvailable(entry.runtime);
       if (admit(entry.workspaceRoot).workspaceId !== id) throw failure('A9_TRANSFER_REGISTRATION_CHANGED', '转移工作区身份已变化。');
-      const value = entry.runtime.getTransferWorkspace({ allowActive: id === ownerId });
+      const value = entry.runtime.getTransferWorkspace(id === ownerId ? { sourceConversationId: ownerConversationId } : {});
       if (value.workspaceId !== id) throw failure('A9_TRANSFER_REGISTRATION_CHANGED', '转移工作区身份不一致。');
       return value;
     }
@@ -171,10 +171,10 @@ function createA9WorkspaceRegistry(options) {
       }
     } };
   }
-  async function withTransferReservation(ownerId, ids, operation) {
+  async function withTransferReservation(ownerId, ownerConversationId, ids, operation) {
     if (!Array.isArray(ids) || ids.length !== 2 || new Set(ids).size !== 2 || !ids.includes(ownerId) ||
         ids.some(id => transferReservations.has(id))) throw failure('A9_TRANSFER_BUSY', '转移工作区正在使用。');
-    const port = transferPort(ownerId);
+    const port = transferPort(ownerId, ownerConversationId);
     if (ids.some(id => !port.resolve(id))) throw failure('A9_TRANSFER_UNREGISTERED', '请先打开源和目标两个工作区。');
     ids.forEach(id => transferReservations.add(id));
     try { return await operation(); } finally { ids.forEach(id => transferReservations.delete(id)); }
@@ -198,8 +198,8 @@ function createA9WorkspaceRegistry(options) {
           if (transferReservations.has(next.workspaceId)) throw failure('A9_TRANSFER_BUSY', '文件配对转移正在执行。');
         },
         isTransferReserved: () => transferReservations.has(next.workspaceId),
-        transferWorkspaces: transferPort(next.workspaceId),
-        withTransferReservation: (ids, operation) => withTransferReservation(next.workspaceId, ids, operation),
+        transferWorkspaces: conversationId => transferPort(next.workspaceId, conversationId),
+        withTransferReservation: (conversationId, ids, operation) => withTransferReservation(next.workspaceId, conversationId, ids, operation),
         isProviderConfiguring: () => providerChanging,
       });
       entry = { ...next, runtime };
@@ -344,21 +344,36 @@ function createA9WorkspaceRegistry(options) {
       }
     }
     for (const entry of entries.values()) paths.set(entry.workspaceId, entry.workspaceRoot);
+    const liveStatuses = ['running', 'cancelling', 'needs_approval', 'needs_input'];
+    const liveStatus = (activity) => activity === 'waiting_approval' ? 'needs_approval'
+      : activity === 'waiting_input' ? 'needs_input' : activity;
     return Array.from(paths, ([id, workspace]) => {
       const entry = entries.get(id);
       const snapshot = entry && entry.runtime.getSnapshot({ conversationPage: true });
+      const activeList = snapshot ? (snapshot.conversations || []).filter(item => item.state === 'active') : [];
+      const liveItem = activeList.find(item => liveStatuses.includes(liveStatus(item.activity)));
+      const status = snapshot
+        ? (liveStatuses.includes(snapshot.agentStatus)
+          ? snapshot.agentStatus
+          : liveItem ? liveStatus(liveItem.activity) : snapshot.agentStatus || snapshot.status)
+        : 'closed';
       return { workspaceId: id, workspaceRoot: workspace, displayName: path.basename(workspace),
         ...(snapshot && snapshot.workdir ? { workdir: snapshot.workdir } : {}),
         opened: Boolean(entry), active: id === activeId,
-        status: snapshot ? snapshot.agentStatus || snapshot.status : 'closed',
+        status,
         activeConversationId: snapshot && snapshot.activeConversationId,
-        canSwitch: snapshot ? Boolean(snapshot.conversationControls && snapshot.conversationControls.canSwitch) : true,
+        canSwitch: snapshot ? Boolean(snapshot.conversationControls?.canActivate ?? snapshot.conversationControls?.canSwitch) : true,
+        ...(snapshot && snapshot.writeSlot ? { writeSlot: snapshot.writeSlot } : {}),
         // Bounded summaries for the cross-workspace inbox; full facts stay behind scoped requests.
-        conversations: snapshot ? (snapshot.conversations || []).filter(item => item.state === 'active').slice(0, 32)
-          .map(item => ({ sessionId: item.sessionId, title: item.title, activity: item.activity, updatedAt: item.updatedAt,
+        conversations: activeList.slice(0, 32)
+          .map(item => ({ sessionId: item.sessionId, title: item.title,
+            activity: item.sessionId === snapshot.activeConversationId ? snapshot.agentStatus || item.activity : item.activity,
+            updatedAt: item.updatedAt,
             settledAt: item.settledAt, lastVisitedAt: item.lastVisitedAt,
             lastCompletedAt: item.lastCompletedAt, lastActivityAt: item.lastActivityAt,
-            hasDraft: item.hasDraft === true })) : [],
+            hasDraft: item.hasDraft === true,
+            ...(item.effectiveMode ? { effectiveMode: item.effectiveMode } : {}),
+            ...(item.holdsWriteSlot ? { holdsWriteSlot: true } : {}) })),
       };
     });
   }
@@ -411,8 +426,9 @@ function createA9WorkspaceRegistry(options) {
   async function configureProvider(runtime, values) {
     if (transferReservations.size) throw failure('A9_TRANSFER_BUSY', '文件转移完成或停止后才能更改模型配置。');
     assertExecutionAllowed();
-    if (Array.from(entries.values()).some(entry => entry.runtime.canLeaveWorkspace && !entry.runtime.canLeaveWorkspace().allowed)) {
-      throw failure('A9_PROVIDER_RECONFIGURE_BUSY', '请先完成或停止所有工作区任务、队列及后台进程，再修改全应用模型配置。');
+    if (Array.from(entries.values()).some(entry => entry.runtime.canLeaveWorkspace && !entry.runtime.canLeaveWorkspace().allowed)
+      || (persistenceOutcome?.status === 'ready' && persistenceOutcome.manager.listPendingQuestionConversationIds().length)) {
+      throw failure('A9_PROVIDER_RECONFIGURE_BUSY', '请先处理所有工作区的待答问询，并完成或停止任务、队列及后台进程，再修改全应用模型配置。');
     }
     providerChanging = true;
     try { return await runtime.configureProvider(values); }

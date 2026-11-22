@@ -494,7 +494,14 @@ describe('F5: pending approval keeps active state and resume continues the same 
       const first = await runtime.submitTurn('delete note');
       const approval = first.result.pendingApproval;
       expect(runtime.getSnapshot().pendingApproval.approvalId).toBe(approval.approvalId);
-      expect(() => runtime.createConversation()).toThrow('A9_CONVERSATION_BUSY');
+      // A9-71 Q1：写槽位占用时 + 新建对话直接建为 read_only 并行对话，不再抛 A9_CONVERSATION_BUSY。
+      const originalConversationId = runtime.getSnapshot().activeConversationId;
+      const parallel = runtime.createConversation();
+      expect(parallel.ok).toBe(true);
+      expect(parallel.parallelReadOnly).toBe(true);
+      // createConversation 会切换到新会话；切回原会话后，原 pending approval 仍保持。
+      await runtime.activateConversation(originalConversationId);
+      expect(runtime.getSnapshot().activeConversationId).toBe(originalConversationId);
       const blockedTurn = await runtime.submitTurn('must not replace the pending approval');
       expect(blockedTurn.ok).toBe(false);
       expect(blockedTurn.error.code).toBe('A9_APPROVAL_REQUIRED');
@@ -822,6 +829,12 @@ describe('F5: pending approval keeps active state and resume continues the same 
       expect(running).toHaveLength(1);
       expect(running[0].pid).toBeGreaterThan(0);
       expect(runtime.getSnapshot().controls).toEqual({ canStop: true, stopKind: 'managed_process' });
+      const ownerId = runtime.getSnapshot().activeConversationId;
+      expect(runtime.createConversation().parallelReadOnly).toBe(true);
+      expect(await runtime.stop()).toMatchObject({ ok: false, error: { code: 'NO_ACTIVE_TURN_OR_MANAGED_PROCESS' } });
+      expect(runtime.getSnapshot().controls).toEqual({ canStop: false, stopKind: 'none' });
+      expect(runtime.getSnapshot().managedProcesses[0]).toMatchObject({ handleId: running[0].handleId, lastProbeStatus: 'running' });
+      runtime.activateConversation(ownerId);
 
       const firstStop = runtime.stop();
       const secondStop = runtime.stop();
@@ -1651,6 +1664,7 @@ describe('F5: pending approval keeps active state and resume continues the same 
     let reopened: any;
     try {
       first = makeRuntime(env);
+      first.setMode('full_access');
       const sessionId = first.getSnapshot().activeConversationId;
       await first.shutdown();
 
@@ -1847,6 +1861,7 @@ describe('F5: pending approval keeps active state and resume continues the same 
     let runtime: any;
     try {
       const seed = makeRuntime(env);
+      seed.setMode('full_access');
       await seed.shutdown();
       const db = new Database(path.join(env.dataRoot, 'a9-state.db'));
       db.prepare(`
@@ -1861,6 +1876,9 @@ describe('F5: pending approval keeps active state and resume continues the same 
         expect.objectContaining({ handleId: 'bg-helper-uncertain', cleanupRequired: true }),
       ]));
       expect(runtime.getSnapshot().controls).toEqual({ canStop: true, stopKind: 'managed_process' });
+      expect(await runtime.submitTurn('writer while cleanup is unknown')).toMatchObject({
+        ok: false, error: { code: 'A9_MANAGED_PROCESS_CLEANUP_UNCONFIRMED' },
+      });
 
       const guarded = await runtime.stop();
       expect(guarded.ok).toBe(false);
@@ -1931,7 +1949,11 @@ it('A9-34 disposition closes Stop, switching, shutdown, lock and restart without
     expect(first.managedProcesses[0].command).not.toContain('do-not-project');
     expect(runtime.getSnapshot().managedProcesses[0].recoveryRevision).toBe(input.recoveryRevision);
     expect(runtime.canLeaveWorkspace().allowed).toBe(false);
-    expect(() => runtime.createConversation()).toThrow('CONVERSATION_BUSY');
+    // A9-71：写槽位占用（托管进程清理未确认）时 + 新建对话建为并行会话，不再抛 A9_CONVERSATION_BUSY。
+    const parallel = runtime.createConversation();
+    expect(parallel.ok).toBe(true);
+    // 切回原会话继续恢复处置流程。
+    expect(runtime.activateConversation(f.owner.conversationId).ok).toBe(true);
     expect(() => runtime.setMode('full_access')).toThrow('MODE_CHANGE_BLOCKED_MANAGED_PROCESS');
     expect((await runtime.stop()).ok).toBe(false);
     const result = runtime.dismissRecovered(input);
@@ -2034,24 +2056,44 @@ it('A9-34 disposition leaves another recovered blocker and rejects overlap with 
   } finally { await runtime.shutdown(); f.db.close(); fs.rmSync(f.env.root, { recursive: true, force: true }); }
 });
 
-it.each(['turn', 'approval'])('A9-34 disposition preserves the independent %s blocker', async (kind) => {
-  const fixture = kind === 'turn' ? await startDelayedFixture() : await startHeldApprovalFixture();
-  const f = await recoveredCleanupEnv('full_access', fixture.baseUrl); const runtime = f.open();
+it('A9-34 disposition preserves an independent read-only turn blocker', async () => {
+  const fixture = await startDelayedFixture();
+  const f = await recoveredCleanupEnv('read_only', fixture.baseUrl); const runtime = f.open();
   let turn: Promise<any> | undefined;
   try {
     const input = f.input(runtime);
-    turn = runtime.submitTurn(kind === 'turn' ? 'read note' : 'delete note');
-    if (kind === 'approval') expect((await turn).result.pendingApproval).toBeDefined();
-    else expect(runtime.getSnapshot().agentStatus).toBe('running');
+    turn = runtime.submitTurn('read note');
+    expect(runtime.getSnapshot().agentStatus).toBe('running');
     expect(runtime.dismissRecovered(input).ok).toBe(true);
     expect(runtime.getSnapshot().managedProcesses[0].lastProbeStatus).toBe('user_dismissed');
     expect(runtime.canLeaveWorkspace().allowed).toBe(false);
-    expect(() => runtime.createConversation()).toThrow('A9_CONVERSATION_BUSY');
-    expect(() => runtime.setMode('read_only')).toThrow('A9_MODE_CHANGE_BLOCKED_ACTIVE_TURN');
-    expect((await runtime.submitTurn('blocked')).error.code).toBe(kind === 'turn' ? 'A9_TURN_ALREADY_ACTIVE' : 'A9_APPROVAL_REQUIRED');
+    // A9-71：写槽位占用时 + 新建对话建为并行会话，不再抛 A9_CONVERSATION_BUSY。
+    const parallel = runtime.createConversation();
+    expect(parallel.ok).toBe(true);
+    // 切回原会话，验证原会话的模式切换与提交仍被拦截。
+    expect(runtime.activateConversation(f.owner.conversationId).ok).toBe(true);
+    expect(() => runtime.setMode('full_access')).toThrow('A9_MODE_CHANGE_BLOCKED_ACTIVE_TURN');
+    expect((await runtime.submitTurn('blocked')).error.code).toBe('A9_TURN_ALREADY_ACTIVE');
   } finally {
     fixture.release(); await runtime.stop(); if (turn) await turn;
     await runtime.shutdown(); await fixture.close(); f.db.close(); fs.rmSync(f.env.root, { recursive: true, force: true });
+  }
+});
+
+it('A9-71 waits for confirmed disposition before admitting a new writable turn', async () => {
+  const fixture = await startHeldApprovalFixture();
+  const f = await recoveredCleanupEnv('full_access', fixture.baseUrl); const runtime = f.open();
+  try {
+    const denied = await runtime.submitTurn('delete note before disposition');
+    expect(denied).toMatchObject({ ok: false, error: { code: 'A9_MANAGED_PROCESS_CLEANUP_UNCONFIRMED' } });
+    expect(runtime.dismissRecovered(f.input(runtime)).ok).toBe(true);
+    const turn = await runtime.submitTurn('delete note after disposition');
+    expect(turn.result.pendingApproval).toBeDefined();
+    expect(runtime.canLeaveWorkspace().allowed).toBe(false);
+    expect((await runtime.submitTurn('blocked')).error.code).toBe('A9_APPROVAL_REQUIRED');
+  } finally {
+    fixture.release(); await runtime.shutdown({ cancelPending: true });
+    await fixture.close(); f.db.close(); fs.rmSync(f.env.root, { recursive: true, force: true });
   }
 });
 

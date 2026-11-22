@@ -187,23 +187,24 @@ function createA9AgentRuntime(options) {
     return { path: workspaceRoot, origin: workdir && workdir.origin === 'auto' ? 'auto' : 'linked',
       created: state.created, createdAt: workdir && workdir.createdAt || null };
   }
-  function ensureWorkdir(create = true) {
+  function ensureWorkdir(create = true, targetSessionId = a9SessionId) {
     if (!config.defaultWorkdirRoot) return true;
     const state = verifyWorkdir(config.defaultWorkdirRoot, workspaceRoot, create);
     if (state.made) {
-      const workdir = persistence.getConversationMetadata(a9SessionId).workdir || { version: 1, origin: 'auto', createdAt: null };
+      const sid = targetSessionId || a9SessionId;
+      const workdir = persistence.getConversationMetadata(sid).workdir || { version: 1, origin: 'auto', createdAt: null };
       const message = `${workdir.createdAt ? '已重建' : '已创建'}工作目录：${workspaceRoot}`;
       persistence.db.transaction(() => {
-        persistence.saveSession(a9SessionId, canonicalWorkspace, { workdir: { ...workdir, createdAt: workdir.createdAt || new Date().toISOString() } });
+        persistence.saveSession(sid, canonicalWorkspace, { workdir: { ...workdir, createdAt: workdir.createdAt || new Date().toISOString() } });
         const data = { role: 'system', message, path: workspaceRoot };
-        const { eventId } = persistence.recordToolEvent(a9SessionId, null, 'workdir.created', { type: 'system_message', data });
-        pushTimeline({ type: 'system_message', timestamp: new Date().toISOString(), data, eventId });
+        const { eventId } = persistence.recordToolEvent(sid, null, 'workdir.created', { type: 'system_message', data });
+        pushTimeline(getSessionState(sid), { type: 'system_message', timestamp: new Date().toISOString(), data, eventId });
       })();
     }
     return state.created;
   }
-  function validateWorkdirPath(target) {
-    const workdir = persistence.getConversationMetadata(a9SessionId).workdir;
+  function validateWorkdirPath(target, sessionId = a9SessionId) {
+    const workdir = persistence.getConversationMetadata(sessionId).workdir;
     if (!config.defaultWorkdirRoot && !(workdir && workdir.version === 1 && workdir.origin === 'linked')) return;
     const absolute = path.resolve(workspaceRoot, target || '.');
     const relative = path.relative(workspaceRoot, absolute);
@@ -212,7 +213,7 @@ function createA9AgentRuntime(options) {
       : fs.existsSync(workspaceRoot) ? modules.workspace.validatePath(target || '.', workspaceRoot) : { valid: true };
     if (!validation.valid) throw Object.assign(new Error(validation.error), { code: validation.error.split(':')[0] });
   }
-  function guardedWorkspaceService(options) {
+  function createWorkspaceService(options) {
     const officeArchiveWorker = {
       createZip: (input, signal) => getArchiveWorkerPort().createZip(input, signal),
       close: () => (archiveWorkerPort ? archiveWorkerPort.close() : Promise.resolve()),
@@ -239,7 +240,7 @@ function createA9AgentRuntime(options) {
         readAttachmentBytes: (id, attId, opts, sig) => getMailEmlAdapter().readAttachmentBytes(id, attId, opts, sig),
       }
       : undefined;
-    const service = new modules.workspace.A9WorkspaceService(workspaceRoot, {
+    return new modules.workspace.A9WorkspaceService(workspaceRoot, {
       ...options,
       officeBatchApproval: officeAuthority.port,
       ...(archiveModule.yazlAvailable() ? { officeArchiveWorker } : {}),
@@ -247,14 +248,17 @@ function createA9AgentRuntime(options) {
       ...(reportModule.pptxAvailable() ? { officeReportWorker } : {}),
       ...(officeMailEmlAdapter ? { officeMailEmlAdapter } : {}),
     });
+  }
+
+  function guardedWorkspaceService(service, sessionId) {
     return new Proxy(service, { get(target, property) {
       const value = target[property];
       if (typeof value !== 'function') return value;
       return (...args) => {
-        if (!['getCheckpointManager', 'listTemplateSamples', 'listBuiltinOfficeSkills'].includes(property)) ensureWorkdir();
-        if (['list', 'read', 'write', 'edit', 'delete', 'writeDocumentCopy'].includes(property)) validateWorkdirPath(args[0]);
-        if (['copy', 'move'].includes(property)) { validateWorkdirPath(args[0]); validateWorkdirPath(args[1]); }
-        if (property === 'search') validateWorkdirPath(args[1] && args[1].path);
+        if (!['getCheckpointManager', 'listTemplateSamples', 'listBuiltinOfficeSkills'].includes(property)) ensureWorkdir(true, sessionId);
+        if (['list', 'read', 'write', 'edit', 'delete', 'writeDocumentCopy', 'copy', 'move'].includes(property)) validateWorkdirPath(args[0], sessionId);
+        if (['copy', 'move'].includes(property)) validateWorkdirPath(args[1], sessionId);
+        if (property === 'search') validateWorkdirPath(args[1] && args[1].path, sessionId);
         return value.apply(target, args);
       };
     } });
@@ -267,12 +271,12 @@ function createA9AgentRuntime(options) {
   // v3 及更早版本按工作区派生 Session；v4 将它确定性迁移为“历史对话”。
   const legacyA9SessionId = `a9-${crypto.createHash('sha256').update(canonicalWorkspace, 'utf8').digest('hex').slice(0, 16)}`;
   const previousAutoConversation = config.defaultWorkdirRoot && persistence.listConversations(canonicalWorkspace)[0];
-  let activeConversation = previousAutoConversation || persistence.ensureActiveConversation(
+  const initialConversation = previousAutoConversation || persistence.ensureActiveConversation(
     canonicalWorkspace,
     legacyA9SessionId,
     createConversationId(),
   );
-  let a9SessionId = activeConversation.sessionId;
+  let a9SessionId = initialConversation.sessionId;
   if (config.initialWorkdir) persistence.saveSession(a9SessionId, canonicalWorkspace, { workdir: config.initialWorkdir });
   const modeStore = new modules.core.WorkspaceModeSettingsStore(
     modules.core.WorkspaceModeSettingsStore.settingsFilePathFor(dataRoot, workspaceRoot),
@@ -283,12 +287,12 @@ function createA9AgentRuntime(options) {
   // schema 不支持、workspaceRoot 不匹配、哈希键与内容不一致一律 needs_selection。
   let modeDiagnostics = null;
   const modeState = modeStore.load(workspaceRoot);
-  let permissionMode = modeState.status === 'configured' ? modeState.settings.permissionMode : undefined;
+  let workspacePermissionMode = modeState.status === 'configured' ? modeState.settings.permissionMode : undefined;
   if (modeState.status !== 'configured') {
     if (modeState.reason === 'missing') {
       // 唯一允许的 SQLite 恢复路径：配置文件确实不存在。
       const persistedMode = persistence.getWorkspaceMode(canonicalWorkspace);
-      if (persistedMode !== undefined) permissionMode = persistedMode;
+      if (persistedMode !== undefined) workspacePermissionMode = persistedMode;
     } else {
       // JSON 损坏 / schema 不支持 / workspaceRoot 不匹配：保留证据，禁止回退。
       modeDiagnostics = {
@@ -338,15 +342,7 @@ function createA9AgentRuntime(options) {
     return lockHeld;
   }
 
-  // ----- R2：pending 审批（SQLite 记录来自原始 pending 对象） -----
-  let currentPendingApproval = null;
-  let approvalDecisionInFlightId = null;
-  let officeSelectionOriginal = null;
-  let currentPendingQuestion = null;
-  let questionReplyInFlightId = null;
-
-  // ----- Agent Loop 状态（声明先于 provider 恢复，避免 TDZ） -----
-  let loop = null;
+  // ----- ADR-0340：按对话维护独立执行态，同工作区保持单写槽位 + 多只读并行 -----
   let imageService = null;
   let officeService = null;
   let archiveWorkerPort = null;
@@ -390,9 +386,7 @@ function createA9AgentRuntime(options) {
   }
   function getOfficeService() {
     if (!officeService) officeService = officeModule.createOfficeService({
-      workspaceRoot, workspace: modules.workspace, workspaceService: {
-        writeDocumentCopy: (...args) => (loopWorkspaceService || standaloneWorkspaceService).writeDocumentCopy(...args),
-      },
+      workspaceRoot, workspace: modules.workspace, workspaceService: sharedWorkspaceService,
       containsSensitiveData: containsSensitiveProjectInstructionData,
     });
     return officeService;
@@ -404,20 +398,100 @@ function createA9AgentRuntime(options) {
     });
     return imageService;
   }
-  let activeController = null;
-  let agentStatus = activeConversation.activity === 'interrupted' ? 'interrupted'
-    : activeConversation.activity === 'waiting_input' ? 'needs_input' : 'idle';
-  // F4：模型切换时保存的会话历史；新 loop 惰性创建后恢复并一次性清除。
-  function restoreProviderContext(sessionId) {
+
+  let shutdownPromise = null;
+  let shutdownRequested = false;
+  const pendingStateOperations = new Set();
+  const pendingReadOnlyRefreshes = new Set();
+  const sessions = new Map();
+  // Synchronous admission covers the full async lifetime of desktop write actions.
+  let workspaceMutation = null;
+
+  function effectiveModeOfOverride(overrideMode) {
+    if (workspacePermissionMode === undefined || modeDiagnostics) return undefined;
+    if (overrideMode === 'full_access' || overrideMode === 'read_only') return overrideMode;
+    return workspacePermissionMode;
+  }
+
+  function effectiveModeOf(target) {
+    const session = typeof target === 'string' ? getSessionState(target) : target;
+    return effectiveModeOfOverride(session ? session.modeOverride : null);
+  }
+
+  function createSessionState(record) {
+    const sessionId = record.sessionId;
     const metadata = persistence.getConversationMetadata(sessionId);
+    const recoveredQuestion = record.activity === 'waiting_input'
+      ? persistence.getPendingQuestion(canonicalWorkspace, sessionId) : null;
     const generation = Number.isSafeInteger(metadata.providerContextGeneration)
       ? metadata.providerContextGeneration
       : metadata.providerContextBoundaryAt ? 1 : 0;
-    return buildPersistedTextContext(persistence.listConversationFacts(sessionId), generation);
+    const session = {
+      sessionId,
+      record,
+      modeOverride: record.modeOverride || null,
+      loop: null,
+      workspaceService: null,
+      activeController: null,
+      activeLifecycle: null,
+      currentPendingApproval: null,
+      approvalDecisionInFlightId: null,
+      officeSelectionOriginal: null,
+      currentPendingQuestion: recoveredQuestion ? { ...recoveredQuestion, recovered: true } : null,
+      questionReplyInFlightId: null,
+      agentStatus: record.activity === 'interrupted' ? 'interrupted'
+        : record.activity === 'waiting_input' ? 'needs_input' : 'idle',
+      timeline: [],
+      pendingModelChunks: new Map(),
+      liveModelPreview: null,
+      providerContextGeneration: generation,
+      restoredContext: { messages: [], stats: { deferred: true, note: '历史上下文将在首次任务前恢复。' } },
+      pendingConversationHistory: null,
+      providerContextRestorePending: true,
+      providerContextEpoch: 0,
+      providerContextAbort: null,
+      providerContextRestoreInFlight: null,
+      queueScheduled: false,
+      queueEpoch: 0,
+      queueClosed: false,
+      auditFailureBlock: null,
+      managedStopPromise: null,
+    };
+    session.providerContextAbort = { stale: false, get aborted() { return this.stale || shutdownRequested; } };
+    return session;
   }
-  function alignConversationProviderBoundary(sessionId) {
+
+  function getSessionState(sessionId, recordHint = null) {
+    let session = sessions.get(sessionId);
+    if (!session) {
+      const record = recordHint || persistence.listConversations(canonicalWorkspace).find((item) => item.sessionId === sessionId);
+      if (!record) throw Object.assign(new Error('A9_CONVERSATION_NOT_FOUND'), { code: 'A9_CONVERSATION_NOT_FOUND' });
+      session = createSessionState(record);
+      sessions.set(sessionId, session);
+      if (typeof providerConfig !== 'undefined' && providerConfig) alignConversationProviderBoundary(session);
+    } else if (recordHint) {
+      session.record = recordHint;
+      session.modeOverride = recordHint.modeOverride || null;
+    }
+    return session;
+  }
+
+  function activeSession() {
+    return getSessionState(a9SessionId);
+  }
+
+  // F4：模型切换时保存的会话历史；新 loop 惰性创建后恢复并一次性清除。
+  function restoreProviderContext(session) {
+    const metadata = persistence.getConversationMetadata(session.sessionId);
+    const generation = Number.isSafeInteger(metadata.providerContextGeneration)
+      ? metadata.providerContextGeneration
+      : metadata.providerContextBoundaryAt ? 1 : 0;
+    return buildPersistedTextContext(persistence.listConversationFacts(session.sessionId), generation);
+  }
+  function alignConversationProviderBoundary(target) {
     if (!providerConfig) return;
-    const metadata = persistence.getConversationMetadata(sessionId);
+    const session = typeof target === 'string' ? getSessionState(target) : target;
+    const metadata = persistence.getConversationMetadata(session.sessionId);
     if (metadata.providerContextBaseUrl === providerConfig.baseUrl) return;
     const previousGeneration = Number.isSafeInteger(metadata.providerContextGeneration)
       ? metadata.providerContextGeneration
@@ -425,42 +499,35 @@ function createA9AgentRuntime(options) {
     // Legacy rows have no Base URL binding. Preserve an empty conversation,
     // but never send pre-existing facts to a Provider whose exact endpoint
     // cannot be proved to match the one that produced them.
-    const hasFacts = persistence.hasConversationFacts(sessionId);
-    persistence.mergeConversationMetadata(sessionId, {
+    const hasFacts = persistence.hasConversationFacts(session.sessionId);
+    persistence.mergeConversationMetadata(session.sessionId, {
       providerContextGeneration: previousGeneration + (hasFacts ? 1 : 0),
       providerContextBaseUrl: providerConfig.baseUrl,
     });
+    session.providerContextGeneration = previousGeneration + (hasFacts ? 1 : 0);
   }
-  let providerContextGeneration = Number.isSafeInteger(persistence.getConversationMetadata(a9SessionId).providerContextGeneration)
-    ? persistence.getConversationMetadata(a9SessionId).providerContextGeneration
-    : persistence.getConversationMetadata(a9SessionId).providerContextBoundaryAt ? 1 : 0;
-  let restoredContext = { messages: [], stats: { deferred: true, note: '历史上下文将在首次任务前恢复。' } };
-  let pendingConversationHistory = null;
-  let providerContextRestorePending = true;
-  function ensureProviderContextRestored() {
-    if (!providerContextRestorePending) return;
-    restoredContext = restoreProviderContext(a9SessionId);
-    pendingConversationHistory = restoredContext.messages;
-    providerContextRestorePending = false;
+  function ensureProviderContextRestored(session = activeSession()) {
+    if (!session.providerContextRestorePending) return;
+    session.restoredContext = restoreProviderContext(session);
+    session.pendingConversationHistory = session.restoredContext.messages;
+    session.providerContextRestorePending = false;
   }
   // A9-66 F-007: the product entries restore Provider context through bounded
-  // asynchronous batches (persistence.scanConversationFactsAsync). The
-  // synchronous restoreProviderContext/ensureProviderContextRestored pair above
-  // stays only as the legacy compatibility path (non-paged getSnapshot for
-  // schemaVersion<7 renderers) and as the independent oracle in tests.
-  // Every result is bound to a scope epoch: a conversation switch, Provider
-  // state/generation change or shutdown invalidates in-flight work, whose late
-  // result is dropped and never promoted into the cache.
-  let providerContextEpoch = 0;
-  // The signal also reads shutdownRequested, so an in-flight scan stops at its next batch on close.
+  // asynchronous batches (persistence.scanConversationFactsAsync). Every result
+  // is bound to a session scope epoch: a conversation Provider/generation change,
+  // archive, or shutdown invalidates in-flight work, whose late result is dropped.
   const newProviderContextAbort = () => ({ stale: false, get aborted() { return this.stale || shutdownRequested; } });
-  let providerContextAbort = newProviderContextAbort();
-  let providerContextRestoreInFlight = null;
-  function invalidateProviderContextScope() {
-    providerContextEpoch += 1;
-    providerContextAbort.stale = true;
-    providerContextAbort = newProviderContextAbort();
-    providerContextRestoreInFlight = null;
+  function invalidateProviderContextScope(session) {
+    session.providerContextEpoch += 1;
+    session.providerContextAbort.stale = true;
+    session.providerContextAbort = newProviderContextAbort();
+    session.providerContextRestoreInFlight = null;
+  }
+  function resetProviderContext(session) {
+    invalidateProviderContextScope(session);
+    session.providerContextRestorePending = true;
+    session.pendingConversationHistory = null;
+    session.restoredContext = { messages: [], stats: { deferred: true, note: '历史上下文将在首次任务前恢复。' } };
   }
   function providerContextGenerationOf(sessionId) {
     const metadata = persistence.getConversationMetadata(sessionId);
@@ -479,74 +546,69 @@ function createA9AgentRuntime(options) {
   function staleProviderContextScope() {
     return Object.assign(new Error('A9_SCOPE_STALE'), { code: 'A9_SCOPE_STALE' });
   }
-  /** Shared, scope-bound initialization promise; failure/cancel leaves the cache untouched so a later call retries. */
-  function ensureProviderContextRestoredAsync() {
-    if (!providerContextRestorePending) return Promise.resolve();
-    const sessionId = a9SessionId;
-    const epoch = providerContextEpoch;
-    const inFlight = providerContextRestoreInFlight;
+  function sessionActiveInWorkspace(sessionId) {
+    return sessions.get(sessionId)?.record.state === 'active';
+  }
+  /** Shared, session-bound initialization promise; failure/cancel leaves the cache untouched so a later call retries. */
+  function ensureProviderContextRestoredAsync(session) {
+    if (!session.providerContextRestorePending) return Promise.resolve();
+    const sessionId = session.sessionId;
+    const epoch = session.providerContextEpoch;
+    const inFlight = session.providerContextRestoreInFlight;
     if (inFlight && inFlight.epoch === epoch && inFlight.sessionId === sessionId) return inFlight.promise;
-    const signal = providerContextAbort;
+    const signal = session.providerContextAbort;
     const entry = { epoch, sessionId, promise: null };
     entry.promise = (async () => {
       let context;
       try { context = await restoreProviderContextAsync(sessionId, signal); }
       catch (error) {
-        if (epoch !== providerContextEpoch || sessionId !== a9SessionId) throw staleProviderContextScope();
+        if (epoch !== session.providerContextEpoch || !sessionActiveInWorkspace(sessionId)) throw staleProviderContextScope();
         throw error;
       }
-      if (epoch !== providerContextEpoch || sessionId !== a9SessionId || shutdownRequested) throw staleProviderContextScope();
-      restoredContext = context;
-      pendingConversationHistory = context.messages;
-      providerContextRestorePending = false;
+      if (epoch !== session.providerContextEpoch || !sessionActiveInWorkspace(sessionId) || shutdownRequested) throw staleProviderContextScope();
+      session.restoredContext = context;
+      session.pendingConversationHistory = context.messages;
+      session.providerContextRestorePending = false;
     })();
-    const clear = () => { if (providerContextRestoreInFlight === entry) providerContextRestoreInFlight = null; };
+    const clear = () => { if (session.providerContextRestoreInFlight === entry) session.providerContextRestoreInFlight = null; };
     entry.promise.then(clear, clear);
-    providerContextRestoreInFlight = entry;
+    session.providerContextRestoreInFlight = entry;
     return entry.promise;
   }
-  /**
-   * Statistics refresh after a Turn runs off the Turn: the Turn result and its
-   * ownership release are not delayed. It is tracked as a state operation so
-   * close waits for it, and it never throws.
-   */
-  function scheduleRestoredContextRefresh() {
-    const operation = refreshRestoredContextAsync();
+  function scheduleRestoredContextRefresh(session) {
+    const operation = refreshRestoredContextAsync(session);
     pendingStateOperations.add(operation);
     pendingReadOnlyRefreshes.add(operation);
     operation.then(() => { pendingStateOperations.delete(operation); pendingReadOnlyRefreshes.delete(operation); });
   }
-  /** Entry-point gate: restores (bounded, async) before the loop is built; the scope must be unchanged afterwards. */
-  async function awaitProviderContextForEntry(sessionId) {
-    if (!providerContextRestorePending) return;
-    await ensureProviderContextRestoredAsync();
-    assertOperationScope(sessionId);
+  async function awaitProviderContextForEntry(session) {
+    if (!session.providerContextRestorePending) return;
+    await ensureProviderContextRestoredAsync(session);
+    assertOperationScope(session.sessionId);
   }
-  /** Recomputes only the displayed context statistics (after a Turn or a generation change). Never throws. */
-  async function refreshRestoredContextAsync() {
-    const sessionId = a9SessionId;
-    const epoch = providerContextEpoch;
+  async function refreshRestoredContextAsync(session) {
+    const sessionId = session.sessionId;
+    const epoch = session.providerContextEpoch;
     try {
-      const context = await restoreProviderContextAsync(sessionId, providerContextAbort);
-      if (epoch === providerContextEpoch && sessionId === a9SessionId) restoredContext = context;
+      const context = await restoreProviderContextAsync(sessionId, session.providerContextAbort);
+      if (epoch === session.providerContextEpoch && sessionActiveInWorkspace(sessionId)) session.restoredContext = context;
     } catch (error) {
-      if (epoch !== providerContextEpoch || sessionId !== a9SessionId) return;
-      restoredContext = { messages: [], stats: { deferred: true,
+      if (epoch !== session.providerContextEpoch || !sessionActiveInWorkspace(sessionId)) return;
+      session.restoredContext = { messages: [], stats: { deferred: true,
         note: `历史上下文统计暂未刷新（${error && error.code ? error.code : 'A9_CONTEXT_STATS_REFRESH_FAILED'}）。` } };
     }
   }
-  // F5：当前 Turn 的 task/turn/run 生命周期句柄。
-  let activeLifecycle = null;
-  let shutdownPromise = null;
-  let shutdownRequested = false;
-  const pendingStateOperations = new Set();
-  const pendingReadOnlyRefreshes = new Set();
+
   function assertAvailable() {
     if (shutdownRequested || workspaceLockReleased) {
       throw Object.assign(new Error('A9_RUNTIME_SHUTDOWN: 工作区正在关闭或已关闭'), { code: 'A9_RUNTIME_SHUTDOWN' });
     }
   }
   function assertOperationScope(sessionId) {
+    assertAvailable();
+    if (!sessionActiveInWorkspace(sessionId)) throw Object.assign(new Error('A9_SCOPE_STALE'), { code: 'A9_SCOPE_STALE' });
+  }
+  function assertForegroundScope(sessionId) {
     assertAvailable();
     if (sessionId !== a9SessionId) throw Object.assign(new Error('A9_SCOPE_STALE'), { code: 'A9_SCOPE_STALE' });
   }
@@ -566,7 +628,6 @@ function createA9AgentRuntime(options) {
     try { return Promise.resolve(trackStateOperation(operation)); }
     catch (error) { return Promise.reject(error); }
   }
-  let managedStopPromise = null;
   let managedDismissInFlight = false;
   let checkpointRecoveryDiagnostics = null;
   let checkpointRecoveryFatal = false;
@@ -596,35 +657,31 @@ function createA9AgentRuntime(options) {
     decrypt: value => config.safeStorage.decryptString(Buffer.from(value, 'base64')),
   });
   function readDraft(sessionId) { return composer.draft(sessionId); }
-  function saveDraft(text) { return composer.saveDraft(a9SessionId, text); }
-  let queueScheduled = false;
-  let queueEpoch = 0;
-  let queueClosed = false;
-  function pauseQueue(error = null) {
-    queueEpoch += 1;
-    queueScheduled = false;
-    composer.pause(a9SessionId, error);
+  function saveDraft(text, sessionId = a9SessionId) { return composer.saveDraft(sessionId, text); }
+  function pauseQueue(error = null, session = activeSession()) {
+    session.queueEpoch += 1;
+    session.queueScheduled = false;
+    composer.pause(session.sessionId, error);
   }
-  function queueReady() {
-    return !(config.isProviderConfiguring && config.isProviderConfiguring())
-      && !queueClosed && !workspaceLockReleased && lockHeld && !activeController
-      && !currentPendingApproval && !currentPendingQuestion && !managedAuditFailure && !auditFailureBlock
-      && !shellConfigurationInFlight
-      && ['full_access', 'read_only'].includes(permissionMode)
-      && providerConfig && providerProbe && providerProbe.classification === 'tool_calling'
-      // A healthy owned background process blocks conversation switching, not
-      // another turn in that conversation. Unknown cleanup still fails closed.
-      && !loopTrustedRunner.getBackgroundManager().list().some(handle => {
-        const healthy = handle.status === 'running' && handle.ownershipState === 'owned'
-          && handle.pidReusePossible !== true && handle.owner && handle.owner.conversationId === a9SessionId;
-        return handle.pidReusePossible === true
-          || ['running_unknown', 'identity_mismatch'].includes(handle.recoveryStatus)
-          || (!healthy && (handle.cleanupRequired === true || ['starting', 'running'].includes(handle.status)));
-      });
+  function pauseAllQueues(error = null) {
+    for (const session of sessions.values()) pauseQueue(error, session);
   }
-  function scheduleQueue() {
-    if (queueScheduled || !queueReady()) return;
-    const sessionId = a9SessionId;
+  function queueReady(session = activeSession()) {
+    const mode = effectiveModeOf(session);
+    if (!['full_access', 'read_only'].includes(mode)) return false;
+    if (providerConfigurationInFlight || config.isProviderConfiguring?.()
+      || shutdownRequested || session.queueClosed || workspaceLockReleased || !lockHeld || checkpointRecoveryPending || session.activeController
+      || session.currentPendingApproval || session.currentPendingQuestion || managedAuditFailure || session.auditFailureBlock
+      || shellConfigurationInFlight || !providerConfig || !providerProbe || providerProbe.classification !== 'tool_calling') {
+      return false;
+    }
+    if (config.isTransferReserved?.() || workspaceMutation?.sessionId === session.sessionId) return false;
+    if (mode === 'full_access' && workspaceWriteSlotHolder(session.sessionId)) return false;
+    return true;
+  }
+  function scheduleQueue(session = activeSession()) {
+    if (session.queueScheduled || !queueReady(session)) return;
+    const sessionId = session.sessionId;
     const queue = composer.snapshot(sessionId);
     if (queue.paused || !queue.items.length) return;
     const limit = activeComposerMaxChars();
@@ -632,60 +689,70 @@ function createA9AgentRuntime(options) {
       pauseQueue({
         code: 'A9_PROMPT_TOO_LONG',
         message: `队列首条消息长度超过当前上限（${limit} 字符），已暂停；请调高设置或移除该项。`,
-      });
+      }, session);
       return;
     }
-    queueScheduled = true;
-    const epoch = queueEpoch;
+    session.queueScheduled = true;
+    const epoch = session.queueEpoch;
     setImmediate(async () => {
       try {
-        if (epoch !== queueEpoch || sessionId !== a9SessionId) return;
-        queueScheduled = false;
-        if (!queueReady()) { pauseQueue(); return; }
+        if (epoch !== session.queueEpoch || !sessionActiveInWorkspace(sessionId)) return;
+        session.queueScheduled = false;
+        if (!queueReady(session)) { pauseQueue(null, session); return; }
         const item = composer.take(sessionId);
         if (!item) return;
         // Automatic dispatch consumes only the queued item, never the draft.
-        await finishQueueOperation(submitTurn(item.text, { preserveDraft: true }));
+        await finishQueueOperation(trackAsyncStateOperation(() => submitTurn(session, item.text, { preserveDraft: true })), session);
       } catch (_error) {
-        pauseQueue({ code: 'A9_QUEUE_DISPATCH_FAILED', message: '队列调度失败，已暂停。请核对任务记录后继续。' });
+        pauseQueue({ code: 'A9_QUEUE_DISPATCH_FAILED', message: '队列调度失败，已暂停。请核对任务记录后继续。' }, session);
       }
     });
   }
 
-  async function finishQueueOperation(request) {
+  async function finishQueueOperation(request, session) {
     let response;
     try {
       response = await request;
       const outcome = response && response.result && response.result.outcome;
-      if (response && response.ok === true && ['completed', 'completed_with_warnings'].includes(outcome)) scheduleQueue();
-      else if (!['needs_approval', 'needs_input'].includes(outcome)) pauseQueue();
+      if (response && response.ok === true && ['completed', 'completed_with_warnings'].includes(outcome)) scheduleQueue(session);
+      else if (!['needs_approval', 'needs_input'].includes(outcome)) pauseQueue(null, session);
       return response;
     } catch (error) {
-      pauseQueue();
+      pauseQueue(null, session);
       return { ok: false, error: presentError(error) };
     }
   }
   function updateQueue(input) {
+    const session = activeSession();
     try {
-      if (!input || input.conversationId !== a9SessionId) throw new Error('A9_QUEUE_CONVERSATION_MISMATCH');
-      if (queueClosed || !lockHeld || workspaceLockReleased || managedAuditFailure || auditFailureBlock) throw new Error('A9_QUEUE_UNAVAILABLE');
+      if (!input || input.conversationId !== session.sessionId) throw new Error('A9_QUEUE_CONVERSATION_MISMATCH');
+      if (session.queueClosed || !lockHeld || workspaceLockReleased || managedAuditFailure || session.auditFailureBlock) throw new Error('A9_QUEUE_UNAVAILABLE');
       if (input.operation === 'add') {
-        if (!activeController || agentStatus !== 'running' || currentPendingApproval || currentPendingQuestion) throw new Error('A9_QUEUE_REQUIRES_RUNNING_TURN');
-        composer.add(a9SessionId, crypto.randomBytes(12).toString('hex'), input.text);
-      } else if (input.operation === 'remove') composer.remove(a9SessionId, input.itemId);
-      else if (input.operation === 'pause') pauseQueue();
+        if (!session.activeController || session.agentStatus !== 'running' || session.currentPendingApproval || session.currentPendingQuestion) throw new Error('A9_QUEUE_REQUIRES_RUNNING_TURN');
+        composer.add(session.sessionId, crypto.randomBytes(12).toString('hex'), input.text);
+      } else if (input.operation === 'remove') composer.remove(session.sessionId, input.itemId);
+      else if (input.operation === 'pause') pauseQueue(null, session);
       else if (input.operation === 'resume') {
-        if (!queueReady() && !activeController) throw new Error('A9_QUEUE_UNAVAILABLE');
-        const currentQueue = composer.snapshot(a9SessionId);
+        const mode = effectiveModeOf(session);
+        if (mode !== 'read_only') {
+          const holder = workspaceWriteSlotHolder(session.sessionId);
+          if (holder || config.isTransferReserved?.()) {
+            const message = '同目录另一对话正在执行写入任务或持有后台进程，完成后才能继续写入队列。';
+            pauseQueue({ code: 'A9_WRITE_SLOT_BUSY', message }, session);
+            return { ok: false, error: { code: 'A9_WRITE_SLOT_BUSY', message }, queue: composer.snapshot(session.sessionId) };
+          }
+        }
+        if (!queueReady(session) && !session.activeController) throw new Error('A9_QUEUE_UNAVAILABLE');
+        const currentQueue = composer.snapshot(session.sessionId);
         const limit = activeComposerMaxChars();
         if (currentQueue.items[0] && currentQueue.items[0].text.length > limit) {
           const message = `队列首条消息长度超过当前上限（${limit} 字符），已暂停；请调高设置或移除该项。`;
-          pauseQueue({ code: 'A9_PROMPT_TOO_LONG', message });
-          return { ok: false, error: { code: 'A9_PROMPT_TOO_LONG', message }, queue: composer.snapshot(a9SessionId) };
+          pauseQueue({ code: 'A9_PROMPT_TOO_LONG', message }, session);
+          return { ok: false, error: { code: 'A9_PROMPT_TOO_LONG', message }, queue: composer.snapshot(session.sessionId) };
         }
-        composer.resume(a9SessionId); scheduleQueue();
+        composer.resume(session.sessionId); scheduleQueue(session);
       } else throw new Error('A9_QUEUE_OPERATION_INVALID');
-      return { ok: true, queue: composer.snapshot(a9SessionId) };
+      return { ok: true, queue: composer.snapshot(session.sessionId) };
     } catch (error) {
       const code = /^A9_QUEUE_[A-Z_]+$/.test(error.message) ? error.message : 'A9_QUEUE_FAILED';
       return { ok: false, error: { code, message: code === 'A9_QUEUE_TEXT_INVALID' ? '队列内容不能为空且不能超过当前输入框上限。' : '队列更新失败，内容未发送。' } };
@@ -1010,7 +1077,7 @@ function createA9AgentRuntime(options) {
 
   function rebuildProvider() {
     if (!providerConfig) { provider = null; return; }
-    loop = null;
+    for (const session of sessions.values()) session.loop = null;
     provider = buildProviderInstance(false);
   }
 
@@ -1048,23 +1115,12 @@ function createA9AgentRuntime(options) {
     }
     rebuildProvider();
   })();
-  if (providerConfig) {
-    alignConversationProviderBoundary(a9SessionId);
-    const metadata = persistence.getConversationMetadata(a9SessionId);
-    providerContextGeneration = Number.isSafeInteger(metadata.providerContextGeneration)
-      ? metadata.providerContextGeneration
-      : metadata.providerContextBoundaryAt ? 1 : 0;
-  }
+  getSessionState(a9SessionId, initialConversation);
 
   // ----- Agent Loop 状态 -----
-  const timeline = [];
   const MAX_TIMELINE = 500;
-  // Model text is held in memory for the whole Turn and redacted as one value.
-  // Per-event redaction cannot see a known secret split across adjacent chunks.
-  const pendingModelChunks = new Map();
   // A9-19 P02 / ADR-0135：运行中模型输出的内存预览。只记录当前步在累积缓冲中的起点；
   // 预览文本在读取快照时按需脱敏并保留尾部，不进入事件、SQLite 或日志。
-  let liveModelPreview = null; // { turnId, base }
   const LIVE_PREVIEW_MIN_HOLD_BACK = 64;
   const LIVE_PREVIEW_MAX_CHARS = 8 * 1024;
 
@@ -1080,28 +1136,42 @@ function createA9AgentRuntime(options) {
     return longest;
   }
 
-  function markLivePreviewBoundary(turnId) {
-    const pending = pendingModelChunks.get(turnId);
-    liveModelPreview = { turnId, base: pending ? pending.content.length : 0 };
+  function markLivePreviewBoundary(session, turnId) {
+    const pending = session.pendingModelChunks.get(turnId);
+    session.liveModelPreview = { turnId, base: pending ? pending.content.length : 0 };
   }
 
-  function computeLiveModelPreview() {
-    if (!liveModelPreview || !activeController) return null;
-    const pending = pendingModelChunks.get(liveModelPreview.turnId);
+  function computeLiveModelPreview(session) {
+    if (!session.liveModelPreview || !session.activeController) return null;
+    const pending = session.pendingModelChunks.get(session.liveModelPreview.turnId);
     if (!pending) return null;
-    const raw = pending.content.slice(liveModelPreview.base);
+    const raw = pending.content.slice(session.liveModelPreview.base);
     if (!raw) return null;
     const redacted = redactSecrets(raw);
     const holdBack = livePreviewHoldBack();
     let visible = redacted.length > holdBack ? redacted.slice(0, redacted.length - holdBack) : '';
     if (visible.length > LIVE_PREVIEW_MAX_CHARS) visible = `…${visible.slice(-LIVE_PREVIEW_MAX_CHARS)}`;
-    return { turnId: liveModelPreview.turnId, text: visible, updatedAt: pending.timestamp };
+    return { turnId: session.liveModelPreview.turnId, text: visible, updatedAt: pending.timestamp };
   }
 
   // 独立于 loop 的工作区服务：撤销/Diff/Git 是状态操作，不需要 Provider。
-  const standaloneWorkspaceService = guardedWorkspaceService({
+  const workspaceServiceOptions = {
     containsSensitiveData: containsSensitiveCheckpointData,
-  });
+    containsSensitiveFeedbackData: containsSensitiveProjectInstructionData,
+  };
+  const sharedWorkspaceService = createWorkspaceService(workspaceServiceOptions);
+  const standaloneWorkspaceService = guardedWorkspaceService(sharedWorkspaceService);
+  function workspaceServiceForSession(session) {
+    if (!session.workspaceService) {
+      // Read baselines authorize later writes in the same conversation only.
+      // The workspace's checkpoint index and write slot are shared.
+      session.workspaceService = guardedWorkspaceService(createWorkspaceService({
+        ...workspaceServiceOptions,
+        sharedCheckpointManager: sharedWorkspaceService.getCheckpointManager(),
+      }), session.sessionId);
+    }
+    return session.workspaceService;
+  }
   async function reconcileStartupCheckpoints(candidateTurnIds) {
     const checkpointManager = standaloneWorkspaceService.getCheckpointManager();
     // Only Turns this workspace left interrupted without a final checkpoint row
@@ -1393,14 +1463,13 @@ function createA9AgentRuntime(options) {
   }
 
   async function configureShell(input) {
-    pauseQueue();
+    pauseAllQueues();
     if (shellConfigurationInFlight) {
       throw Object.assign(new Error('A9_SHELL_RECONFIGURE_BUSY: Shell 设置正在等待用户选择'), {
         code: 'A9_SHELL_RECONFIGURE_BUSY',
       });
     }
-    if (activeController || currentPendingApproval || currentPendingQuestion || questionReplyInFlightId
-      || loopTrustedRunner.getBackgroundManager().getActiveCount() > 0) {
+    if (workspaceBusyReason()) {
       throw Object.assign(new Error('A9_SHELL_RECONFIGURE_BUSY: 当前 Turn、审批或托管进程结束后才能切换 Shell'), {
         code: 'A9_SHELL_RECONFIGURE_BUSY',
       });
@@ -1426,8 +1495,7 @@ function createA9AgentRuntime(options) {
         }
         const selectedPath = await config.selectShellExecutable(requestedKind);
         if (!selectedPath) return { ok: false, cancelled: true };
-        if (activeController || currentPendingApproval || currentPendingQuestion || questionReplyInFlightId
-          || loopTrustedRunner.getBackgroundManager().getActiveCount() > 0) {
+        if (workspaceBusyReason()) {
           throw Object.assign(new Error('A9_SHELL_RECONFIGURE_BUSY: 用户选择期间任务状态发生变化，请稍后重试'), {
             code: 'A9_SHELL_RECONFIGURE_BUSY',
           });
@@ -1439,8 +1507,10 @@ function createA9AgentRuntime(options) {
       shellOptions = next;
       automaticShellSelection = null;
       shellConfigDiagnostics = null;
-      pendingConversationHistory = loop ? loop.getConversationHistory() : pendingConversationHistory;
-      loop = null;
+      for (const session of sessions.values()) {
+        session.pendingConversationHistory = session.loop ? session.loop.getConversationHistory() : session.pendingConversationHistory;
+        session.loop = null;
+      }
       return { ok: true, shell: shellSnapshot() };
     } finally {
       shellConfigurationInFlight = false;
@@ -1457,7 +1527,9 @@ function createA9AgentRuntime(options) {
   function blockManagedAudit(owner, failedEvent, code = 'A9_AUDIT_PERSISTENCE_FAILED') {
     managedAuditFailure = { turnId: owner && owner.turnId, outcome: 'failed', finalMessage: '后台进程必需审计失败，已暂停后续派发。',
       auditIncomplete: { code, failedEvent } };
-    if (activeController) activeController.abort();
+    for (const session of sessions.values()) {
+      if (session.activeController) session.activeController.abort();
+    }
   }
   const loopTrustedRunner = new modules.runner.TrustedShellRunner({
     ...(config.runnerHelperPath ? {
@@ -1519,7 +1591,7 @@ function createA9AgentRuntime(options) {
     try {
       const identity = persistence.getManagedProcessRecoveryIdentity(fact.handleId);
       if (!lockHeld || workspaceLockReleased) throw Object.assign(new Error('工作区锁无效'), { code: 'A9_WORKSPACE_LOCKED' });
-      if (managedStopPromise || shutdownPromise || managedDismissInFlight) throw Object.assign(new Error('后台处置正在进行'), { code: 'A9_MANAGED_DISPOSITION_BUSY' });
+      if (anyManagedStopInFlight() || shutdownPromise || managedDismissInFlight) throw Object.assign(new Error('后台处置正在进行'), { code: 'A9_MANAGED_DISPOSITION_BUSY' });
       manager.probeRecoveredCleanup(fact.handleId, { workspace: canonicalWorkspace, conversationId: a9SessionId });
       return { recoveryRevision: identity.recoveryRevision, canDismissRecovered: true };
     } catch (error) {
@@ -1536,7 +1608,7 @@ function createA9AgentRuntime(options) {
         || typeof input.recoveryRevision !== 'string' || !/^[a-f0-9]{64}$/.test(input.recoveryRevision)) fail('A9_PAYLOAD_INVALID');
       if (!lockHeld || workspaceLockReleased) fail('A9_WORKSPACE_LOCKED');
       if (input.conversationId !== a9SessionId) fail('A9_MANAGED_HANDLE_WRONG_OWNER');
-      if (managedStopPromise || shutdownPromise || managedDismissInFlight) fail('A9_MANAGED_DISPOSITION_BUSY');
+      if (anyManagedStopInFlight() || shutdownPromise || managedDismissInFlight) fail('A9_MANAGED_DISPOSITION_BUSY');
       managedDismissInFlight = true;
       try {
         const manager = loopTrustedRunner.getBackgroundManager();
@@ -1562,97 +1634,235 @@ function createA9AgentRuntime(options) {
 
   // 崩溃恢复只采纳 PID 事实，不重放命令；PID 复用风险保留给显式 Stop 决策。
   for (const fact of persistence.listManagedProcesses(workspaceRoot)) {
-    if ((['running', 'starting', 'running_unknown'].includes(fact.lastProbeStatus) || fact.cleanupRequired === true)) {
+    const ownership = persistence.getManagedOwnership(fact.handleId);
+    const cleanupRequired = fact.cleanupRequired || fact.lastProbeStatus === 'identity_mismatch'
+      || (fact.lastProbeStatus === 'running_unknown' && !fact.pid)
+      || ['release_intent', 'release_unknown'].includes(ownership?.ownershipState);
+    if (['running', 'starting', 'running_unknown'].includes(fact.lastProbeStatus) || cleanupRequired) {
       try {
         recordManagedHandle(loopTrustedRunner.getBackgroundManager().adoptRecoveredFact(fact.handleId, {
           pid: fact.pid || 0,
           command: fact.command,
           cwd: fact.cwd,
           startTime: fact.startedAt,
-          cleanupRequired: fact.cleanupRequired === true,
-          ...(persistence.getManagedOwnership(fact.handleId) || {}),
+          cleanupRequired,
+          ...ownership,
         }));
       } catch (_err) { /* 重复句柄保持现有管理器事实 */ }
     }
   }
 
-  function conversationBlockReason() {
-    if (activeController) return '当前任务正在执行';
-    if (queueScheduled) return '下一条排队消息正在准备执行';
-    if (currentPendingApproval) return '当前对话正在等待审批';
-    if (currentPendingQuestion) return '当前对话正在等待回答';
-    if (loopTrustedRunner.getBackgroundManager().getActiveCount() > 0) return '当前对话仍有托管后台进程';
+  function anyManagedStopInFlight() {
+    for (const session of sessions.values()) if (session.managedStopPromise) return session.managedStopPromise;
     return null;
   }
 
-  function assertConversationSwitchAllowed() {
-    const reason = conversationBlockReason();
-    if (!reason) return;
-    const err = new Error(`A9_CONVERSATION_BUSY: ${reason}，停止或完成后才能切换对话/工作区。`);
-    err.code = 'A9_CONVERSATION_BUSY';
-    throw err;
+  function activeManagedHandle(handle) {
+    return handle.ownershipState !== 'released' && (handle.cleanupRequired === true
+      || ['running', 'starting'].includes(handle.status)
+      || ['release_unknown', 'release_intent'].includes(handle.ownershipState));
+  }
+
+  function stoppableManagedHandles(sessionId, manager = loopTrustedRunner.getBackgroundManager()) {
+    return manager.list().filter(handle => activeManagedHandle(handle) && (handle.owner
+      ? handle.owner.workspace === canonicalWorkspace && handle.owner.conversationId === sessionId
+      // Legacy ownerless recovery only probes for absence. Runner never signals an unproven PID.
+      : manager.isRecoveredFact(handle.handleId)));
+  }
+
+  function managedWriteBlock(excludeSessionId = null) {
+    const handles = loopTrustedRunner.getBackgroundManager().list();
+    const healthyOwned = handle => handle.ownershipState === 'owned' && ['running', 'starting'].includes(handle.status)
+      && !handle.recoveryStatus && !handle.pidReusePossible && handle.owner?.workspace === canonicalWorkspace
+      && Boolean(handle.owner.conversationId);
+    let ownedBlock = null;
+    const unresolvedBlock = sessionId => ({ sessionId, unresolved: true, reason: '工作区存在清理未确认的托管后台进程' });
+    for (const handle of handles) {
+      if (!activeManagedHandle(handle)) continue;
+      if (!healthyOwned(handle)) return unresolvedBlock(handle.owner?.conversationId || null);
+      if (handle.owner.conversationId !== excludeSessionId && !ownedBlock) {
+        ownedBlock = { sessionId: handle.owner.conversationId, reason: '同目录有对话持有运行中的托管后台进程' };
+      }
+    }
+    const byId = new Map(handles.map((item) => [item.handleId, item]));
+    for (const fact of persistence.listManagedProcesses(workspaceRoot)) {
+      if (['running_unknown', 'identity_mismatch', 'cleanup_required'].includes(fact.lastProbeStatus)
+        || ((fact.cleanupRequired || ['starting', 'running'].includes(fact.lastProbeStatus)) && !byId.has(fact.handleId))) {
+        return unresolvedBlock(persistence.getManagedOwnership(fact.handleId)?.owner?.conversationId || null);
+      }
+    }
+    return ownedBlock;
+  }
+
+  function sessionTurnInFlight(session) {
+    return Boolean(session.activeController || session.activeLifecycle || session.currentPendingApproval
+      || session.approvalDecisionInFlightId || session.currentPendingQuestion || session.questionReplyInFlightId);
+  }
+
+  function sessionBlockReason(session) {
+    if (workspaceMutation?.sessionId === session.sessionId) return workspaceMutation.reason;
+    if (session.activeController) return '当前任务正在执行';
+    if (session.queueScheduled) return '下一条排队消息正在准备执行';
+    if (session.currentPendingApproval || session.approvalDecisionInFlightId) return '当前对话正在等待审批';
+    if (session.currentPendingQuestion || session.questionReplyInFlightId) return '当前对话正在等待回答';
+    if (session.managedStopPromise || stoppableManagedHandles(session.sessionId).some(handle => handle.owner)) return '当前对话仍有托管后台进程';
+    return null;
+  }
+
+  function workspaceBusyReason() {
+    if (workspaceMutation) return workspaceMutation.reason;
+    for (const session of sessions.values()) {
+      const reason = sessionBlockReason(session);
+      if (reason) return reason;
+    }
+    if (persistence.listPendingQuestionConversationIds(canonicalWorkspace).length) return '工作区有对话正在等待回答';
+    return managedWriteBlock()?.reason || null;
+  }
+
+  function sessionHoldsWriteSlot(session) {
+    // Recovered questions are interrupted work. Their reply must acquire a new slot.
+    return effectiveModeOf(session) === 'full_access' && Boolean(session.activeController || session.queueScheduled
+      || session.currentPendingApproval || session.approvalDecisionInFlightId || session.questionReplyInFlightId
+      || (session.currentPendingQuestion && !session.currentPendingQuestion.recovered));
+  }
+
+  function workspaceWriteSlotHolder(excludeSessionId = null) {
+    if (workspaceMutation) return workspaceMutation;
+    const managed = managedWriteBlock(excludeSessionId);
+    if (managed?.unresolved) return managed;
+    for (const session of sessions.values()) {
+      if (session.sessionId === excludeSessionId) continue;
+      if (sessionHoldsWriteSlot(session)) {
+        return {
+          sessionId: session.sessionId,
+          reason: sessionBlockReason(session) || '同目录另一对话正在写入',
+        };
+      }
+    }
+    return managed;
+  }
+
+  function assertWriteSlotAvailable(sessionId) {
+    if (config.isTransferReserved?.()) {
+      throw Object.assign(new Error('文件配对转移正在占用此工作区，请等待完成或在源工作区停止。'), { code: 'A9_TRANSFER_BUSY' });
+    }
+    const holder = workspaceWriteSlotHolder(sessionId);
+    if (!holder) return;
+    const code = holder.unresolved ? 'A9_MANAGED_PROCESS_CLEANUP_UNCONFIRMED' : 'A9_WRITE_SLOT_BUSY';
+    throw Object.assign(new Error(`${code}: ${holder.reason}。请等待写槽位释放后重试。`), {
+      code, ...(holder.sessionId ? { holderConversationId: holder.sessionId } : {}),
+    });
+  }
+
+  function beginTurnOperation(session) {
+    if (providerConfigurationInFlight || config.isProviderConfiguring?.()) {
+      throw Object.assign(new Error('A9_PROVIDER_RECONFIGURE_BUSY: 正在验证 Provider 配置'), { code: 'A9_PROVIDER_RECONFIGURE_BUSY' });
+    }
+    if (workspaceMutation?.sessionId === session.sessionId || effectiveModeOf(session) === 'full_access') {
+      assertWriteSlotAvailable(session.sessionId);
+    }
+    const controller = new AbortController();
+    session.activeController = controller;
+    return controller;
+  }
+
+  async function withWorkspaceMutation(session, reason, operation) {
+    assertOperationScope(session.sessionId);
+    if (providerConfigurationInFlight || config.isProviderConfiguring?.()) {
+      throw Object.assign(new Error('A9_PROVIDER_RECONFIGURE_BUSY'), { code: 'A9_PROVIDER_RECONFIGURE_BUSY' });
+    }
+    if (!retryWorkspaceLock()) throw Object.assign(new Error('A9_WORKSPACE_LOCKED'), { code: 'A9_WORKSPACE_LOCKED' });
+    if (checkpointRecoveryFatal) throw Object.assign(new Error('A9_CHECKPOINT_RECONCILIATION_FAILED'), { code: 'A9_CHECKPOINT_RECONCILIATION_FAILED' });
+    if (managedAuditFailure || session.auditFailureBlock) throw Object.assign(new Error('A9_AUDIT_PERSISTENCE_FAILED'), { code: 'A9_AUDIT_PERSISTENCE_FAILED' });
+    if (effectiveModeOf(session) !== 'full_access') {
+      throw Object.assign(new Error('此操作需要 Full Access 权限。'), { code: 'A9_MODE_READ_ONLY' });
+    }
+    if (sessionTurnInFlight(session) || session.queueScheduled || session.managedStopPromise) {
+      throw Object.assign(new Error('请等待当前对话的任务或清理结束。'), { code: 'A9_CONVERSATION_BUSY' });
+    }
+    // Undo and desktop writes must also wait for a healthy process in the same
+    // conversation. A model turn may continue using its own healthy handle.
+    assertWriteSlotAvailable(null);
+    workspaceMutation = { sessionId: session.sessionId, reason };
+    try { return await operation(); }
+    finally { workspaceMutation = null; }
   }
 
   function loadConversation(record) {
-    pauseQueue();
-    activeConversation = record;
+    assertAvailable();
     a9SessionId = record.sessionId;
-    loop = null;
-    loopWorkspaceService = null;
-    currentPendingApproval = null;
-    approvalDecisionInFlightId = null;
-    currentPendingQuestion = null;
-    questionReplyInFlightId = null;
-    activeLifecycle = null;
-    liveModelPreview = null;
-    timeline.splice(0, timeline.length);
-    alignConversationProviderBoundary(a9SessionId);
-    const metadata = persistence.getConversationMetadata(a9SessionId);
-    providerContextGeneration = Number.isSafeInteger(metadata.providerContextGeneration)
-      ? metadata.providerContextGeneration
-      : metadata.providerContextBoundaryAt ? 1 : 0;
-    invalidateProviderContextScope();
-    providerContextRestorePending = true;
-    pendingConversationHistory = null;
-    restoredContext = { messages: [], stats: { deferred: true, note: '历史上下文将在首次任务前恢复。' } };
-    agentStatus = record.activity === 'interrupted' ? 'interrupted'
-      : record.activity === 'waiting_input' ? 'needs_input' : 'idle';
-    return { ok: true, conversationId: a9SessionId };
+    const session = getSessionState(record.sessionId, record);
+    return {
+      ok: true,
+      conversationId: a9SessionId,
+      ...(session.modeOverride ? { modeOverride: session.modeOverride } : {}),
+    };
   }
 
-  function createConversation() {
-    assertConversationSwitchAllowed();
+  function createConversation(options = {}) {
+    assertAvailable();
     if (config.defaultWorkdirRoot) throw Object.assign(new Error('默认目录绑定独立对话，请用不选目录入口新建。'), { code: 'A9_WORKDIR_CONVERSATION_BOUND' });
-    const record = persistence.createConversation(createConversationId(), canonicalWorkspace);
-    return loadConversation(record);
+    const holder = workspaceWriteSlotHolder();
+    const transferBusy = Boolean(config.isTransferReserved?.());
+    let modeOverride = options && options.mode;
+    if (modeOverride !== undefined && modeOverride !== 'full_access' && modeOverride !== 'read_only') {
+      throw Object.assign(new Error('A9_CONVERSATION_MODE_INVALID: 对话模式必须是 full_access 或 read_only'), { code: 'A9_CONVERSATION_MODE_INVALID' });
+    }
+    if (modeOverride === 'full_access' && (holder || transferBusy)) {
+      throw Object.assign(new Error('A9_WRITE_SLOT_BUSY: 当前目录写槽位正被占用，无法新建 Full Access 对话。'), { code: 'A9_WRITE_SLOT_BUSY' });
+    }
+    if (modeOverride === undefined && (holder || transferBusy)) {
+      modeOverride = 'read_only';
+    }
+    const record = persistence.createConversation(
+      createConversationId(),
+      canonicalWorkspace,
+      modeOverride ? { modeOverride } : undefined,
+    );
+    const loaded = loadConversation(record);
+    return {
+      ...loaded,
+      ...(modeOverride === 'read_only' && (holder || transferBusy) ? { parallelReadOnly: true, writeSlotConversationId: holder ? holder.sessionId : null } : {}),
+    };
   }
 
   function activateConversation(sessionId) {
-    assertConversationSwitchAllowed();
+    assertAvailable();
     if (String(sessionId) === a9SessionId) return { ok: true, conversationId: a9SessionId };
     return loadConversation(persistence.activateConversation(canonicalWorkspace, String(sessionId)));
   }
 
   function renameConversation(sessionId, title) {
     const record = persistence.renameConversation(String(sessionId), redactSecrets(String(title)), canonicalWorkspace);
-    if (record.sessionId === a9SessionId) activeConversation = record;
+    const existing = sessions.get(record.sessionId);
+    if (existing) existing.record = record;
     return { ok: true, conversation: record };
   }
 
   function archiveConversation(sessionId) {
-    assertConversationSwitchAllowed();
+    assertAvailable();
     if (String(sessionId) !== a9SessionId) {
       const err = new Error('A9_CONVERSATION_NOT_CURRENT: 只能归档当前对话。');
       err.code = 'A9_CONVERSATION_NOT_CURRENT';
       throw err;
     }
+    const current = activeSession();
+    const reason = sessionBlockReason(current);
+    if (reason) {
+      const err = new Error(`A9_CONVERSATION_BUSY: ${reason}，停止或完成后才能归档对话。`);
+      err.code = 'A9_CONVERSATION_BUSY';
+      throw err;
+    }
+    pauseQueue(null, current);
     const next = persistence.archiveConversation(a9SessionId, config.defaultWorkdirRoot ? undefined : createConversationId());
-    if (!next) { activeConversation = { ...activeConversation, state: 'archived' }; return { ok: true, conversationId: a9SessionId, archived: true }; }
+    invalidateProviderContextScope(current);
+    sessions.delete(a9SessionId);
+    if (!next) return { ok: true, conversationId: a9SessionId, archived: true };
     return loadConversation(next);
   }
 
   function restoreConversation(sessionId) {
-    assertConversationSwitchAllowed();
+    assertAvailable();
     return loadConversation(persistence.restoreConversation(String(sessionId), canonicalWorkspace));
   }
 
@@ -1660,8 +1870,9 @@ function createA9AgentRuntime(options) {
     const record = persistence.listConversations(canonicalWorkspace).find(item => item.sessionId === sessionId);
     if (!record) throw Object.assign(new Error('对话不属于当前工作区。'), { code: 'A9_CONVERSATION_WORKSPACE_MISMATCH' });
     if (record.state === 'archived') throw Object.assign(new Error('已归档对话不能修改收件箱状态。'), { code: 'A9_CONVERSATION_ARCHIVED' });
+    const live = sessions.get(sessionId);
     if (action === 'settle' && (['running', 'waiting_approval', 'waiting_input'].includes(record.activity)
-      || (sessionId === a9SessionId && (activeController || currentPendingApproval || currentPendingQuestion)))) {
+      || (live && (live.activeController || live.currentPendingApproval || live.currentPendingQuestion)))) {
       throw Object.assign(new Error('运行中、待审批或待回答的对话不能结束。'), { code: 'A9_CONVERSATION_BUSY' });
     }
     const now = new Date().toISOString();
@@ -1671,12 +1882,13 @@ function createA9AgentRuntime(options) {
     return { ok: true, conversationId: sessionId };
   }
 
-  function markInboxActive() {
-    persistence.mergeConversationInbox(a9SessionId, canonicalWorkspace, { settledAt: null, activeSince: new Date().toISOString() });
+  function markInboxActive(targetSessionId) {
+    persistence.mergeConversationInbox(targetSessionId, canonicalWorkspace, { settledAt: null, activeSince: new Date().toISOString() });
   }
 
-  function ensureRuntime() {
-    ensureWorkdir(false);
+  function ensureRuntime(session, freshHistory = false) {
+    const sessionId = session.sessionId;
+    ensureWorkdir(false, sessionId);
     if (config.assertExecutionAllowed) config.assertExecutionAllowed();
     if (!retryWorkspaceLock()) {
       const err = new Error(`A9_WORKSPACE_LOCKED: 工作区写锁由 ${lock.holder} 持有`);
@@ -1698,7 +1910,8 @@ function createA9AgentRuntime(options) {
       err.code = 'A9_SHELL_CONFIG_INVALID';
       throw err;
     }
-    if (permissionMode === undefined) {
+    const mode = effectiveModeOf(session);
+    if (mode === undefined) {
       const err = new Error('A9_MODE_SELECTION_REQUIRED: 首次打开工作区必须显式选择 Full Access / Review / Read Only');
       err.code = 'A9_MODE_SELECTION_REQUIRED';
       throw err;
@@ -1720,14 +1933,11 @@ function createA9AgentRuntime(options) {
         throw err;
       }
     }
-    if (!loop) {
-      const workspaceService = guardedWorkspaceService({
-        containsSensitiveData: containsSensitiveCheckpointData,
-        containsSensitiveFeedbackData: containsSensitiveProjectInstructionData,
-      });
+    if (!session.loop) {
+      const workspaceService = workspaceServiceForSession(session);
       const baseRunnerAdapter = modules.runner.createTrustedShellLoopAdapter(loopTrustedRunner);
       const runnerAdapter = { ...baseRunnerAdapter, execute(command, options) {
-        ensureWorkdir(); validateWorkdirPath(options.cwd);
+        ensureWorkdir(true, sessionId); validateWorkdirPath(options.cwd, sessionId);
         return baseRunnerAdapter.execute(command, options);
       } };
       const configuredShell = shellOptions || {};
@@ -1741,7 +1951,7 @@ function createA9AgentRuntime(options) {
       }
       // Every modern caller awaits preparation before reaching this factory.
       // Never turn a missed await into an unbounded synchronous history read.
-      if (providerContextRestorePending) throw Object.assign(new Error('A9_CONTEXT_RESTORE_PENDING'), { code: 'A9_CONTEXT_RESTORE_PENDING' });
+      if (!freshHistory && session.providerContextRestorePending) throw Object.assign(new Error('A9_CONTEXT_RESTORE_PENDING'), { code: 'A9_CONTEXT_RESTORE_PENDING' });
       const detectedPlatform = os.platform();
       const detectedRelease = os.release();
       const detectedArch = os.arch();
@@ -1757,26 +1967,32 @@ function createA9AgentRuntime(options) {
         },
       }));
       const auditedEvents = new WeakMap();
-      loop = new modules.core.A9AgentLoop({
+      session.loop = new modules.core.A9AgentLoop({
         workspaceRoot,
         targetOs: `${detectedPlatform} ${detectedRelease} ${detectedArch}`,
         environmentFacts,
         ...(officeModule.officeAvailable() ? { office: {
-          inspect: (args, signal) => { ensureWorkdir(); validateWorkdirPath(args.path); return getOfficeService().inspect(args, signal).then(redactForProjection); },
-          read: (args, signal) => { ensureWorkdir(); validateWorkdirPath(args.path); return getOfficeService().read(args, signal).then(redactForProjection); },
-          writeCopy: (args, turnId, signal) => { ensureWorkdir(); return getOfficeService().writeCopy(args, turnId, signal); },
+          inspect: (args, signal) => { ensureWorkdir(true, sessionId); validateWorkdirPath(args.path, sessionId); return getOfficeService().inspect(args, signal).then(redactForProjection); },
+          read: (args, signal) => { ensureWorkdir(true, sessionId); validateWorkdirPath(args.path, sessionId); return getOfficeService().read(args, signal).then(redactForProjection); },
+          writeCopy: (args, turnId, signal) => {
+            ensureWorkdir(true, sessionId);
+            validateWorkdirPath(args.path, sessionId);
+            if (args.sourcePath) validateWorkdirPath(args.sourcePath, sessionId);
+            return getOfficeService().writeCopy(args, turnId, signal);
+          },
         } } : {}),
         ...(providerConfig.imageInputEnabled === true && config.nativeImage ? {
-          readImage: (target, turnId, signal) => { ensureWorkdir(); validateWorkdirPath(target); return getImageService().read(target, { conversationId: a9SessionId, turnId }, signal); },
+          readImage: (target, turnId, signal) => { ensureWorkdir(true, sessionId); validateWorkdirPath(target, sessionId); return getImageService().read(target, { conversationId: sessionId, turnId }, signal); },
         } : {}),
         provider,
         workspaceService,
         ...(typeof workspaceService.prepareOrganize === 'function' ? { officeWorkflow: officeWorkflowModule.createOfficeWorkflow({
           service: workspaceService, authority: officeAuthority,
-          identity: turnId => ({ workspaceId: shellWorkspaceKey, conversationId: a9SessionId, turnId }),
+          identity: turnId => ({ workspaceId: shellWorkspaceKey, conversationId: sessionId, turnId }),
           containsSensitiveData: containsSensitiveProjectInstructionData, assertAvailable,
-          workspaceModule: modules.workspace, transferWorkspaces: config.transferWorkspaces,
-          withTransferReservation: config.withTransferReservation,
+          workspaceModule: modules.workspace, transferWorkspaces: config.transferWorkspaces?.(sessionId),
+          withTransferReservation: config.withTransferReservation
+            ? (ids, operation) => config.withTransferReservation(sessionId, ids, operation) : undefined,
           archiveAvailable: archiveModule.yazlAvailable(),
           templateAvailable: templateModule.docxtemplaterAvailable(),
           reportAvailable: reportModule.pptxAvailable(),
@@ -1785,8 +2001,9 @@ function createA9AgentRuntime(options) {
         runner: runnerAdapter,
         managedProcesses: {
           async start(command, context) {
-            if (!activeLifecycle || !activeLifecycle.taskId || !activeLifecycle.turnId || activeLifecycle.turnId !== context.turnId) throw new Error('A9_MANAGED_ORIGIN_MISSING');
-            const owner = Object.freeze({ workspace: canonicalWorkspace, conversationId: a9SessionId, taskId: activeLifecycle.taskId,
+            const lifecycle = session.activeLifecycle;
+            if (!lifecycle || !lifecycle.taskId || lifecycle.turnId !== context.turnId) throw new Error('A9_MANAGED_ORIGIN_MISSING');
+            const owner = Object.freeze({ workspace: canonicalWorkspace, conversationId: sessionId, taskId: lifecycle.taskId,
               turnId: context.turnId, toolCallId: context.toolCallId });
             const result = await runnerAdapter.execute(command, { cwd: context.cwd, background: true, managedOwner: owner,
               shellKind: configuredShell.kind || shellSelection.kind, ...(configuredShell.path ? { shellPath: configuredShell.path } : {}),
@@ -1797,24 +2014,24 @@ function createA9AgentRuntime(options) {
                 let eventId;
                 try { ({ eventId } = persistence.recordToolEvent(owner.conversationId, owner.turnId, 'tool_output', { data })); }
                 catch (error) { blockManagedAudit(owner, 'tool_output'); throw error; }
-                if (a9SessionId === owner.conversationId) pushTimeline({ type: 'tool_output', turnId: owner.turnId, timestamp: new Date().toISOString(), data, eventId });
+                pushTimeline(session, { type: 'tool_output', turnId: owner.turnId, timestamp: new Date().toISOString(), data, eventId });
               } });
             if (result.status !== 'background_started') return result;
             const handle = loopTrustedRunner.getBackgroundManager().list().find((h) => h.handleId === result.backgroundHandle);
             return { ...result, handleId: handle.handleId, processStatus: handle.status, owner: handle.owner, cleanupRequired: handle.cleanupRequired === true };
           },
-          read(handleId, cursor, maxBytes) { return loopTrustedRunner.getBackgroundManager().readOutput(handleId, { workspace: canonicalWorkspace, conversationId: a9SessionId }, cursor, maxBytes); },
+          read(handleId, cursor, maxBytes) { return loopTrustedRunner.getBackgroundManager().readOutput(handleId, { workspace: canonicalWorkspace, conversationId: sessionId }, cursor, maxBytes); },
           async stop(handleId) {
-            const handle = await loopTrustedRunner.getBackgroundManager().stopOwned(handleId, { workspace: canonicalWorkspace, conversationId: a9SessionId });
+            const handle = await loopTrustedRunner.getBackgroundManager().stopOwned(handleId, { workspace: canonicalWorkspace, conversationId: sessionId });
             recordManagedHandle(handle);
             return { handleId, status: handle.status, exitCode: handle.exitCode, cleanupRequired: handle.cleanupRequired === true, recoveryStatus: handle.recoveryStatus };
           },
         },
-        permissionMode,
+        permissionMode: mode,
         resolveQuestionIdentity: () => ({
           workspace: canonicalWorkspace,
-          conversationId: a9SessionId,
-          taskId: activeLifecycle && activeLifecycle.taskId,
+          conversationId: sessionId,
+          taskId: session.activeLifecycle?.taskId,
         }),
         externalChangePort: workspaceService,
         contextBudgetChars: providerConfig?.contextBudgetChars ?? DEFAULT_CONTEXT_BUDGET_CHARS,
@@ -1837,31 +2054,31 @@ function createA9AgentRuntime(options) {
         },
         onAuditEvent: (event) => {
           if (managedAuditFailure) throw new Error('A9_MANAGED_AUDIT_BLOCKED');
-          if (event.type === 'tool_start' && !['update_plan', 'ask_user'].includes(event.data.toolName)) ensureWorkdir();
+          if (event.type === 'tool_start' && !['update_plan', 'ask_user'].includes(event.data.toolName)) ensureWorkdir(true, sessionId);
           if (event.type === 'model_chunk') {
-            if (!liveModelPreview || liveModelPreview.turnId !== event.turnId) markLivePreviewBoundary(event.turnId);
-            const previous = pendingModelChunks.get(event.turnId) || { content: '', timestamp: event.timestamp };
+            if (!session.liveModelPreview || session.liveModelPreview.turnId !== event.turnId) markLivePreviewBoundary(session, event.turnId);
+            const previous = session.pendingModelChunks.get(event.turnId) || { content: '', timestamp: event.timestamp };
             previous.content += event.data && typeof event.data.content === 'string' ? event.data.content : '';
             previous.timestamp = event.timestamp;
-            pendingModelChunks.set(event.turnId, previous);
+            session.pendingModelChunks.set(event.turnId, previous);
             return;
           }
-          const flushed = flushModelChunks(event.turnId, false);
+          const flushed = flushModelChunks(session, event.turnId);
           const outputIdentity = event.type === 'tool_output' ? {
-            conversationId: a9SessionId, taskId: activeLifecycle && activeLifecycle.taskId,
+            conversationId: sessionId, taskId: session.activeLifecycle?.taskId,
             turnId: event.turnId,
           } : {};
           const safeEvent = { ...event, data: { ...redactForProjection(event.data), ...outputIdentity } };
           // F5：turn_started 携带 turnId，立即写入 active turn/run（不等 Turn 结束）。
-          if (event.type === 'turn_started' && activeLifecycle && !activeLifecycle.turnId) {
+          if (event.type === 'turn_started' && session.activeLifecycle && !session.activeLifecycle.turnId) {
             const runId = `run-${event.turnId}`;
-            persistence.upsertTurn(event.turnId, activeLifecycle.taskId, a9SessionId, 'active');
-            persistence.upsertRun(runId, event.turnId, a9SessionId, 'active');
-            activeLifecycle = { ...activeLifecycle, turnId: event.turnId, runId };
+            persistence.upsertTurn(event.turnId, session.activeLifecycle.taskId, sessionId, 'active');
+            persistence.upsertRun(runId, event.turnId, sessionId, 'active');
+            session.activeLifecycle = { ...session.activeLifecycle, turnId: event.turnId, runId };
           }
           // ADR-0114：先持久化取回 eventId（a9_events 行 id，跨重启稳定），
           // 再进入内存 timeline；持久化失败则抛出、该事件不进入 UI 投影（fail-closed）。
-          const { eventId } = persistence.recordToolEvent(a9SessionId, event.turnId, event.type, {
+          const { eventId } = persistence.recordToolEvent(sessionId, event.turnId, event.type, {
             type: event.type,
             data: safeEvent.data,
           });
@@ -1872,30 +2089,30 @@ function createA9AgentRuntime(options) {
         },
         onEvent: (event) => {
           if (event.type === 'model_chunk') return;
-          if (event.type === 'turn_completed' || event.type === 'turn_failed') liveModelPreview = null;
-          else markLivePreviewBoundary(event.turnId);
+          if (event.type === 'turn_completed' || event.type === 'turn_failed') session.liveModelPreview = null;
+          else markLivePreviewBoundary(session, event.turnId);
           const audited = auditedEvents.get(event);
-          if (audited.flushed) pushTimeline(audited.flushed);
-          pushTimeline(audited.safeEvent);
+          if (audited.flushed) pushTimeline(session, audited.flushed);
+          pushTimeline(session, audited.safeEvent);
           auditedEvents.delete(event);
         },
         onApprovalPending: (approval) => {
-          markInboxActive();
+          markInboxActive(sessionId);
           // 等待用户前持久化 pending 审批（含真实工具与目标绑定）。
           const safeApproval = redactApproval(approval);
-          if (officeSelectionOriginal) {
-            const old = approvalIdentity(officeSelectionOriginal);
-            persistence.recordApproval({ approvalId: old.approvalId, sessionId: a9SessionId, turnId: old.turnId,
+          if (session.officeSelectionOriginal) {
+            const old = approvalIdentity(session, session.officeSelectionOriginal);
+            persistence.recordApproval({ approvalId: old.approvalId, sessionId, turnId: old.turnId,
               toolName: old.toolName, binding: old, decision: 'interrupted' });
           }
           persistence.recordApproval({
             approvalId: approval.approvalId,
-            sessionId: a9SessionId,
+            sessionId,
             turnId: approval.turnId,
             toolName: approval.toolName,
             binding: {
-              conversationId: a9SessionId,
-              taskId: activeLifecycle && activeLifecycle.taskId,
+              conversationId: sessionId,
+              taskId: session.activeLifecycle?.taskId,
               turnId: approval.turnId,
               summary: safeApproval.summary,
               bindingDigest: approval.bindingDigest,
@@ -1904,47 +2121,44 @@ function createA9AgentRuntime(options) {
             },
             decision: 'pending',
           });
-          if (officeSelectionOriginal) {
+          if (session.officeSelectionOriginal) {
             const checkpoint = persistence.getCheckpoint(approval.turnId);
-            if (!checkpoint || checkpoint.sessionId !== a9SessionId) throw new Error('A9_OFFICE_SELECTION_CHECKPOINT_MISSING');
-            persistence.saveCheckpoint({ turnId: approval.turnId, sessionId: a9SessionId,
+            if (!checkpoint || checkpoint.sessionId !== sessionId) throw new Error('A9_OFFICE_SELECTION_CHECKPOINT_MISSING');
+            persistence.saveCheckpoint({ turnId: approval.turnId, sessionId,
               payload: { ...checkpoint.payload, pendingApproval: { approvalId: approval.approvalId,
                 toolName: approval.toolName, bindingDigest: approval.bindingDigest } } });
           }
-          currentPendingApproval = approval;
+          session.currentPendingApproval = approval;
         },
         onQuestionPending: (question) => {
-          markInboxActive();
+          markInboxActive(sessionId);
           const safeQuestion = redactForProjection(question);
-          currentPendingQuestion = safeQuestion;
           persistence.recordQuestionPending(canonicalWorkspace, safeQuestion);
+          session.currentPendingQuestion = safeQuestion;
         },
       });
-      loopWorkspaceService = workspaceService;
-      if (pendingConversationHistory && pendingConversationHistory.length > 0) {
-        loop.restoreConversationHistory(pendingConversationHistory);
-        pendingConversationHistory = null;
+      if (!freshHistory && session.pendingConversationHistory?.length) {
+        session.loop.restoreConversationHistory(session.pendingConversationHistory);
       }
+      session.pendingConversationHistory = null;
+      session.providerContextRestorePending = false;
     }
-    return loop;
+    return session.loop;
   }
-  let loopWorkspaceService = null;
-
-  function pushTimeline(event) {
-    timeline.push({
+  function pushTimeline(session, event) {
+    session.timeline.push({
       type: event.type,
       turnId: event.turnId,
       timestamp: event.timestamp,
       data: event.data,
       ...(event.eventId !== undefined ? { eventId: event.eventId, sequence: event.eventId } : {}),
     });
-    if (timeline.length > MAX_TIMELINE) timeline.splice(0, timeline.length - MAX_TIMELINE);
+    if (session.timeline.length > MAX_TIMELINE) session.timeline.splice(0, session.timeline.length - MAX_TIMELINE);
   }
 
-  function flushModelChunks(turnId, project = true) {
-    const pending = pendingModelChunks.get(turnId);
+  function flushModelChunks(session, turnId) {
+    const pending = session.pendingModelChunks.get(turnId);
     if (!pending) return;
-    pendingModelChunks.delete(turnId);
     const safeEvent = {
       type: 'model_chunk',
       turnId,
@@ -1952,20 +2166,19 @@ function createA9AgentRuntime(options) {
       data: { content: redactSecrets(pending.content) },
     };
     // ADR-0114：同样先持久化后入 timeline。
-    const { eventId } = persistence.recordToolEvent(a9SessionId, turnId, safeEvent.type, {
+    const { eventId } = persistence.recordToolEvent(session.sessionId, turnId, safeEvent.type, {
       type: safeEvent.type,
       data: safeEvent.data,
     });
-    const persistedEvent = { ...safeEvent, eventId, sequence: eventId };
-    if (project) pushTimeline(persistedEvent);
-    return persistedEvent;
+    session.pendingModelChunks.delete(turnId);
+    return { ...safeEvent, eventId, sequence: eventId };
   }
 
   /**
    * ADR-0114：审批决定留痕事件。批准/拒绝都以 approval_resolved 进入时间线与
    * a9_events（先持久化取回 eventId，再入内存 timeline，与其他事件同一 fail-closed 语义）。
    */
-  function emitApprovalResolved(approval, decision) {
+  function emitApprovalResolved(session, approval, decision) {
     const decidedAt = new Date().toISOString();
     const safeEvent = {
       type: 'approval_resolved',
@@ -1978,11 +2191,11 @@ function createA9AgentRuntime(options) {
         toolName: approval.toolName,
       }),
     };
-    const { eventId } = persistence.recordToolEvent(a9SessionId, approval.turnId, safeEvent.type, {
+    const { eventId } = persistence.recordToolEvent(session.sessionId, approval.turnId, safeEvent.type, {
       type: safeEvent.type,
       data: safeEvent.data,
     });
-    pushTimeline({ ...safeEvent, eventId, sequence: eventId });
+    pushTimeline(session, { ...safeEvent, eventId, sequence: eventId });
   }
 
   /**
@@ -1991,15 +2204,16 @@ function createA9AgentRuntime(options) {
    * tool_calling / chat_only / unavailable；模型切换保留会话上下文。
    */
   async function configureProvider(input) {
-    pauseQueue();
-    if (loopTrustedRunner.getBackgroundManager().getActiveCount() > 0) {
+    const session = activeSession();
+    if (managedWriteBlock()) {
       throw Object.assign(new Error('A9_PROVIDER_MANAGED_ACTIVE: 请先停止后台进程，再修改 Provider 凭据或配置。'), { code: 'A9_PROVIDER_MANAGED_ACTIVE' });
     }
-    if (providerConfigurationInFlight) {
+    if (providerConfigurationInFlight || workspaceBusyReason()) {
       const error = new Error('A9_PROVIDER_RECONFIGURE_BUSY: Provider 配置正在验证，不能并发覆盖');
       error.code = 'A9_PROVIDER_RECONFIGURE_BUSY';
       throw error;
     }
+    pauseAllQueues();
     providerConfigurationInFlight = true;
     try {
     // Keep the mutex observable even for skipProbe/no-DPAPI paths that would
@@ -2007,7 +2221,7 @@ function createA9AgentRuntime(options) {
     await Promise.resolve();
     assertAvailable();
     const values = input || {};
-    if (activeController || currentPendingApproval || currentPendingQuestion || questionReplyInFlightId) {
+    if (workspaceBusyReason()) {
       const error = new Error('A9_PROVIDER_RECONFIGURE_BUSY: 当前 Turn、审批或问询尚未结束，不能切换 Provider');
       error.code = 'A9_PROVIDER_RECONFIGURE_BUSY';
       throw error;
@@ -2206,16 +2420,7 @@ function createA9AgentRuntime(options) {
     // Re-read every manifest/artifact with the expanded secret set before
     // accepting the configuration; never keep an old plaintext snapshot live.
     if (nextApiKey || proxyPassword || Object.keys(headerValues).length > 0) {
-      let recoverySecretError = null;
-      const managers = new Set([standaloneWorkspaceService, loopWorkspaceService].filter(Boolean)
-        .map((service) => service.getCheckpointManager()));
-      // Each real manager revokes its cache/trust generation synchronously on
-      // entry. Start every revalidation before yielding on any of them.
-      const validations = await Promise.allSettled(Array.from(managers, manager => manager.revalidatePersistedTurnsAsync()));
-      for (const result of validations) {
-        if (result.status === 'rejected') recoverySecretError = recoverySecretError || result.reason;
-      }
-      if (recoverySecretError) throw recoverySecretError;
+      await standaloneWorkspaceService.getCheckpointManager().revalidatePersistedTurnsAsync();
     }
     assertAvailable();
     const nonSecretFields = [validatedBaseUrl, String(values.model), ...customHeaderNames,
@@ -2228,26 +2433,21 @@ function createA9AgentRuntime(options) {
     }
     // 同一精确 Base URL 的模型切换保留经过脱敏的上下文；endpoint 路径、
     // origin 或端口任一改变，都必须清空旧上下文和旧凭据绑定。
-    let refreshStatsAfterProviderChange = false;
-    if (!baseUrlChanged && providerContextRestorePending) {
+    if (!baseUrlChanged && session.providerContextRestorePending) {
       try {
-        await ensureProviderContextRestoredAsync();
+        await ensureProviderContextRestoredAsync(session);
       } catch (error) {
         // A conversation switch during the restore drops the old scope's result;
         // the new scope restores lazily. Anything else (including shutdown) fails closed.
         if (!(error && error.code === 'A9_SCOPE_STALE')) throw error;
       }
       assertAvailable();
-      if (activeController || currentPendingApproval || currentPendingQuestion || questionReplyInFlightId) {
+      if (workspaceBusyReason()) {
         const error = new Error('A9_PROVIDER_RECONFIGURE_BUSY: 当前 Turn、审批或问询尚未结束，不能切换 Provider');
         error.code = 'A9_PROVIDER_RECONFIGURE_BUSY';
         throw error;
       }
     }
-    const previousHistory = loop ? loop.getConversationHistory() : pendingConversationHistory;
-    pendingConversationHistory = baseUrlChanged
-      ? null
-      : Array.isArray(previousHistory) ? redactForProjection(previousHistory) : null;
     if (baseUrlChanged) {
       // 为本工作区所有（含归档）对话持久化 endpoint 边界；之后切换或
       // 恢复任一对话都不得把旧 Base URL 的上下文发送到新目标。
@@ -2261,14 +2461,15 @@ function createA9AgentRuntime(options) {
           providerContextBaseUrl: validatedBaseUrl,
         });
       }
-      providerContextGeneration = persistence.getConversationMetadata(a9SessionId).providerContextGeneration;
-      // The generation changed: the old scope is invalidated now, in the same
-      // synchronous step as the metadata change. Statistics are recomputed
-      // through the bounded async scan once the new configuration is fully
-      // applied (below), so no await opens a window with a half-switched Provider.
-      invalidateProviderContextScope();
-      restoredContext = { messages: [], stats: { deferred: true, note: '历史上下文统计正在刷新。' } };
-      refreshStatsAfterProviderChange = true;
+      for (const loaded of sessions.values()) {
+        loaded.providerContextGeneration = providerContextGenerationOf(loaded.sessionId);
+        resetProviderContext(loaded);
+      }
+    } else {
+      for (const loaded of sessions.values()) {
+        const previousHistory = loaded.loop ? loaded.loop.getConversationHistory() : loaded.pendingConversationHistory;
+        loaded.pendingConversationHistory = Array.isArray(previousHistory) ? redactForProjection(previousHistory) : null;
+      }
     }
     if (previousBaseUrl && baseUrlChanged) {
       try { if (apiKeyVault) apiKeyVault.clearApiKey(); } catch (_err) { /* best effort */ }
@@ -2366,7 +2567,7 @@ function createA9AgentRuntime(options) {
       probe: providerProbe,
       updatedAt: new Date().toISOString(),
     });
-    persistence.recordToolEvent(a9SessionId, null, 'provider.configure', {
+    persistence.recordToolEvent(session.sessionId, null, 'provider.configure', {
       baseUrl: providerConfig.baseUrl,
       model: providerConfig.model,
       classification: providerProbe.classification,
@@ -2374,8 +2575,8 @@ function createA9AgentRuntime(options) {
     });
 
     // 模型切换：新 loop 在下次 ensureRuntime 时恢复会话历史（不丢已完成工具结果）。
-    if (refreshStatsAfterProviderChange) {
-      await refreshRestoredContextAsync();
+    if (baseUrlChanged) {
+      await refreshRestoredContextAsync(session);
       assertAvailable();
     }
 
@@ -2444,7 +2645,7 @@ function createA9AgentRuntime(options) {
     return { turn: 'failed', task: 'failed', run: 'failed' };
   }
 
-  function checkpointPayloadFor(result, pendingApproval, requestPrompt, pendingQuestion) {
+  function checkpointPayloadFor(session, result, pendingApproval, requestPrompt, pendingQuestion) {
     const safeExternalChanges = redactForProjection(Array.isArray(result.externalChanges) ? result.externalChanges : []);
     return {
       schemaVersion: 1,
@@ -2454,7 +2655,7 @@ function createA9AgentRuntime(options) {
       finalMessage: redactSecrets(result.finalMessage || ''),
       toolCallsExecuted: Number.isFinite(result.toolCallsExecuted) ? result.toolCallsExecuted : 0,
       externalChanges: safeExternalChanges,
-      providerContextGeneration,
+      providerContextGeneration: session.providerContextGeneration,
       ...(pendingApproval ? {
         pendingApproval: {
           approvalId: pendingApproval.approvalId,
@@ -2476,54 +2677,56 @@ function createA9AgentRuntime(options) {
 
   /** submit/resume 共用的唯一终态汇点：SQLite、快照和 checkpoint 同步更新。 */
   function persistTurnResult(lifecycle, result) {
+    // A9-71 FR-01：终态持久化绑定轮次所属会话，不读可变的全局前台身份。
+    const { sessionId } = lifecycle;
+    const session = getSessionState(sessionId);
     const retryableContinuation = lifecycle.continuation && !['completed', 'completed_with_warnings', 'needs_approval', 'needs_input'].includes(result.outcome);
     const statuses = retryableContinuation ? { task: 'interrupted', turn: 'interrupted', run: 'interrupted' } : statusesForOutcome(result.outcome);
     const pendingApproval = result.outcome === 'needs_approval'
-      ? (result.pendingApproval || currentPendingApproval)
+      ? (result.pendingApproval || session.currentPendingApproval)
       : null;
     const pendingQuestion = result.outcome === 'needs_input'
-      ? (result.pendingQuestion || currentPendingQuestion)
+      ? (result.pendingQuestion || session.currentPendingQuestion)
       : null;
-    persistence.upsertTurn(result.turnId, lifecycle.taskId, a9SessionId, statuses.turn, {
+    persistence.upsertTurn(result.turnId, lifecycle.taskId, sessionId, statuses.turn, {
       schemaVersion: 1,
       outcome: result.outcome,
       verification: result.verification,
       ...(lifecycle.continuation ? { continuation: lifecycle.continuation } : {}),
     });
-    persistence.upsertRun(lifecycle.runId, result.turnId, a9SessionId, statuses.run);
-    persistence.upsertTask(lifecycle.taskId, a9SessionId, statuses.task);
-    currentPendingApproval = pendingApproval;
-    currentPendingQuestion = pendingQuestion;
+    persistence.upsertRun(lifecycle.runId, result.turnId, sessionId, statuses.run);
+    persistence.upsertTask(lifecycle.taskId, sessionId, statuses.task);
     persistence.saveCheckpoint({
       turnId: result.turnId,
-      sessionId: a9SessionId,
-      payload: checkpointPayloadFor(result, pendingApproval, lifecycle.requestPrompt, pendingQuestion),
+      sessionId,
+      payload: checkpointPayloadFor(session, result, pendingApproval, lifecycle.requestPrompt, pendingQuestion),
     });
     if (result.externalChanges && result.externalChanges.length > 0) {
-      persistence.recordToolEvent(a9SessionId, result.turnId, 'external.changes', {
+      persistence.recordToolEvent(sessionId, result.turnId, 'external.changes', {
         changes: redactForProjection(result.externalChanges),
       });
     }
     // A9-66 F-007: the displayed context statistics are refreshed by the async
     // callers (refreshRestoredContextAsync) after this synchronous persistence step.
-    agentStatus = result.outcome;
-    activeConversation = persistence.listConversations(canonicalWorkspace)
-      .find((item) => item.sessionId === a9SessionId) || activeConversation;
-    activeLifecycle = ['needs_approval', 'needs_input'].includes(result.outcome) ? lifecycle : null;
+    session.currentPendingApproval = pendingApproval;
+    session.currentPendingQuestion = pendingQuestion;
+    session.agentStatus = result.outcome;
+    session.activeLifecycle = ['needs_approval', 'needs_input'].includes(result.outcome) ? lifecycle : null;
   }
 
-  function persistUnexpectedFailure(error, lifecycle) {
-    agentStatus = 'failed';
+  function persistUnexpectedFailure(session, error, lifecycle) {
+    session.agentStatus = 'failed';
     if (!lifecycle) return;
+    const { sessionId } = lifecycle;
     const detail = redactSecrets(error && error.message ? error.message : String(error));
     try {
-      persistence.upsertTask(lifecycle.taskId, a9SessionId, 'failed');
+      persistence.upsertTask(lifecycle.taskId, sessionId, 'failed');
       if (lifecycle.turnId) {
-        persistence.upsertTurn(lifecycle.turnId, lifecycle.taskId, a9SessionId, 'failed', { schemaVersion: 1, error: detail });
-        persistence.upsertRun(lifecycle.runId, lifecycle.turnId, a9SessionId, 'failed');
+        persistence.upsertTurn(lifecycle.turnId, lifecycle.taskId, sessionId, 'failed', { schemaVersion: 1, error: detail });
+        persistence.upsertRun(lifecycle.runId, lifecycle.turnId, sessionId, 'failed');
         persistence.saveCheckpoint({
           turnId: lifecycle.turnId,
-          sessionId: a9SessionId,
+          sessionId,
           payload: {
             schemaVersion: 1,
             ...(lifecycle.requestPrompt ? { requestPrompt: lifecycle.requestPrompt } : {}),
@@ -2541,93 +2744,94 @@ function createA9AgentRuntime(options) {
         error.persistenceError = redactSecrets(persistenceError && persistenceError.message ? persistenceError.message : String(persistenceError));
       }
     }
-    activeLifecycle = null;
-    currentPendingApproval = null;
-    currentPendingQuestion = null;
+    session.activeLifecycle = null;
+    session.currentPendingApproval = null;
+    session.currentPendingQuestion = null;
   }
 
-  function approvalIdentity(approval) {
+  function approvalIdentity(session, approval) {
     const safeApproval = redactApproval(approval);
     return {
       ...safeApproval,
-      conversationId: a9SessionId,
-      taskId: activeLifecycle && activeLifecycle.taskId,
-      turnId: approval && (approval.turnId || (activeLifecycle && activeLifecycle.turnId)),
+      conversationId: session.sessionId,
+      taskId: session.activeLifecycle && session.activeLifecycle.taskId,
+      turnId: approval && (approval.turnId || (session.activeLifecycle && session.activeLifecycle.turnId)),
       bindingDigest: approval && approval.bindingDigest,
     };
   }
 
-  function presentTurnResult(result) {
+  function presentTurnResult(session, result) {
     if (!result) return result;
     const projected = redactForProjection(result);
     if (result.outcome === 'needs_input') {
-      const question = result.pendingQuestion || currentPendingQuestion;
+      const question = result.pendingQuestion || session.currentPendingQuestion;
       return { ...projected, pendingQuestion: pendingQuestionSnapshot(question) };
     }
     if (result.outcome !== 'needs_approval') return projected;
-    const approval = result.pendingApproval || currentPendingApproval;
-    return { ...projected, pendingApproval: approvalIdentity(approval) };
+    const approval = result.pendingApproval || session.currentPendingApproval;
+    return { ...projected, pendingApproval: approvalIdentity(session, approval) };
   }
 
-  function presentAuditFailure(result) {
-    auditFailureBlock = result;
-    agentStatus = 'failed';
-    activeLifecycle = null;
-    currentPendingApproval = null;
-    currentPendingQuestion = null;
-    liveModelPreview = null;
-    pendingModelChunks.delete(result.turnId);
-    return { ok: false, result: presentTurnResult(result), error: {
+  function presentAuditFailure(session, result) {
+    session.auditFailureBlock = result;
+    session.agentStatus = 'failed';
+    session.activeLifecycle = null;
+    session.currentPendingApproval = null;
+    session.currentPendingQuestion = null;
+    session.liveModelPreview = null;
+    session.pendingModelChunks.delete(result.turnId);
+    return auditFailureResponse(session, result);
+  }
+
+  function auditFailureResponse(session, result) {
+    return { ok: false, result: presentTurnResult(session, result), error: {
       code: result.auditIncomplete.code, message: result.finalMessage,
       failedEvent: result.auditIncomplete.failedEvent,
     } };
   }
 
-  let auditFailureBlock = null;
-
   function presentError(error) {
     return redactForProjection(serializeError(error));
   }
 
-  function continuationBlockReason(ownedController = null, ownQuestionReply = null) {
-    if (managedAuditFailure || auditFailureBlock) return 'A9_AUDIT_PERSISTENCE_FAILED';
+  function continuationBlockReason(session, ownedController = null, ownQuestionReply = null) {
+    if (managedAuditFailure || session.auditFailureBlock) return 'A9_AUDIT_PERSISTENCE_FAILED';
     if (!lockHeld || workspaceLockReleased) return 'A9_WORKSPACE_LOCKED';
     if (checkpointRecoveryFatal) return 'A9_CHECKPOINT_RECONCILIATION_FAILED';
-    if (activeController && activeController !== ownedController) return 'A9_TURN_ALREADY_ACTIVE';
-    if (currentPendingApproval || approvalDecisionInFlightId) return 'A9_APPROVAL_REQUIRED';
-    if (currentPendingQuestion || (questionReplyInFlightId && questionReplyInFlightId !== ownQuestionReply)) {
+    if (session.activeController && session.activeController !== ownedController) return 'A9_TURN_ALREADY_ACTIVE';
+    if (session.currentPendingApproval || session.approvalDecisionInFlightId) return 'A9_APPROVAL_REQUIRED';
+    if (session.currentPendingQuestion || (session.questionReplyInFlightId && session.questionReplyInFlightId !== ownQuestionReply)) {
       return 'A9_QUESTION_REQUIRED';
     }
-    if (providerConfigurationInFlight) return 'A9_PROVIDER_RECONFIGURE_BUSY';
-    if (permissionMode === undefined || modeDiagnostics) return 'A9_MODE_SELECTION_REQUIRED';
+    if (providerConfigurationInFlight || config.isProviderConfiguring?.()) return 'A9_PROVIDER_RECONFIGURE_BUSY';
+    if (config.isTransferReserved?.()) return 'A9_TRANSFER_BUSY';
+    const mode = effectiveModeOf(session);
+    if (mode === undefined) return 'A9_MODE_SELECTION_REQUIRED';
     if (!provider) return 'A9_PROVIDER_UNCONFIGURED';
-    const handles = loopTrustedRunner.getBackgroundManager().list();
-    const healthyOwned = (item) => item.ownershipState === 'owned' && ['running', 'starting'].includes(item.status) &&
-      !item.recoveryStatus && item.owner && item.owner.workspace === canonicalWorkspace && item.owner.conversationId === a9SessionId;
-    if (handles.some((item) => ['running_unknown', 'identity_mismatch'].includes(item.recoveryStatus) ||
-        item.ownershipState === 'release_unknown' || (item.cleanupRequired === true && !healthyOwned(item))) ||
-        persistence.listManagedProcesses(workspaceRoot).some((fact) => ['running_unknown', 'identity_mismatch', 'cleanup_required'].includes(fact.lastProbeStatus) ||
-          (fact.cleanupRequired && !handles.some((item) => item.handleId === fact.handleId && healthyOwned(item))))) {
-      return 'A9_MANAGED_PROCESS_CLEANUP_UNCONFIRMED';
+    if (mode === 'full_access' || workspaceMutation?.sessionId === session.sessionId) {
+      const holder = workspaceWriteSlotHolder(session.sessionId);
+      if (holder) return holder.unresolved ? 'A9_MANAGED_PROCESS_CLEANUP_UNCONFIRMED' : 'A9_WRITE_SLOT_BUSY';
     }
     return null;
   }
 
-  function recoveryTaskCards() {
+  function recoveryTaskCards(session) {
+    const { sessionId } = session;
     try {
-      const reason = continuationBlockReason();
-      return redactForProjection(persistence.listTaskRecoveries(canonicalWorkspace, a9SessionId).map((fact) => ({
+      const reason = continuationBlockReason(session);
+      return redactForProjection(persistence.listTaskRecoveries(canonicalWorkspace, sessionId).map((fact) => ({
         ...fact, canContinue: !reason, blockedReason: reason,
       })));
     } catch (error) {
-      return persistence.listInterruptions(a9SessionId).filter((item) => item.kind === 'task').map((item) => ({
-        taskId: item.id, conversationId: a9SessionId, canContinue: false, blockedReason: String(error.code || 'A9_RECOVERY_FACTS_UNAVAILABLE'),
+      return persistence.listInterruptions(sessionId).filter((item) => item.kind === 'task').map((item) => ({
+        taskId: item.id, conversationId: sessionId, canContinue: false, blockedReason: String(error.code || 'A9_RECOVERY_FACTS_UNAVAILABLE'),
       }));
     }
   }
 
   async function continueTask(input) {
-    const sessionId = a9SessionId;
+    const session = activeSession();
+    const { sessionId } = session;
     // A9-68: continueTask 是恢复动作本身——对账就是为它准备，对账完成后恢复（有限等待，不 PENDING 循环）。
     if (checkpointRecoveryFatal) {
       return { ok: false, error: {
@@ -2640,10 +2844,8 @@ function createA9AgentRuntime(options) {
     let lifecycle = null;
     try {
       assertOperationScope(sessionId);
-      // Before any duplicate/ownership decision, so the ordering of concurrent
-      // clicks is the same as without a restore (the restore itself is bounded and async).
-      if (providerContextRestorePending) await awaitProviderContextForEntry(sessionId);
-      if (!input || Object.keys(input).some((key) => !['conversationId', 'taskId', 'interruptedTurnId', 'recoveryRevision'].includes(key)) || input.conversationId !== a9SessionId ||
+      assertForegroundScope(sessionId);
+      if (!input || Object.keys(input).some((key) => !['conversationId', 'taskId', 'interruptedTurnId', 'recoveryRevision'].includes(key)) || input.conversationId !== sessionId ||
           !['taskId', 'interruptedTurnId', 'recoveryRevision'].every((key) => typeof input[key] === 'string' && input[key].length > 0)) {
         throw Object.assign(new Error('继续身份不匹配，请刷新当前中断卡。'), { code: 'A9_CONTINUE_IDENTITY_MISMATCH' });
       }
@@ -2651,22 +2853,20 @@ function createA9AgentRuntime(options) {
       const duplicate = persistence.findTaskContinuation(canonicalWorkspace, input);
       if (duplicate) return { ok: true, continuation: duplicate };
       retryWorkspaceLock();
-      const reason = continuationBlockReason();
+      const reason = continuationBlockReason(session);
       if (reason) throw Object.assign(new Error(reason), { code: reason });
-      const fact = persistence.getTaskRecovery(canonicalWorkspace, a9SessionId, input.taskId);
+      const fact = persistence.getTaskRecovery(canonicalWorkspace, sessionId, input.taskId);
       if (!fact || fact.interruptedTurnId !== input.interruptedTurnId || fact.recoveryRevision !== input.recoveryRevision) {
         throw Object.assign(new Error('恢复事实已变化，请刷新中断卡。'), { code: 'A9_CONTINUE_REVISION_MISMATCH' });
       }
       const currentMode = modeStore.load(workspaceRoot);
-      if (currentMode.status !== 'configured' || currentMode.settings.permissionMode !== permissionMode) {
+      if (currentMode.status !== 'configured' || currentMode.settings.permissionMode !== workspacePermissionMode) {
         throw Object.assign(new Error('权限配置已变化，请重新确认工作区模式。'), { code: 'A9_CONTINUE_MODE_DRIFT' });
       }
-      ownedController = new AbortController();
-      activeController = ownedController;
-      // New loop reloads AGENTS/environment/budget and has no suspended approval or old tool queue.
-      loop = null;
-      const activeLoop = ensureRuntime();
-      activeLoop.restoreConversationHistory([]);
+      ownedController = beginTurnOperation(session);
+      // Recovery uses the bounded fact summary below. No old model history or tool queue is needed.
+      session.loop = null;
+      const activeLoop = ensureRuntime(session, true);
       const summary = redactForProjection({ originalGoal: fact.originalGoal, confirmedSteps: fact.confirmedSteps,
         changedPaths: fact.changedPaths, verification: fact.verification, unknownResults: fact.unknownResults,
         ...(fact.answeredQuestion ? { answeredQuestion: fact.answeredQuestion } : {}) });
@@ -2678,20 +2878,21 @@ function createA9AgentRuntime(options) {
         continuation = persistence.requestTaskContinuation(canonicalWorkspace, input, continuationTurnId, requestPrompt);
       } catch (error) {
         if (/^A9_(?:CONTINUE|TURN)_/.test(String(error.code || ''))) throw error;
-        auditFailureBlock = { turnId: continuationTurnId, outcome: 'failed', finalMessage: '继续事务必需审计失败，禁止后续派发。',
+        session.auditFailureBlock = { turnId: continuationTurnId, outcome: 'failed', finalMessage: '继续事务必需审计失败，禁止后续派发。',
           auditIncomplete: { code: 'A9_AUDIT_PERSISTENCE_FAILED', failedEvent: 'task_continue_requested' } };
-        return presentAuditFailure(auditFailureBlock);
+        return presentAuditFailure(session, session.auditFailureBlock);
       }
       if (continuation.duplicate) return { ok: true, continuation };
-      markInboxActive();
-      lifecycle = { taskId: input.taskId, turnId: continuation.turnId, runId: `run-${continuation.turnId}`,
+      lifecycle = { sessionId, taskId: input.taskId, turnId: continuation.turnId, runId: `run-${continuation.turnId}`,
         requestPrompt: fact.originalGoal, continuation: { interruptedTurnId: input.interruptedTurnId, recoveryRevision: input.recoveryRevision } };
-      activeLifecycle = lifecycle;
-      agentStatus = 'running';
+      session.activeLifecycle = lifecycle;
+      session.agentStatus = 'running';
+      markInboxActive(sessionId);
       // Reopen the current workspace through its real read-only path; history cannot stand in for files.
-      const currentFiles = await standaloneWorkspaceService.list('.');
+      const currentFiles = await workspaceServiceForSession(session).list('.');
+      assertOperationScope(sessionId);
       if (currentFiles.outsideWorkspace || currentFiles.error) throw Object.assign(new Error('当前工作区事实核查失败。'), { code: 'A9_CONTINUE_FACT_CHECK_FAILED' });
-      const refreshedReason = continuationBlockReason(ownedController);
+      const refreshedReason = continuationBlockReason(session, ownedController);
       if (refreshedReason) throw Object.assign(new Error(refreshedReason), { code: refreshedReason });
       if (ownedController.signal.aborted) throw Object.assign(new Error('继续已取消。'), { code: 'A9_CONTINUE_CANCELLED' });
       const result = await activeLoop.runTurn(requestPrompt, { signal: ownedController.signal, continuation: {
@@ -2700,58 +2901,57 @@ function createA9AgentRuntime(options) {
         unknownPaths: [...new Set(summary.unknownResults.flatMap((unknown) => unknown.paths))],
         opaqueUnknown: summary.unknownResults.some((unknown) => unknown.paths.length === 0),
       } });
-      if (result.auditIncomplete) return { ...presentAuditFailure(result), continuation };
+      if (result.auditIncomplete) return { ...presentAuditFailure(session, result), continuation };
       persistTurnResult(lifecycle, result);
-      scheduleRestoredContextRefresh();
-      return { ok: true, continuation, result: presentTurnResult(result) };
+      scheduleRestoredContextRefresh(session);
+      return { ok: true, continuation, result: presentTurnResult(session, result) };
     } catch (error) {
       if (lifecycle && /^SQLITE/.test(String(error.code || ''))) {
-        auditFailureBlock = { turnId: lifecycle.turnId, outcome: 'failed', finalMessage: '继续终态必需持久化失败，禁止后续派发。',
+        session.auditFailureBlock = { turnId: lifecycle.turnId, outcome: 'failed', finalMessage: '继续终态必需持久化失败，禁止后续派发。',
           auditIncomplete: { code: 'A9_AUDIT_PERSISTENCE_FAILED', failedEvent: 'task_continue_result' } };
-        return presentAuditFailure(auditFailureBlock);
+        return presentAuditFailure(session, session.auditFailureBlock);
       }
       if (lifecycle) {
         // A failed attempt is durable and retryable only by another explicit click on the new revision.
         try {
-          persistence.upsertTurn(lifecycle.turnId, lifecycle.taskId, a9SessionId, 'interrupted', {
+          persistence.upsertTurn(lifecycle.turnId, lifecycle.taskId, sessionId, 'interrupted', {
             schemaVersion: 1, ...lifecycle.continuation, diagnostic: presentError(error), result: 'result_unknown',
           });
-          persistence.upsertTask(lifecycle.taskId, a9SessionId, 'interrupted');
-          persistence.upsertRun(lifecycle.runId, lifecycle.turnId, a9SessionId, 'interrupted');
+          persistence.upsertTask(lifecycle.taskId, sessionId, 'interrupted');
+          persistence.upsertRun(lifecycle.runId, lifecycle.turnId, sessionId, 'interrupted');
         } catch (persistenceError) {
-          auditFailureBlock = { turnId: lifecycle.turnId, outcome: 'failed', finalMessage: '继续事实持久化失败，禁止后续派发。',
+          session.auditFailureBlock = { turnId: lifecycle.turnId, outcome: 'failed', finalMessage: '继续事实持久化失败，禁止后续派发。',
             auditIncomplete: { code: 'A9_AUDIT_PERSISTENCE_FAILED', failedEvent: 'task_continue_failed' } };
-          return presentAuditFailure(auditFailureBlock);
+          return presentAuditFailure(session, session.auditFailureBlock);
         }
       }
-      agentStatus = lifecycle ? 'interrupted' : agentStatus;
-      if (lifecycle && activeLifecycle === lifecycle) activeLifecycle = null;
+      session.agentStatus = lifecycle ? 'interrupted' : session.agentStatus;
+      if (lifecycle && session.activeLifecycle === lifecycle) session.activeLifecycle = null;
       return { ok: false, error: presentError(error), ...(lifecycle ? { continuation: { turnId: lifecycle.turnId, taskId: lifecycle.taskId } } : {}) };
     } finally {
-      if (ownedController && activeController === ownedController) activeController = null;
+      if (ownedController && session.activeController === ownedController) session.activeController = null;
     }
   }
 
-  async function submitTurn(prompt, options = {}) {
-    const sessionId = a9SessionId;
+  async function submitTurn(session, prompt, options = {}) {
+    const { sessionId } = session;
     // 对账完成前 submitTurn 等待（有限：对账有界完成）；shutdown 由 assertOperationScope 优先拦截。
     // A9-68 目标「打开即用」由 SNAPSHOT_GET 分页异步保证；此处保留 shutdown/scope 安全语义。
     if (checkpointRecoveryPending) await checkpointRecoveryReady;
+    if (session.record.state === 'archived') return { ok: false, error: { code: 'A9_CONVERSATION_ARCHIVED' } };
     try { assertOperationScope(sessionId); } catch (error) { return { ok: false, error: presentError(error) }; }
-    if (activeConversation.state === 'archived') return { ok: false, error: { code: 'A9_CONVERSATION_ARCHIVED' } };
-    if (managedAuditFailure) return presentAuditFailure(managedAuditFailure);
-    if (auditFailureBlock) return presentAuditFailure(auditFailureBlock);
-    if (activeController) {
+    if (managedAuditFailure || session.auditFailureBlock) return auditFailureResponse(session, managedAuditFailure || session.auditFailureBlock);
+    if (session.activeController) {
       const err = new Error('A9_TURN_ALREADY_ACTIVE: 当前已有运行中的任务');
       err.code = 'A9_TURN_ALREADY_ACTIVE';
       return { ok: false, error: presentError(err) };
     }
-    if (currentPendingApproval) {
+    if (session.currentPendingApproval) {
       const err = new Error('A9_APPROVAL_REQUIRED: 请先处理当前挂起审批');
       err.code = 'A9_APPROVAL_REQUIRED';
       return { ok: false, error: presentError(err) };
     }
-    if (currentPendingQuestion) {
+    if (session.currentPendingQuestion) {
       const err = new Error('A9_QUESTION_REQUIRED: 请先回答或取消当前问题');
       err.code = 'A9_QUESTION_REQUIRED';
       return { ok: false, error: presentError(err) };
@@ -2766,100 +2966,105 @@ function createA9AgentRuntime(options) {
     let createdTaskId = null;
     let ownedController = null;
     try {
-      ownedController = new AbortController();
-      activeController = ownedController;
-      agentStatus = 'running';
+      ownedController = beginTurnOperation(session);
+      session.agentStatus = 'running';
       // F5：Turn 开始前创建并持久化 active task。
       createdTaskId = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const requestPrompt = rawPrompt;
       const persistedRequestPrompt = redactSecrets(requestPrompt);
-      persistence.upsertTask(createdTaskId, a9SessionId, 'active');
-      markInboxActive();
-      persistence.recordModelEvent(a9SessionId, null, 'conversation.request', {
+      // A9-71 FR-01：执行事实绑定请求自己的会话，不读可变的全局前台身份。
+      persistence.upsertTask(createdTaskId, sessionId, 'active');
+      markInboxActive(sessionId);
+      persistence.recordModelEvent(sessionId, null, 'conversation.request', {
         schemaVersion: 1,
         taskId: createdTaskId,
         requestPrompt: persistedRequestPrompt,
       });
-      activeConversation = persistence.maybeSetAutomaticTitle(a9SessionId, persistedRequestPrompt);
-      if (!options.preserveDraft) saveDraft('');
-      activeLifecycle = { taskId: createdTaskId, turnId: null, runId: null, requestPrompt: persistedRequestPrompt };
-      if (providerContextRestorePending) await awaitProviderContextForEntry(sessionId);
-      const activeLoop = ensureRuntime();
+      session.record = persistence.maybeSetAutomaticTitle(sessionId, persistedRequestPrompt);
+      if (!options.preserveDraft) saveDraft('', sessionId);
+      session.activeLifecycle = { sessionId, taskId: createdTaskId, turnId: null, runId: null, requestPrompt: persistedRequestPrompt };
+      if (session.providerContextRestorePending) await awaitProviderContextForEntry(session);
+      const activeLoop = ensureRuntime(session);
       if (options.onAccepted) options.onAccepted({ ok: true, accepted: true });
       const result = await activeLoop.runTurn(requestPrompt, { signal: ownedController.signal });
-      if (result.auditIncomplete) return presentAuditFailure(result);
+      if (result.auditIncomplete) return presentAuditFailure(session, result);
       // turn_started 已写入 active turn/run；这里补齐句柄（幂等）。
-      const runId = activeLifecycle && activeLifecycle.runId ? activeLifecycle.runId : `run-${result.turnId}`;
-      if (!activeLifecycle || !activeLifecycle.turnId) {
-        persistence.upsertTurn(result.turnId, createdTaskId, a9SessionId, 'active');
-        persistence.upsertRun(runId, result.turnId, a9SessionId, 'active');
+      const runId = session.activeLifecycle && session.activeLifecycle.runId ? session.activeLifecycle.runId : `run-${result.turnId}`;
+      if (!session.activeLifecycle || !session.activeLifecycle.turnId) {
+        persistence.upsertTurn(result.turnId, createdTaskId, sessionId, 'active');
+        persistence.upsertRun(runId, result.turnId, sessionId, 'active');
       }
       const lifecycle = {
+        sessionId,
         taskId: createdTaskId,
         turnId: result.turnId,
         runId,
-        requestPrompt: activeLifecycle && activeLifecycle.requestPrompt ? activeLifecycle.requestPrompt : persistedRequestPrompt,
+        requestPrompt: session.activeLifecycle && session.activeLifecycle.requestPrompt ? session.activeLifecycle.requestPrompt : persistedRequestPrompt,
       };
-      activeLifecycle = lifecycle;
+      session.activeLifecycle = lifecycle;
       persistTurnResult(lifecycle, result);
-      scheduleRestoredContextRefresh();
-      return { ok: true, result: presentTurnResult(result) };
+      scheduleRestoredContextRefresh(session);
+      return { ok: true, result: presentTurnResult(session, result) };
     } catch (error) {
-      let failureLifecycle = activeLifecycle || (createdTaskId ? { taskId: createdTaskId, turnId: null, runId: null } : null);
+      let failureLifecycle = session.activeLifecycle || (createdTaskId ? { sessionId, taskId: createdTaskId, turnId: null, runId: null } : null);
       if (failureLifecycle && !failureLifecycle.turnId) {
         const failureTurnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         failureLifecycle = { ...failureLifecycle, turnId: failureTurnId, runId: `run-${failureTurnId}` };
       }
       if (!shutdownRequested && ownedController && ownedController.signal.aborted && failureLifecycle
-          && providerContextRestorePending && ['A9_CONTEXT_RESTORE_CANCELLED', 'A9_SCOPE_STALE'].includes(error.code)) {
+          && session.providerContextRestorePending && ['A9_CONTEXT_RESTORE_CANCELLED', 'A9_SCOPE_STALE'].includes(error.code)) {
         // Stop during preparation is a cancelled Turn, just as Stop in Core is.
         // No loop/model/tool was started and the partial restore stays uncached.
         const result = { turnId: failureLifecycle.turnId, outcome: 'cancelled', verification: 'not_applicable',
           finalMessage: 'Turn cancelled by user', totalSteps: 0, toolCallsExecuted: 0, externalChanges: [] };
         try { persistTurnResult(failureLifecycle, result); }
         catch (_persistenceError) {
-          return presentAuditFailure({ ...result, outcome: 'failed',
+          return presentAuditFailure(session, { ...result, outcome: 'failed',
             auditIncomplete: { code: 'A9_AUDIT_PERSISTENCE_FAILED', failedEvent: 'context_restore_cancelled' } });
         }
-        scheduleRestoredContextRefresh();
-        return { ok: true, result: presentTurnResult(result) };
+        scheduleRestoredContextRefresh(session);
+        return { ok: true, result: presentTurnResult(session, result) };
       }
-      persistUnexpectedFailure(error, failureLifecycle);
+      if (ownedController) persistUnexpectedFailure(session, error, failureLifecycle);
       return { ok: false, error: presentError(error) };
     } finally {
-      if (activeController === ownedController) activeController = null;
+      if (session.activeController === ownedController) session.activeController = null;
     }
   }
 
   async function selectOfficeActions(input) {
-    const sessionId = a9SessionId;
+    const session = activeSession();
+    const { sessionId } = session;
     let controller = null;
     try {
       assertOperationScope(sessionId);
-      const original = currentPendingApproval;
-      const bound = approvalIdentity(original);
+      const original = session.currentPendingApproval;
+      const bound = approvalIdentity(session, original);
       if (!original || original.toolName !== 'batch_organize' || input.approvalId !== original.approvalId ||
           input.bindingDigest !== bound.bindingDigest || input.conversationId !== bound.conversationId ||
-          input.taskId !== bound.taskId || input.turnId !== bound.turnId || !loop || !activeLifecycle) {
+          input.taskId !== bound.taskId || input.turnId !== bound.turnId || !session.loop || !session.activeLifecycle) {
         throw Object.assign(new Error('A9_OFFICE_SELECTION_STALE'), { code: 'A9_OFFICE_SELECTION_STALE' });
       }
-      if (activeController) throw Object.assign(new Error('A9_TURN_ALREADY_ACTIVE'), { code: 'A9_TURN_ALREADY_ACTIVE' });
-      controller = new AbortController(); activeController = controller;
-      officeSelectionOriginal = original;
-      const approval = await loop.selectOfficeActions(input, { signal: controller.signal });
+      if (session.activeController) throw Object.assign(new Error('A9_TURN_ALREADY_ACTIVE'), { code: 'A9_TURN_ALREADY_ACTIVE' });
+      controller = beginTurnOperation(session);
+      session.officeSelectionOriginal = original;
+      const approval = await session.loop.selectOfficeActions(input, { signal: controller.signal });
       assertOperationScope(sessionId);
-      agentStatus = 'needs_approval';
-      return { ok: true, pendingApproval: approvalIdentity(approval) };
+      session.agentStatus = 'needs_approval';
+      return { ok: true, pendingApproval: approvalIdentity(session, approval) };
     } catch (error) {
       return { ok: false, error: presentError(error) };
     } finally {
-      officeSelectionOriginal = null;
-      if (controller && activeController === controller) activeController = null;
+      if (controller && session.activeController === controller) {
+        session.officeSelectionOriginal = null;
+        session.activeController = null;
+      }
     }
   }
 
   async function resumeApproval(input) {
-    const sessionId = a9SessionId;
+    const session = activeSession();
+    const { sessionId } = session;
     if (checkpointRecoveryPending) await checkpointRecoveryReady;
     let resumeProducedResult = false;
     let ownedController = null;
@@ -2872,45 +3077,38 @@ function createA9AgentRuntime(options) {
         err.code = 'A9_APPROVAL_INPUT_INVALID';
         throw err;
       }
-      const original = currentPendingApproval;
+      const original = session.currentPendingApproval;
       if (!original || original.approvalId !== input.approvalId) {
         const err = new Error('A9_APPROVAL_UNKNOWN: 没有匹配的挂起审批');
         err.code = 'A9_APPROVAL_UNKNOWN';
         throw err;
       }
-      const identity = approvalIdentity(original);
+      const identity = approvalIdentity(session, original);
       if (input.conversationId !== identity.conversationId || input.taskId !== identity.taskId ||
           input.turnId !== identity.turnId || input.bindingDigest !== identity.bindingDigest) {
         const err = new Error('A9_APPROVAL_STALE: 审批与当前对话/任务/Turn/目标绑定不匹配');
         err.code = 'A9_APPROVAL_STALE';
         throw err;
       }
-      if (providerContextRestorePending) {
-        await awaitProviderContextForEntry(sessionId);
-        // The pending approval may have been resolved while the context was restored.
-        if (currentPendingApproval !== original) {
-          const err = new Error('A9_APPROVAL_STALE: 审批与当前对话/任务/Turn/目标绑定不匹配');
-          err.code = 'A9_APPROVAL_STALE';
-          throw err;
-        }
-      }
-      const activeLoop = ensureRuntime();
-      if (activeController) {
-        const duplicate = approvalDecisionInFlightId === input.approvalId;
+      if (session.activeController) {
+        const duplicate = session.approvalDecisionInFlightId === input.approvalId;
         const err = new Error(duplicate
           ? 'A9_APPROVAL_DECISION_IN_PROGRESS: 当前审批正在处理，请等待结果'
           : 'A9_TURN_ALREADY_ACTIVE: 当前已有运行中的任务');
         err.code = duplicate ? 'A9_APPROVAL_DECISION_IN_PROGRESS' : 'A9_TURN_ALREADY_ACTIVE';
         throw err;
       }
-      ownedController = new AbortController();
-      activeController = ownedController;
-      approvalDecisionInFlightId = input.approvalId;
-      agentStatus = 'running';
+      if (!session.loop || !session.activeLifecycle?.turnId) {
+        throw Object.assign(new Error('A9_LIFECYCLE_MISSING: 挂起审批缺少执行中的轮次'), { code: 'A9_LIFECYCLE_MISSING' });
+      }
+      ownedController = beginTurnOperation(session);
+      const activeLoop = ensureRuntime(session);
+      session.approvalDecisionInFlightId = input.approvalId;
+      session.agentStatus = 'running';
       // R2.7：SQLite 记录来自原始 pending 审批，而不是恢复执行后的结果。
       persistence.recordApproval({
         approvalId: original.approvalId,
-        sessionId: a9SessionId,
+        sessionId,
         turnId: original.turnId,
         toolName: original.toolName,
         binding: {
@@ -2925,31 +3123,31 @@ function createA9AgentRuntime(options) {
         decision: input.decision,
       });
       // ADR-0114：审批决定落库后补发 approval_resolved 留痕（批准/拒绝均记录）。
-      emitApprovalResolved(original, input.decision);
+      emitApprovalResolved(session, original, input.decision);
       const result = await activeLoop.resumeAfterApproval({
         approvalId: input.approvalId,
         decision: input.decision,
         bindingDigest: input.bindingDigest,
       }, { signal: ownedController.signal });
       resumeProducedResult = true;
-      if (result.auditIncomplete) return presentAuditFailure(result);
-      const lifecycle = activeLifecycle || null;
+      if (result.auditIncomplete) return presentAuditFailure(session, result);
+      const lifecycle = session.activeLifecycle || null;
       if (lifecycle && lifecycle.turnId) {
         persistTurnResult(lifecycle, result);
-        scheduleRestoredContextRefresh();
+        scheduleRestoredContextRefresh(session);
       } else {
         const err = new Error('A9_LIFECYCLE_MISSING: 挂起审批缺少 task/turn/run 生命周期事实');
         err.code = 'A9_LIFECYCLE_MISSING';
         throw err;
       }
-      return { ok: true, result: presentTurnResult(result) };
+      return { ok: true, result: presentTurnResult(session, result) };
     } catch (error) {
-      if (resumeProducedResult) persistUnexpectedFailure(error, activeLifecycle);
-      else if (ownedController) agentStatus = currentPendingApproval ? 'needs_approval' : 'failed';
+      if (resumeProducedResult) persistUnexpectedFailure(session, error, session.activeLifecycle);
+      else if (ownedController) session.agentStatus = session.currentPendingApproval ? 'needs_approval' : 'failed';
       return { ok: false, error: presentError(error) };
     } finally {
-      if (ownedController && approvalDecisionInFlightId === (input && input.approvalId)) approvalDecisionInFlightId = null;
-      if (activeController === ownedController) activeController = null;
+      if (ownedController && session.approvalDecisionInFlightId === (input && input.approvalId)) session.approvalDecisionInFlightId = null;
+      if (session.activeController === ownedController) session.activeController = null;
     }
   }
 
@@ -2969,35 +3167,35 @@ function createA9AgentRuntime(options) {
     };
   }
 
-  function markQuestionContinuationInterrupted(lifecycle, error) {
+  function markQuestionContinuationInterrupted(session, lifecycle, error) {
+    const { sessionId } = lifecycle;
     const detail = redactSecrets(error && error.message ? error.message : String(error));
     const runId = lifecycle.runId || `run-${lifecycle.turnId}`;
-    persistence.upsertTurn(lifecycle.turnId, lifecycle.taskId, a9SessionId, 'interrupted', {
+    persistence.upsertTurn(lifecycle.turnId, lifecycle.taskId, sessionId, 'interrupted', {
       schemaVersion: 1,
       outcome: 'interrupted',
       continuationFailure: detail.slice(0, 600),
       questionAnswered: true,
     });
-    persistence.upsertTask(lifecycle.taskId, a9SessionId, 'interrupted');
-    persistence.upsertRun(runId, lifecycle.turnId, a9SessionId, 'interrupted');
-    activeConversation = persistence.listConversations(canonicalWorkspace)
-      .find((item) => item.sessionId === a9SessionId) || activeConversation;
-    activeLifecycle = null;
-    agentStatus = 'interrupted';
+    persistence.upsertTask(lifecycle.taskId, sessionId, 'interrupted');
+    persistence.upsertRun(runId, lifecycle.turnId, sessionId, 'interrupted');
+    session.activeLifecycle = null;
+    session.agentStatus = 'interrupted';
   }
 
   async function answerQuestion(input) {
-    const sessionId = a9SessionId;
+    const session = activeSession();
+    const { sessionId } = session;
     if (checkpointRecoveryPending) await checkpointRecoveryReady;
     let ownedController = null;
-    let lifecycle = activeLifecycle;
+    let lifecycle = session.activeLifecycle;
     let producedResult = false;
     let replyCommitted = false;
     try {
       assertOperationScope(sessionId);
       if (!input || typeof input !== 'object'
         || Object.keys(input).some((key) => !['conversationId', 'questionId', 'revision', 'decision', 'answer'].includes(key))
-        || input.conversationId !== a9SessionId
+        || input.conversationId !== sessionId
         || typeof input.questionId !== 'string' || !input.questionId || input.questionId.length > 256
         || !Number.isSafeInteger(input.revision) || input.revision < 1
         || (input.decision !== 'answered' && input.decision !== 'cancelled')
@@ -3011,6 +3209,25 @@ function createA9AgentRuntime(options) {
       if (input.decision === 'answered' && redactSecrets(input.answer) !== input.answer) {
         throw Object.assign(new Error('回答包含凭据，请使用模型设置中的专用输入入口。'), { code: 'A9_QUESTION_SENSITIVE_INPUT' });
       }
+      const original = session.currentPendingQuestion;
+      const matches = original?.questionId === input.questionId && original.revision === input.revision
+        && original.conversationId === sessionId;
+      if (!matches) {
+        const pending = persistence.getPendingQuestion(canonicalWorkspace, sessionId);
+        if (pending?.questionId === input.questionId && pending.revision === input.revision) {
+          throw Object.assign(new Error('问询状态未同步，请刷新后重试。'), { code: 'A9_QUESTION_STALE' });
+        }
+      }
+      if (matches) {
+        if (session.activeController) {
+          throw Object.assign(new Error('当前已有运行中的任务。'), { code: 'A9_TURN_ALREADY_ACTIVE' });
+        }
+        if (input.decision === 'answered' || !original.recovered) {
+          // A recovered answer can launch a new turn. Reserve before committing
+          // the answer so a busy write slot leaves the question retryable.
+          ownedController = beginTurnOperation(session);
+        }
+      }
       const durableReply = persistence.resolveQuestion(canonicalWorkspace, {
         conversationId: input.conversationId,
         questionId: input.questionId,
@@ -3021,30 +3238,18 @@ function createA9AgentRuntime(options) {
       if (durableReply.duplicate) {
         return { ok: true, duplicate: true };
       }
-      replyCommitted = true;
-      const original = currentPendingQuestion;
-      if (!original || original.questionId !== input.questionId || original.revision !== input.revision
-        || original.conversationId !== input.conversationId) {
+      if (!matches) {
         throw Object.assign(new Error('问询已变化，请刷新后重试。'), { code: 'A9_QUESTION_STALE' });
       }
-      if (activeController) {
-        throw Object.assign(new Error(questionReplyInFlightId === input.questionId
-          ? '当前问询正在提交，请等待结果。' : '当前已有运行中的任务。'), {
-          code: questionReplyInFlightId === input.questionId
-            ? 'A9_QUESTION_DECISION_IN_PROGRESS' : 'A9_TURN_ALREADY_ACTIVE',
-        });
-      }
-      lifecycle = lifecycle || { taskId: original.taskId, turnId: original.turnId, runId: `run-${original.turnId}` };
-      currentPendingQuestion = null;
-      ownedController = new AbortController();
-      activeController = ownedController;
-      questionReplyInFlightId = input.questionId;
-      agentStatus = 'running';
+      replyCommitted = true;
+      lifecycle = lifecycle || { sessionId, taskId: original.taskId, turnId: original.turnId, runId: `run-${original.turnId}` };
+      session.currentPendingQuestion = null;
+      session.questionReplyInFlightId = input.questionId;
+      session.agentStatus = 'running';
       let result;
-      if (activeLifecycle && activeLifecycle.taskId === original.taskId && activeLifecycle.turnId === original.turnId) {
-        lifecycle = activeLifecycle;
-        if (providerContextRestorePending) await awaitProviderContextForEntry(sessionId);
-        const activeLoop = ensureRuntime();
+      if (session.activeLifecycle && session.activeLifecycle.taskId === original.taskId && session.activeLifecycle.turnId === original.turnId) {
+        lifecycle = session.activeLifecycle;
+        const activeLoop = ensureRuntime(session);
         result = await activeLoop.resumeAfterQuestion({
           conversationId: input.conversationId,
           questionId: input.questionId,
@@ -3062,27 +3267,25 @@ function createA9AgentRuntime(options) {
             finalMessage: 'User cancelled the recovered question; the interrupted task was not continued.',
             totalSteps: 0, toolCallsExecuted: 0,
           };
-          persistence.upsertTask(original.taskId, a9SessionId, 'cancelled');
-          persistence.upsertTurn(original.turnId, original.taskId, a9SessionId, 'cancelled', {
+          persistence.upsertTask(original.taskId, sessionId, 'cancelled');
+          persistence.upsertTurn(original.turnId, original.taskId, sessionId, 'cancelled', {
             schemaVersion: 1, outcome: 'cancelled', recoveredQuestion: true,
           });
-          persistence.upsertRun(`run-${original.turnId}`, original.turnId, a9SessionId, 'cancelled');
-          agentStatus = 'cancelled';
-          activeLifecycle = null;
-          return { ok: true, result: presentTurnResult(result) };
+          persistence.upsertRun(`run-${original.turnId}`, original.turnId, sessionId, 'cancelled');
+          session.agentStatus = 'cancelled';
+          session.activeLifecycle = null;
+          return { ok: true, result: presentTurnResult(session, result) };
         }
-        const fact = persistence.getTaskRecovery(canonicalWorkspace, a9SessionId, original.taskId);
+        const fact = persistence.getTaskRecovery(canonicalWorkspace, sessionId, original.taskId);
         if (!fact || fact.interruptedTurnId !== original.turnId) {
           throw Object.assign(new Error('恢复问询缺少可核验的中断事实。'), { code: 'A9_QUESTION_RECOVERY_UNAVAILABLE' });
         }
         const currentMode = modeStore.load(workspaceRoot);
-        if (currentMode.status !== 'configured' || currentMode.settings.permissionMode !== permissionMode) {
+        if (currentMode.status !== 'configured' || currentMode.settings.permissionMode !== workspacePermissionMode) {
           throw Object.assign(new Error('权限配置已变化，请重新确认工作区模式。'), { code: 'A9_CONTINUE_MODE_DRIFT' });
         }
-        loop = null;
-        if (providerContextRestorePending) await awaitProviderContextForEntry(sessionId);
-        const recoveredLoop = ensureRuntime();
-        recoveredLoop.restoreConversationHistory([]);
+        session.loop = null;
+        const recoveredLoop = ensureRuntime(session, true);
         const summary = redactForProjection({
           originalGoal: fact.originalGoal, confirmedSteps: fact.confirmedSteps,
           changedPaths: fact.changedPaths, verification: fact.verification,
@@ -3096,21 +3299,22 @@ function createA9AgentRuntime(options) {
         if (requestPrompt.length > 8000) throw Object.assign(new Error('恢复摘要超过有界输入。'), { code: 'A9_RECOVERY_SUMMARY_LIMIT' });
         const continuationTurnId = `turn-question-${crypto.randomBytes(16).toString('hex')}`;
         const continuation = persistence.requestTaskContinuation(canonicalWorkspace, {
-          conversationId: a9SessionId, taskId: original.taskId,
+          conversationId: sessionId, taskId: original.taskId,
           interruptedTurnId: original.turnId, recoveryRevision: fact.recoveryRevision,
         }, continuationTurnId, requestPrompt);
-        markInboxActive();
         lifecycle = {
-          taskId: original.taskId, turnId: continuation.turnId,
+          sessionId, taskId: original.taskId, turnId: continuation.turnId,
           runId: `run-${continuation.turnId}`, requestPrompt: fact.originalGoal,
           continuation: { interruptedTurnId: original.turnId, recoveryRevision: fact.recoveryRevision },
         };
-        activeLifecycle = lifecycle;
-        const currentFiles = await standaloneWorkspaceService.list('.');
+        session.activeLifecycle = lifecycle;
+        markInboxActive(sessionId);
+        const currentFiles = await workspaceServiceForSession(session).list('.');
+        assertOperationScope(sessionId);
         if (currentFiles.outsideWorkspace || currentFiles.error) {
           throw Object.assign(new Error('当前工作区事实核查失败。'), { code: 'A9_CONTINUE_FACT_CHECK_FAILED' });
         }
-        const refreshedReason = continuationBlockReason(ownedController, input.questionId);
+        const refreshedReason = continuationBlockReason(session, ownedController, input.questionId);
         if (refreshedReason) throw Object.assign(new Error(refreshedReason), { code: refreshedReason });
         result = await recoveredLoop.runTurn(requestPrompt, {
           signal: ownedController.signal,
@@ -3123,9 +3327,9 @@ function createA9AgentRuntime(options) {
         });
       }
       producedResult = true;
-      if (result.auditIncomplete) return presentAuditFailure(result);
+      if (result.auditIncomplete) return presentAuditFailure(session, result);
       if (['failed', 'budget_exceeded', 'blocked', 'stuck'].includes(result.outcome)) {
-        markQuestionContinuationInterrupted(lifecycle, result.finalMessage);
+        markQuestionContinuationInterrupted(session, lifecycle, result.finalMessage);
         return {
           ok: false,
           error: {
@@ -3133,43 +3337,46 @@ function createA9AgentRuntime(options) {
             message: '回答已保存；继续未完成，任务已保留为可恢复的中断状态。',
             detail: redactSecrets(result.finalMessage || ''),
           },
-          result: presentTurnResult(result),
+          result: presentTurnResult(session, result),
         };
       }
       persistTurnResult(lifecycle, result);
-      scheduleRestoredContextRefresh();
-      return { ok: true, result: presentTurnResult(result) };
+      scheduleRestoredContextRefresh(session);
+      return { ok: true, result: presentTurnResult(session, result) };
     } catch (error) {
-      if (producedResult) persistUnexpectedFailure(error, lifecycle);
+      if (producedResult) persistUnexpectedFailure(session, error, lifecycle);
       else if (replyCommitted && lifecycle && lifecycle.turnId) {
-        markQuestionContinuationInterrupted(lifecycle, error);
+        markQuestionContinuationInterrupted(session, lifecycle, error);
       }
-      else if (currentPendingQuestion) agentStatus = 'needs_input';
+      else if (session.currentPendingQuestion) session.agentStatus = 'needs_input';
       return { ok: false, error: presentError(error) };
     } finally {
-      if (questionReplyInFlightId === (input && input.questionId)) questionReplyInFlightId = null;
-      if (activeController === ownedController) activeController = null;
+      if (replyCommitted && session.questionReplyInFlightId === input.questionId) session.questionReplyInFlightId = null;
+      if (session.activeController === ownedController) session.activeController = null;
     }
   }
 
-  function stop() {
-    pauseQueue();
-    if (activeController) {
-      activeController.abort();
-      if (providerContextRestorePending) invalidateProviderContextScope();
-      agentStatus = 'cancelling';
+  function stop(conversationId = a9SessionId) {
+    const session = getSessionState(conversationId);
+    pauseQueue(null, session);
+    if (session.activeController) {
+      session.activeController.abort();
+      if (session.providerContextRestorePending) invalidateProviderContextScope(session);
+      session.agentStatus = 'cancelling';
       return { ok: true };
     }
+    if (session.managedStopPromise) return session.managedStopPromise;
     const manager = loopTrustedRunner.getBackgroundManager();
-    const active = manager.list().filter((item) => item.status === 'running' || item.status === 'starting' || item.cleanupRequired === true);
+    const active = stoppableManagedHandles(conversationId, manager);
     if (active.length === 0) return { ok: false, error: { code: 'NO_ACTIVE_TURN_OR_MANAGED_PROCESS' } };
-    if (managedStopPromise) return managedStopPromise;
     const attempt = (async () => {
       const stopped = [];
       const errors = [];
       for (const handle of active) {
         try {
-          const result = await manager.stop(handle.handleId);
+          const result = handle.owner
+            ? await manager.stopOwned(handle.handleId, { workspace: canonicalWorkspace, conversationId })
+            : await manager.stop(handle.handleId);
           recordManagedHandle(result);
           stopped.push(handle.handleId);
         } catch (error) {
@@ -3186,61 +3393,86 @@ function createA9AgentRuntime(options) {
       }
       return { ok: true, stopped };
     })();
-    managedStopPromise = attempt;
-    attempt.finally(() => {
-      if (managedStopPromise === attempt) managedStopPromise = null;
-    });
+    session.managedStopPromise = attempt;
+    const clear = () => {
+      if (session.managedStopPromise === attempt) session.managedStopPromise = null;
+    };
+    attempt.then(clear, clear);
     return attempt;
   }
 
+  function usesConversationMode(session, conversations) {
+    if (workspacePermissionMode === undefined || modeDiagnostics) return false;
+    if (session.modeOverride !== null) return true;
+    // Q2 also applies to an inherited Read Only mode in a shared directory.
+    return workspacePermissionMode === 'read_only' && !config.defaultWorkdirRoot
+      && (conversations || persistence.listConversations(canonicalWorkspace))
+        .some(item => item.state === 'active' && item.sessionId !== session.sessionId);
+  }
+
   function setMode(mode) {
+    assertAvailable();
     if (config.isTransferReserved?.()) throw Object.assign(new Error('文件配对转移正在占用此工作区，请等待完成或在源工作区停止。'), { code: 'A9_TRANSFER_BUSY' });
-    pauseQueue();
     if (mode !== 'full_access' && mode !== 'review' && mode !== 'read_only') {
       // F6：精确 A9_MODE_INVALID（serializeError 依赖 error.code 透传）。
       const err = new Error('A9_MODE_INVALID: 权限模式必须是 full_access/review/read_only');
       err.code = 'A9_MODE_INVALID';
       throw err;
     }
-    if (permissionMode === mode) return { ok: true, mode, unchanged: true };
-    if (activeController || activeLifecycle || currentPendingApproval || approvalDecisionInFlightId
-      || currentPendingQuestion || questionReplyInFlightId) {
-      const err = new Error('A9_MODE_CHANGE_BLOCKED_ACTIVE_TURN: 当前 Turn 或审批尚未结束，不能切换权限模式');
-      err.code = 'A9_MODE_CHANGE_BLOCKED_ACTIVE_TURN';
-      throw err;
+    const currentSession = activeSession();
+    if (effectiveModeOf(currentSession) === mode) return { ok: true, mode, unchanged: true };
+    // Legacy callers can still save Review as a workdir setting. Conversation
+    // overrides accept the two executable modes only.
+    const override = usesConversationMode(currentSession) && (mode !== 'review' || currentSession.modeOverride !== null);
+    const affected = override ? [currentSession] : Array.from(sessions.values());
+    if (affected.some(session => sessionTurnInFlight(session) || session.queueScheduled || workspaceMutation?.sessionId === session.sessionId)) {
+      throw Object.assign(new Error('A9_MODE_CHANGE_BLOCKED_ACTIVE_TURN: 当前 Turn 或审批尚未结束，不能切换权限模式'),
+        { code: 'A9_MODE_CHANGE_BLOCKED_ACTIVE_TURN' });
     }
-    const managed = loopTrustedRunner.getBackgroundManager().list();
-    if (managed.some((item) => item.status === 'running' || item.status === 'starting' || item.cleanupRequired === true)) {
-      const err = new Error('A9_MODE_CHANGE_BLOCKED_MANAGED_PROCESS: 仍有活动或清理未确认的后台进程，不能切换权限模式');
-      err.code = 'A9_MODE_CHANGE_BLOCKED_MANAGED_PROCESS';
-      throw err;
+    const managed = override ? stoppableManagedHandles(currentSession.sessionId).some(handle => handle.owner) : managedWriteBlock();
+    if (managed || affected.some(session => session.managedStopPromise)) {
+      throw Object.assign(new Error('A9_MODE_CHANGE_BLOCKED_MANAGED_PROCESS: 仍有活动或清理未确认的后台进程，不能切换权限模式'),
+        { code: 'A9_MODE_CHANGE_BLOCKED_MANAGED_PROCESS' });
     }
-    permissionMode = mode;
-    modeStore.save(workspaceRoot, mode);
-    persistence.setWorkspaceMode(canonicalWorkspace, mode);
-    persistence.recordToolEvent(a9SessionId, null, 'mode.set', { mode, workspace: canonicalWorkspace });
-    pendingConversationHistory = loop ? loop.getConversationHistory() : pendingConversationHistory;
-    loop = null;
-    return { ok: true, mode };
+    if (override) {
+      if (mode === 'full_access') assertWriteSlotAvailable(currentSession.sessionId);
+      persistence.setConversationModeOverride(currentSession.sessionId, canonicalWorkspace, mode);
+      currentSession.modeOverride = mode;
+      currentSession.record = { ...currentSession.record, modeOverride: mode };
+    } else {
+      // The mode file is authoritative. Publish the new mode only after its atomic save.
+      modeStore.save(workspaceRoot, mode);
+      workspacePermissionMode = mode;
+      modeDiagnostics = null;
+    }
+    for (const session of affected) {
+      pauseQueue(null, session);
+      if (session.loop) session.pendingConversationHistory = session.loop.getConversationHistory();
+      session.loop = null;
+    }
+    if (!override) {
+      persistence.setWorkspaceMode(canonicalWorkspace, mode);
+      persistence.recordToolEvent(currentSession.sessionId, null, 'mode.set', { mode, workspace: canonicalWorkspace });
+    }
+    return { ok: true, mode: effectiveModeOf(currentSession) };
   }
 
   function getSnapshot(options = {}) {
     if (!options.conversationPage) ensureProviderContextRestored();
-    if (activeConversation && activeConversation.activity === 'waiting_input') {
-      const persisted = persistence.getPendingQuestion(canonicalWorkspace, a9SessionId);
-      if (persisted && (!currentPendingQuestion || currentPendingQuestion.questionId !== persisted.questionId)) {
-        currentPendingQuestion = { ...persisted, recovered: true };
-        agentStatus = 'needs_input';
-      }
-    }
+    const session = activeSession();
     const conversationPage = options.conversationPage ? persistence.listConversationFactPage(a9SessionId) : null;
     retryWorkspaceLock();
     const shellSelection = shellSnapshot();
     const managedProcesses = syncManagedProcessFacts();
-    const activeManaged = managedProcesses.filter((item) => ['running', 'starting', 'running_unknown', 'identity_mismatch'].includes(item.lastProbeStatus) || item.cleanupRequired === true);
-    const blockReason = conversationBlockReason();
-    const pendingQuestion = currentPendingQuestion
-      ? pendingQuestionSnapshot(currentPendingQuestion)
+    const canStopManaged = Boolean(session.managedStopPromise) || stoppableManagedHandles(session.sessionId).length > 0;
+    const blockReason = sessionBlockReason(session);
+    const conversations = persistence.listConversations(canonicalWorkspace);
+    const holder = workspaceWriteSlotHolder();
+    const holderConversation = conversations.find(item => item.sessionId === holder?.sessionId && item.state === 'active');
+    const holderId = holderConversation?.sessionId || null;
+    const mode = effectiveModeOf(session);
+    const pendingQuestion = session.currentPendingQuestion
+      ? pendingQuestionSnapshot(session.currentPendingQuestion)
       : persistence.getPendingQuestion(canonicalWorkspace, a9SessionId);
     const checkpointPage = persistence.listRecentCheckpoints(a9SessionId, 50);
     let workdir;
@@ -3257,16 +3489,17 @@ function createA9AgentRuntime(options) {
       workspaceRoot,
       workdir,
       lock: { held: lockHeld && !workspaceLockReleased, holder: lock.holder },
-      mode: permissionMode === undefined ? 'needs_selection' : permissionMode,
+      mode: mode ?? 'needs_selection',
+      modeScope: usesConversationMode(session, conversations) ? 'conversation' : 'workspace',
       modeRecommended: 'full_access',
+      ...(holder ? { writeSlot: { conversationId: holderId,
+        title: holderConversation?.title ?? null, reason: holder.reason } } : {}),
       ...(modeDiagnostics ? { modeDiagnostics } : {}),
       ...(checkpointRecoveryDiagnostics ? { checkpointRecoveryDiagnostics } : {}),
       ...(contextBudgetDiagnostics ? { contextBudgetDiagnostics } : {}),
       persistenceDiagnostics: (typeof persistence.getDiagnostics === 'function' ? persistence.getDiagnostics() : [])
         .slice(0, 20).map(({ code, detail }) => ({ code, detail: redactSecrets(detail) })),
-      recoveryIgnoreDiagnostics: [...new Set([standaloneWorkspaceService, loopWorkspaceService].filter(Boolean)
-        .flatMap((service) => service.getCheckpointManager().getRecoveryDiagnostics())
-        .map((diagnostic) => JSON.stringify(diagnostic)))].map((item) => JSON.parse(item)),
+      recoveryIgnoreDiagnostics: standaloneWorkspaceService.getCheckpointManager().getRecoveryDiagnostics(),
       shell: shellSelection,
       provider: providerConfig
         ? {
@@ -3302,17 +3535,23 @@ function createA9AgentRuntime(options) {
           ...(providerDiagnostics ? { diagnostics: providerDiagnostics } : {}),
         }
         : { configured: false, note: '正式产品使用真实 OpenAI-compatible Provider；Replay 仅测试入口', ...(providerDiagnostics ? { diagnostics: providerDiagnostics } : {}) },
-      agentStatus,
-      ...(agentStatus === 'needs_input' ? { questionState: { awaitingReply: true } } : {}),
+      agentStatus: session.agentStatus,
+      ...(session.agentStatus === 'needs_input' ? { questionState: { awaitingReply: true } } : {}),
       activeConversationId: a9SessionId,
-      conversations: persistence.listConversations(canonicalWorkspace)
-        .map(item => ({ ...item, ...persistence.getConversationInboxSummary(item.sessionId), hasDraft: composer.hasContent(item.sessionId) })),
+      conversations: conversations.map(item => ({ ...item,
+        ...persistence.getConversationInboxSummary(item.sessionId),
+        hasDraft: composer.hasContent(item.sessionId),
+        effectiveMode: effectiveModeOfOverride(item.modeOverride) ?? 'needs_selection',
+        ...(item.sessionId === holderId ? { holdsWriteSlot: true } : {}),
+        ...(sessions.get(item.sessionId)?.agentStatus === 'cancelling' ? { activity: 'cancelling' } : {}),
+      })),
       conversationControls: {
+        canActivate: true,
         canSwitch: !blockReason,
         reason: blockReason,
         maxActive: modules.state.A9_MAX_ACTIVE_CONVERSATIONS || 16,
       },
-      contextWindow: { ...restoredContext.stats, budgetChars: providerConfig?.contextBudgetChars ?? DEFAULT_CONTEXT_BUDGET_CHARS },
+      contextWindow: { ...session.restoredContext.stats, budgetChars: providerConfig?.contextBudgetChars ?? DEFAULT_CONTEXT_BUDGET_CHARS },
       draft: readDraft(a9SessionId),
       queue: composer.snapshot(a9SessionId),
       ...(persistenceOutcome.backupPath ? {
@@ -3322,21 +3561,21 @@ function createA9AgentRuntime(options) {
         },
       } : {}),
       controls: {
-        canStop: Boolean(activeController) || activeManaged.length > 0,
-        stopKind: activeController ? 'turn' : activeManaged.length > 0 ? 'managed_process' : 'none',
+        canStop: Boolean(session.activeController) || canStopManaged,
+        stopKind: session.activeController ? 'turn' : canStopManaged ? 'managed_process' : 'none',
       },
       // runTurn/resumeAfterApproval 尚未返回时不把审批暴露给 Renderer；否则旧卡片
       // 可在控制器释放前再次提交，形成 A9_TURN_ALREADY_ACTIVE 竞态。
-      ...(currentPendingApproval && !activeController ? { pendingApproval: approvalIdentity(currentPendingApproval) } : {}),
-      ...(pendingQuestion && !activeController ? { pendingQuestion } : {}),
-      timeline: timeline.slice(-100),
-      liveModelPreview: computeLiveModelPreview(),
+      ...(session.currentPendingApproval && !session.activeController ? { pendingApproval: approvalIdentity(session, session.currentPendingApproval) } : {}),
+      ...(pendingQuestion && !session.activeController ? { pendingQuestion } : {}),
+      timeline: session.timeline.slice(-100),
+      liveModelPreview: computeLiveModelPreview(session),
       checkpoints: checkpointPage.checkpoints,
       checkpointsTotal: checkpointPage.total,
       conversation: conversationPage ? conversationPage.facts : persistence.listConversationFacts(a9SessionId),
       ...(conversationPage ? { conversationPage: { hasMore: conversationPage.hasMore, nextBefore: conversationPage.nextBefore } } : {}),
       interruptions: persistence.listInterruptions(a9SessionId),
-      recoveryTasks: recoveryTaskCards(),
+      recoveryTasks: recoveryTaskCards(session),
       officeLite: { available: officeModule.officeAvailable(), formats: ['docx', 'xlsx'], fidelity: 'content_only', evidence: 'development_only' },
       templateSamples: typeof standaloneWorkspaceService.listTemplateSamples === 'function'
         ? standaloneWorkspaceService.listTemplateSamples(shellWorkspaceKey, a9SessionId)
@@ -3469,7 +3708,7 @@ function createA9AgentRuntime(options) {
     let fd;
     try {
       if (!/^[a-zA-Z0-9._-]{1,128}$/.test(turnId)) return { evidence: 'UNKNOWN', diagnostic: 'A9_CHECKPOINT_ID_UNSUPPORTED', files: [] };
-      const recovery = workspaceServiceForState().getCheckpointManager().getRecoveryRoot();
+      const recovery = standaloneWorkspaceService.getCheckpointManager().getRecoveryRoot();
       const parent = path.join(recovery, 'checkpoints');
       const target = path.join(parent, `${turnId}.json`);
       const expectedParent = path.join(fs.realpathSync(canonicalWorkspace), '.agent_recovery', 'checkpoints');
@@ -3513,32 +3752,29 @@ function createA9AgentRuntime(options) {
     const facts = persistence.getTurnDeliveryFacts(input.conversationId, input.turnId);
     if (!facts) throw Object.assign(new Error('A9_HISTORY_SOURCE_UNAVAILABLE'), { code: 'A9_HISTORY_SOURCE_UNAVAILABLE' });
     const card = deliveryProjection({ ...facts, conversationId: input.conversationId }, redactHistoryText);
+    const targetSession = sessions.get(input.conversationId);
     return { ok: true, conversationId: input.conversationId,
-      card: { ...card, ...(input.conversationId === a9SessionId && activeLifecycle && activeLifecycle.turnId === input.turnId
-        ? { liveOutcome: agentStatus } : {}), changes: deliveryChanges(input.turnId) } };
+      card: { ...card, ...(input.conversationId === a9SessionId && targetSession?.activeLifecycle?.turnId === input.turnId
+        ? { liveOutcome: targetSession.agentStatus } : {}), changes: deliveryChanges(input.turnId) } };
   }
 
-  function workspaceServiceForState() {
-    return loopWorkspaceService || standaloneWorkspaceService;
-  }
-
-  function assertCheckpointForCurrentConversation(turnId) {
+  function assertCheckpointForConversation(turnId, sessionId) {
     const checkpoint = persistence.getCheckpoint(String(turnId));
     if (!checkpoint) {
       const err = new Error('A9_CHECKPOINT_NOT_FOUND');
       err.code = 'A9_CHECKPOINT_NOT_FOUND';
       throw err;
     }
-    if (checkpoint.sessionId !== a9SessionId) {
+    if (checkpoint.sessionId !== sessionId) {
       const err = new Error('A9_CHECKPOINT_CONVERSATION_MISMATCH: Checkpoint 不属于当前对话');
       err.code = 'A9_CHECKPOINT_CONVERSATION_MISMATCH';
       throw err;
     }
   }
 
-  async function classifyCheckpointDrift(turnId, outcome, manager) {
+  async function classifyCheckpointDrift(sessionId, turnId, outcome, manager) {
     if (!outcome || !Array.isArray(outcome.drifted) || outcome.drifted.length === 0) return [];
-    const checkpoints = persistence.listCheckpoints(a9SessionId);
+    const checkpoints = persistence.listCheckpoints(sessionId);
     const targetIndex = checkpoints.findIndex((checkpoint) => checkpoint.turnId === String(turnId));
     const later = targetIndex < 0 ? [] : checkpoints.slice(targetIndex + 1);
     const reasons = [];
@@ -3563,100 +3799,55 @@ function createA9AgentRuntime(options) {
     return reasons;
   }
 
-  async function undoResponse(turnId, manager, outcome) {
-    return { ok: true, outcome, driftReasons: await classifyCheckpointDrift(turnId, outcome, manager) };
-  }
-
-  /** A9-61: validate the target manifest cooperatively before the synchronous undo reads the cache. */
-  async function prepareCheckpoint(manager, turnId) {
-    await manager.loadCheckpointAsync(String(turnId));
-    return manager;
-  }
-
-  async function undoTurn(turnId, confirmationId) {
-    const sessionId = a9SessionId;
+  async function undoCheckpoint(session, turnId, confirmationId, relPath) {
+    const { sessionId } = session;
     if (checkpointRecoveryPending) await checkpointRecoveryReady;
-    assertOperationScope(sessionId);
-    assertCheckpointForCurrentConversation(turnId);
-    const service = workspaceServiceForState();
-    const reconciliation = await service.reconcilePendingExternalBaseline(String(turnId));
-    assertOperationScope(sessionId);
-    if (reconciliation && confirmationId === reconciliation.confirmationId
-      && service.getCheckpointManager().confirmExternalUndo(String(turnId), String(confirmationId))) {
-      const manager = await prepareCheckpoint(service.getCheckpointManager(), turnId);
+    assertCheckpointForConversation(turnId, sessionId);
+    return withWorkspaceMutation(session, '正在撤销文件改动', async () => {
+      const service = guardedWorkspaceService(sharedWorkspaceService, sessionId);
+      const manager = service.getCheckpointManager();
+      const reconciliation = await service.reconcilePendingExternalBaseline(turnId);
       assertOperationScope(sessionId);
-      return undoResponse(turnId, manager, manager.undoTurn(String(turnId)));
-    }
-    if (reconciliation) {
-      return {
-        ok: true,
-        needsConfirmation: true,
-        confirmationId: reconciliation.confirmationId,
-        outcome: {
-          restored: [],
-          errors: ['已捕获崩溃后的当前状态并生成 Diff；请检查后再次执行撤销'],
-          drifted: [],
-        },
-        driftReasons: [],
-        ...(reconciliation.report ? { externalChanges: reconciliation.report } : {}),
-      };
-    }
-    const manager = await prepareCheckpoint(service.getCheckpointManager(), turnId);
-    assertOperationScope(sessionId);
-    return undoResponse(turnId, manager, manager.undoTurn(String(turnId)));
+      // A9-61: validate the target manifest cooperatively before synchronous undo.
+      await manager.loadCheckpointAsync(turnId);
+      assertOperationScope(sessionId);
+      if (reconciliation && !(confirmationId === reconciliation.confirmationId
+        && manager.confirmExternalUndo(turnId, confirmationId))) {
+        return {
+          ok: true,
+          needsConfirmation: true,
+          confirmationId: reconciliation.confirmationId,
+          outcome: {
+            restored: [],
+            errors: [`已捕获崩溃后的当前状态并生成 Diff；请检查后再次执行${relPath === undefined ? '' : '单文件'}撤销`],
+            drifted: [],
+          },
+          driftReasons: [],
+          ...(reconciliation.report ? { externalChanges: reconciliation.report } : {}),
+        };
+      }
+      const outcome = relPath === undefined ? manager.undoTurn(turnId) : manager.undoFile(turnId, relPath);
+      return { ok: true, outcome, driftReasons: await classifyCheckpointDrift(sessionId, turnId, outcome, manager) };
+    });
   }
 
-  async function undoFile(turnId, relPath, confirmationId) {
-    const sessionId = a9SessionId;
-    if (checkpointRecoveryPending) await checkpointRecoveryReady;
-    assertOperationScope(sessionId);
-    assertCheckpointForCurrentConversation(turnId);
-    const service = workspaceServiceForState();
-    const reconciliation = await service.reconcilePendingExternalBaseline(String(turnId));
-    assertOperationScope(sessionId);
-    if (reconciliation && confirmationId === reconciliation.confirmationId
-      && service.getCheckpointManager().confirmExternalUndo(String(turnId), String(confirmationId))) {
-      const manager = await prepareCheckpoint(service.getCheckpointManager(), turnId);
-      assertOperationScope(sessionId);
-      return undoResponse(turnId, manager, manager.undoFile(String(turnId), String(relPath)));
-    }
-    if (reconciliation) {
-      return {
-        ok: true,
-        needsConfirmation: true,
-        confirmationId: reconciliation.confirmationId,
-        outcome: {
-          restored: [],
-          errors: ['已捕获崩溃后的当前状态并生成 Diff；请检查后再次执行单文件撤销'],
-          drifted: [],
-        },
-        driftReasons: [],
-        ...(reconciliation.report ? { externalChanges: reconciliation.report } : {}),
-      };
-    }
-    const manager = await prepareCheckpoint(service.getCheckpointManager(), turnId);
-    assertOperationScope(sessionId);
-    return undoResponse(turnId, manager, manager.undoFile(String(turnId), String(relPath)));
-  }
-
-  function getDiff(turnId) {
+  function getDiff(turnId, sessionId = a9SessionId) {
     // Preconditions keep their synchronous throws; only manifest validation and previews are cooperative.
     // Only a startup candidate can acquire its missing SQLite checkpoint after
     // readiness. Existing/missing foreign targets still reject synchronously.
     if (checkpointRecoveryPending) {
-      if (!startupCandidateTurnIds || !startupCandidateTurnIds.includes(String(turnId))) assertCheckpointForCurrentConversation(turnId);
+      if (!startupCandidateTurnIds || !startupCandidateTurnIds.includes(String(turnId))) assertCheckpointForConversation(turnId, sessionId);
       else {
         const owner = persistence.db.prepare('SELECT session_id FROM a9_turns WHERE turn_id = ?').get(String(turnId));
-        if (!owner || owner.session_id !== a9SessionId) {
+        if (!owner || owner.session_id !== sessionId) {
           throw Object.assign(new Error('A9_CHECKPOINT_CONVERSATION_MISMATCH: Checkpoint 不属于当前对话'), { code: 'A9_CHECKPOINT_CONVERSATION_MISMATCH' });
         }
       }
-      const sessionId = a9SessionId;
-      return checkpointRecoveryReady.then(() => { assertOperationScope(sessionId); return getDiff(turnId); });
+      return checkpointRecoveryReady.then(() => { assertOperationScope(sessionId); return getDiff(turnId, sessionId); });
     }
-    if (!ensureWorkdir(false)) return { ok: true, diff: [], review: { files: [] } };
-    assertCheckpointForCurrentConversation(turnId);
-    const manager = workspaceServiceForState().getCheckpointManager();
+    if (!ensureWorkdir(false, sessionId)) return { ok: true, diff: [], review: { files: [] } };
+    assertCheckpointForConversation(turnId, sessionId);
+    const manager = standaloneWorkspaceService.getCheckpointManager();
     // A9-61: one cooperative cold load and one preview per record; same result as the sync pair.
     const generation = knownSecretGeneration;
     return manager.getTurnDiffAndReviewAsync(String(turnId)).then(({ diff, review }) => {
@@ -3672,7 +3863,7 @@ function createA9AgentRuntime(options) {
   }
 
   function canLeaveWorkspace() {
-    const reason = config.isTransferReserved?.() ? '文件配对转移正在执行，请先停止或等待完成' : conversationBlockReason();
+    const reason = config.isTransferReserved?.() ? '文件配对转移正在执行，请先停止或等待完成' : workspaceBusyReason();
     return { allowed: !reason, reason };
   }
 
@@ -3746,22 +3937,31 @@ function createA9AgentRuntime(options) {
     }
     shutdownStopManaged = stopManaged;
     shutdownRequested = true;
-    queueClosed = true;
-    pauseQueue();
+    for (const sessionState of sessions.values()) sessionState.queueClosed = true;
+    pauseAllQueues();
     if (imageService) imageService.clear();
     const manager = loopTrustedRunner.getBackgroundManager();
+    const cancelPending = options.cancelPending && lockHeld;
     const releaseWorkspaceLock = () => {
       if (!workspaceLockReleased) {
         if (lockHeld) persistence.releaseWorkspaceLock(canonicalWorkspace, ownerId);
         workspaceLockReleased = true;
       }
     };
+    const anySessionBusy = (cancelPending) => {
+      for (const sessionState of sessions.values()) {
+        if (sessionState.activeController) return true;
+        if (cancelPending && (sessionState.currentPendingApproval || sessionState.currentPendingQuestion)) return true;
+      }
+      return false;
+    };
     if (!checkpointRecoveryPending && pendingStateOperations.size === 0 && !officeService
       && !(typeof archiveWorkerPort !== 'undefined' && archiveWorkerPort)
       && !(typeof templateWorkerPort !== 'undefined' && templateWorkerPort)
       && !(typeof reportWorkerPort !== 'undefined' && reportWorkerPort)
       && !(typeof mailEmlAdapter !== 'undefined' && mailEmlAdapter)
-      && !activeController && !(options.cancelPending && (currentPendingApproval || currentPendingQuestion)) && manager.getActiveCount() === 0) {
+      && !anySessionBusy(cancelPending) && manager.getActiveCount() === 0
+      && (!cancelPending || !persistence.listPendingQuestionConversationIds(canonicalWorkspace).length)) {
       // 保留既有无负载关闭语义：无需等待时同步释放锁，紧接着切换/重开
       // 同一工作区不会短暂误报 A9_WORKSPACE_LOCKED。
       releaseWorkspaceLock();
@@ -3784,51 +3984,70 @@ function createA9AgentRuntime(options) {
       officeClose.catch(() => {});
       await shutdownWait('checkpoint_recovery', () => checkpointRecoveryReady);
       await shutdownWait('active_task_cancel', async () => {
-        if (activeController) {
-          activeController.abort();
-          agentStatus = 'cancelling';
-          const deadline = Date.now() + 10_000;
-          while (activeController && Date.now() < deadline) {
-            await new Promise((resolve) => setTimeout(resolve, 25));
-          }
+        const busySessions = Array.from(sessions.values());
+        const abortDeadline = Date.now() + 10_000;
+        for (const sessionState of busySessions) {
+          if (!sessionState.activeController) continue;
+          sessionState.activeController.abort();
+          sessionState.agentStatus = 'cancelling';
+        }
+        while (busySessions.some((sessionState) => sessionState.activeController) && Date.now() < abortDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
         }
         // A9-52: explicitly closing a workspace revokes suspended work too.
         // Do not leave active SQLite rows behind for a later Runtime to inherit.
-        if (options.cancelPending && !activeController && (currentPendingApproval || currentPendingQuestion)) {
-          const question = currentPendingQuestion;
-          const lifecycle = activeLifecycle || (question && { taskId: question.taskId, turnId: question.turnId, runId: `run-${question.turnId}` });
-          if (!lifecycle || !lifecycle.turnId) throw new Error('A9_SHUTDOWN_LIFECYCLE_MISSING');
-          if (currentPendingApproval) {
-            const approval = approvalIdentity(currentPendingApproval);
-            persistence.recordApproval({ approvalId: approval.approvalId, sessionId: a9SessionId,
-              turnId: approval.turnId, toolName: approval.toolName, binding: approval, decision: 'denied' });
-            emitApprovalResolved(currentPendingApproval, 'denied');
+        if (cancelPending) {
+          const unanswered = new Set(persistence.listPendingQuestionConversationIds(canonicalWorkspace));
+          for (const sessionId of new Set([...sessions.keys(), ...unanswered])) {
+            const sessionState = getSessionState(sessionId);
+            if (sessionState.activeController) continue;
+            const question = sessionState.currentPendingQuestion
+              || (unanswered.has(sessionId) ? persistence.getPendingQuestion(canonicalWorkspace, sessionId) : null);
+            if (!sessionState.currentPendingApproval && !question) continue;
+            const lifecycle = sessionState.activeLifecycle || (question && { sessionId,
+              taskId: question.taskId, turnId: question.turnId, runId: `run-${question.turnId}` });
+            if (!lifecycle || !lifecycle.turnId) throw new Error('A9_SHUTDOWN_LIFECYCLE_MISSING');
+            if (sessionState.currentPendingApproval) {
+              const approval = approvalIdentity(sessionState, sessionState.currentPendingApproval);
+              persistence.recordApproval({ approvalId: approval.approvalId, sessionId,
+                turnId: approval.turnId, toolName: approval.toolName, binding: approval, decision: 'denied' });
+              emitApprovalResolved(sessionState, sessionState.currentPendingApproval, 'denied');
+            }
+            const result = { turnId: lifecycle.turnId, outcome: 'cancelled', verification: 'not_applicable',
+              finalMessage: 'Workspace closed by user; pending operations were cancelled without execution.', totalSteps: 0,
+              toolCallsExecuted: 0, externalChanges: [] };
+            if (question) {
+              persistence.db.transaction(() => {
+                persistence.resolveQuestion(canonicalWorkspace, {
+                  conversationId: sessionId, questionId: question.questionId, revision: question.revision, decision: 'cancelled',
+                });
+                persistTurnResult(lifecycle, result);
+              })();
+            } else persistTurnResult(lifecycle, result);
           }
-          if (question) persistence.resolveQuestion(canonicalWorkspace, {
-            conversationId: a9SessionId, questionId: question.questionId, revision: question.revision, decision: 'cancelled',
-          });
-          persistTurnResult(lifecycle, { turnId: lifecycle.turnId, outcome: 'cancelled', verification: 'not_applicable',
-            finalMessage: 'Workspace closed by user; pending operations were cancelled without execution.', totalSteps: 0,
-            toolCallsExecuted: 0, externalChanges: [] });
         }
       });
       await shutdownWait('office_close', () => officeClose);
+      const anyActiveController = () => Array.from(sessions.values()).some((s) => Boolean(s.activeController));
+      const anyManagedStopPromise = () => Array.from(sessions.values()).some((s) => Boolean(s.managedStopPromise));
       // An uncooperative active Turn still uses the existing shutdown deadline
       // and unresolved result. Its pending promise must not bypass that limit.
-      await shutdownWait('state_operations', () => !activeController ? Promise.allSettled(Array.from(pendingStateOperations)) : undefined);
-      await shutdownWait('managed_process_stop', () => managedStopPromise);
+      await shutdownWait('state_operations', () => !anyActiveController() ? Promise.allSettled(Array.from(pendingStateOperations)) : undefined);
+      await shutdownWait('managed_process_stop', () => anyManagedStopPromise()
+        ? Promise.all(Array.from(sessions.values()).map((s) => s.managedStopPromise).filter(Boolean))
+        : undefined);
       const before = manager.list();
       const result = await shutdownWait('background_manager_dispose', () => manager.dispose({ stopManaged }));
       for (const handle of before) {
         // Terminal/released state was already audited by the manager. Do not overwrite it with a pre-release snapshot.
         if (result.stopped.includes(handle.handleId)) recordManagedHandle({ ...handle, status: 'stopped', cleanupRequired: false });
       }
-      if (activeController) {
+      if (anyActiveController()) {
         result.unresolved.push('active turn cleanup did not settle before the 10 second shutdown deadline');
         if (stopManaged) result.leftToSystem.push('active turn cleanup remains unknown');
       }
       if (pendingStateOperations.size > 0) result.unresolved.push('workspace state operations have not settled');
-      const cleanupConfirmed = !activeController && pendingStateOperations.size === 0
+      const cleanupConfirmed = !anyActiveController() && pendingStateOperations.size === 0
         && manager.getActiveCount() === 0 && result.unresolved.length === 0;
       if (cleanupConfirmed) releaseWorkspaceLock();
       return result;
@@ -3851,7 +4070,8 @@ function createA9AgentRuntime(options) {
     shareProviderState: accept => accept({ providerConfig, memoryApiKey, memorySecrets, providerProbe, providerDiagnostics, apiKeySource,
       knownSecrets: Array.from(knownSecrets), knownBasicCredentials: Array.from(knownBasicCredentials) }),
     acceptProviderState: value => {
-      pauseQueue();
+      pauseAllQueues();
+      const endpointChanged = providerConfig?.baseUrl !== value.providerConfig?.baseUrl;
       knownSecretGeneration += 1;
       providerConfig = value.providerConfig ? JSON.parse(JSON.stringify(value.providerConfig)) : null;
       memoryApiKey = value.memoryApiKey;
@@ -3861,27 +4081,34 @@ function createA9AgentRuntime(options) {
       apiKeySource = value.apiKeySource;
       value.knownSecrets.forEach(secret => knownSecrets.add(secret));
       value.knownBasicCredentials.forEach(secret => knownBasicCredentials.add(secret));
+      for (const session of sessions.values()) {
+        if (endpointChanged) {
+          alignConversationProviderBoundary(session);
+          resetProviderContext(session);
+        } else {
+          const history = session.loop ? session.loop.getConversationHistory() : session.pendingConversationHistory;
+          session.pendingConversationHistory = Array.isArray(history) ? redactForProjection(history) : null;
+        }
+      }
       rebuildProvider();
-      if (providerConfig) alignConversationProviderBoundary(a9SessionId);
-      invalidateProviderContextScope();
-      providerContextRestorePending = true;
     },
     assertAvailable,
-    getTransferWorkspace({ allowActive = false } = {}) {
-      assertAvailable();
-      if (!lockHeld || permissionMode !== 'full_access' || checkpointRecoveryPending || checkpointRecoveryFatal) {
+    getTransferWorkspace({ sourceConversationId } = {}) {
+      const sessionId = sourceConversationId || a9SessionId;
+      assertOperationScope(sessionId);
+      if (!lockHeld || effectiveModeOf(getSessionState(sessionId)) !== 'full_access' || checkpointRecoveryPending || checkpointRecoveryFatal) {
         throw Object.assign(new Error('A9_TRANSFER_WORKSPACE_NOT_READY'), { code: 'A9_TRANSFER_WORKSPACE_NOT_READY' });
       }
       // Context statistics only read SQLite/history. They must not block the
       // approval that just scheduled that refresh; actual state operations do.
       const stateOperations = [...pendingStateOperations].filter(op => !pendingReadOnlyRefreshes.has(op)).length;
-      if (!allowActive && (conversationBlockReason() || stateOperations)) {
+      if (!sourceConversationId && (workspaceBusyReason() || stateOperations)) {
         throw Object.assign(new Error('A9_TRANSFER_TARGET_BUSY'), { code: 'A9_TRANSFER_TARGET_BUSY' });
       }
-      if (allowActive && stateOperations > 1) {
+      if (sourceConversationId && stateOperations > 1) {
         throw Object.assign(new Error('A9_TRANSFER_SOURCE_STATE_BUSY'), { code: 'A9_TRANSFER_SOURCE_STATE_BUSY' });
       }
-      return { workspaceId: shellWorkspaceKey, workspaceRoot, checkpoint: workspaceServiceForState().getCheckpointManager() };
+      return { workspaceId: shellWorkspaceKey, workspaceRoot, checkpoint: standaloneWorkspaceService.getCheckpointManager() };
     },
     configureProvider: input => trackAsyncStateOperation(() => configureProvider(input)),
     probeProvider,
@@ -3889,27 +4116,31 @@ function createA9AgentRuntime(options) {
     submitTurn: (prompt, options = {}) => {
       // Preserve the independent audit blocker even after a failed close. This
       // is a memory-only refusal and never admits work after shutdown intent.
-      if (managedAuditFailure || auditFailureBlock) return Promise.resolve(presentAuditFailure(managedAuditFailure || auditFailureBlock));
-      if (queueScheduled) return Promise.resolve({ ok: false, error: { code: 'A9_QUEUE_DISPATCH_PENDING' } });
+      const admissionSession = activeSession();
+      if (managedAuditFailure || admissionSession.auditFailureBlock) {
+        return Promise.resolve(auditFailureResponse(admissionSession, managedAuditFailure || admissionSession.auditFailureBlock));
+      }
+      if (admissionSession.queueScheduled) return Promise.resolve({ ok: false, error: { code: 'A9_QUEUE_DISPATCH_PENDING' } });
       // Main-only first-message admission. Ordinary turn.submit still waits for
       // the result; both paths use the same execution, audit and queue lifecycle.
       if (options.acceptOnly === true) return new Promise(resolve => {
-        finishQueueOperation(trackAsyncStateOperation(() => submitTurn(prompt, { onAccepted: resolve }))).then(resolve);
+        finishQueueOperation(trackAsyncStateOperation(() => submitTurn(admissionSession, prompt, { onAccepted: resolve })), admissionSession).then(resolve);
       });
-      return finishQueueOperation(trackAsyncStateOperation(() => submitTurn(prompt)));
+      return finishQueueOperation(trackAsyncStateOperation(() => submitTurn(admissionSession, prompt)), admissionSession);
     },
     updateQueue,
     continueTask: input => trackAsyncStateOperation(() => continueTask(input)),
     dismissRecovered,
     selectOfficeActions: input => trackAsyncStateOperation(() => selectOfficeActions(input)),
     confirmTemplateSample: input => trackAsyncStateOperation(async () => {
-      assertOperationScope(a9SessionId);
-      const res = await workspaceServiceForState().confirmTemplateSample({
+      const { sessionId } = activeSession();
+      assertOperationScope(sessionId);
+      const res = await guardedWorkspaceService(sharedWorkspaceService, sessionId).confirmTemplateSample({
         ...input,
         workspaceId: shellWorkspaceKey,
-        conversationId: a9SessionId,
+        conversationId: sessionId,
       });
-      persistence.recordToolEvent(a9SessionId, null, 'template.sample_confirmed', {
+      persistence.recordToolEvent(sessionId, null, 'template.sample_confirmed', {
         sampleId: res.sampleId,
         viewerEnvironment: res.viewerEnvironment,
         templateSha256: res.templateSha256,
@@ -3934,30 +4165,28 @@ function createA9AgentRuntime(options) {
         windowOpened: false,
       };
     }),
-    installOfficeSkills: input => trackAsyncStateOperation(async () => {
-      assertOperationScope(a9SessionId);
-      if (permissionMode !== 'full_access') {
-        throw Object.assign(new Error('A9_MODE_READ_ONLY: Read Only 模式禁止安装技能到工作区'), { code: 'A9_MODE_READ_ONLY' });
-      }
+    installOfficeSkills: input => trackAsyncStateOperation(() => withWorkspaceMutation(activeSession(), '正在安装内置办公技能', async () => {
       if (!input || input.confirmed !== true) {
         throw Object.assign(new Error('SKILLS_APPROVAL_REQUIRED'), { code: 'SKILLS_APPROVAL_REQUIRED' });
       }
-      const service = workspaceServiceForState();
+      const { sessionId } = activeSession();
+      const service = guardedWorkspaceService(sharedWorkspaceService, sessionId);
       if (typeof service.planInstallOfficeSkills !== 'function') {
         throw Object.assign(new Error('A9_OFFICE_UNAVAILABLE'), { code: 'A9_OFFICE_UNAVAILABLE' });
       }
       const uiTurnId = `ui-skills-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
       const uiTaskId = `task-${uiTurnId}`;
-      const idObj = { workspaceId: shellWorkspaceKey, conversationId: a9SessionId, turnId: uiTurnId };
+      const idObj = { workspaceId: shellWorkspaceKey, conversationId: sessionId, turnId: uiTurnId };
       const plan = await service.planInstallOfficeSkills(idObj, input.skillNames !== undefined ? { skillNames: input.skillNames } : {});
       const binding = await service.prepareInstallOfficeSkills(plan.planId, idObj);
+      assertOperationScope(sessionId);
       const approvalId = `ui-skills-apr-${crypto.randomBytes(8).toString('hex')}`;
       const result = await officeAuthority.run({ approvalId, bindingSha256: binding.bindingSha256 }, () =>
         service.executeInstallOfficeSkills({ planId: plan.planId, identity: idObj, approvalId }));
       if ((result.installed || []).some(item => item.status === 'succeeded')) {
         const finalStatus = result.status === 'completed' ? 'completed' : 'failed';
-        persistence.upsertTask(uiTaskId, a9SessionId, finalStatus);
-        persistence.upsertTurn(uiTurnId, uiTaskId, a9SessionId, finalStatus, {
+        persistence.upsertTask(uiTaskId, sessionId, finalStatus);
+        persistence.upsertTurn(uiTurnId, uiTaskId, sessionId, finalStatus, {
           turnId: uiTurnId,
           outcome: finalStatus,
           finalMessage: '安装内置办公技能',
@@ -3966,25 +4195,27 @@ function createA9AgentRuntime(options) {
         });
         persistence.saveCheckpoint({
           turnId: uiTurnId,
-          sessionId: a9SessionId,
+          sessionId,
           payload: { turnId: uiTurnId, outcome: finalStatus, verification: 'not_applicable' },
         });
       }
-      persistence.recordToolEvent(a9SessionId, null, 'office.skills_installed', {
+      persistence.recordToolEvent(sessionId, null, 'office.skills_installed', {
         turnId: uiTurnId,
         status: result.status,
         code: result.code,
         installed: result.installed,
       });
       return { ok: result.status === 'completed', turnId: uiTurnId, result };
-    }),
+    })),
     resumeApproval: input => {
-      if (input && input.decision === 'denied') pauseQueue();
-      return finishQueueOperation(trackAsyncStateOperation(() => resumeApproval(input)));
+      const session = activeSession();
+      if (input && input.decision === 'denied') pauseQueue(null, session);
+      return finishQueueOperation(trackAsyncStateOperation(() => resumeApproval(input)), session);
     },
     answerQuestion: input => {
-      if (input && input.decision === 'cancelled') pauseQueue();
-      return finishQueueOperation(trackAsyncStateOperation(() => answerQuestion(input)));
+      const session = activeSession();
+      if (input && input.decision === 'cancelled') pauseQueue(null, session);
+      return finishQueueOperation(trackAsyncStateOperation(() => answerQuestion(input)), session);
     },
     stop,
     saveDraft,
@@ -4015,8 +4246,8 @@ function createA9AgentRuntime(options) {
     searchHistory,
     locateHistory,
     getDelivery,
-    undoTurn: (turnId, confirmationId) => trackAsyncStateOperation(() => undoTurn(turnId, confirmationId)),
-    undoFile: (turnId, relPath, confirmationId) => trackAsyncStateOperation(() => undoFile(turnId, relPath, confirmationId)),
+    undoTurn: (turnId, confirmationId) => trackAsyncStateOperation(() => undoCheckpoint(activeSession(), String(turnId), confirmationId)),
+    undoFile: (turnId, relPath, confirmationId) => trackAsyncStateOperation(() => undoCheckpoint(activeSession(), String(turnId), confirmationId, String(relPath))),
     getDiff: turnId => trackStateOperation(() => getDiff(turnId)),
     gitStatus,
     readWorkspaceFile,

@@ -283,6 +283,7 @@ export class A9WorkspaceService {
     workspaceRoot: string,
     options: { containsSensitiveData?: (value: string | Buffer) => boolean;
       containsSensitiveFeedbackData?: (value: string | Buffer) => boolean;
+      sharedCheckpointManager?: CheckpointManager;
       officeBatchApproval?: OfficeBatchApprovalPort;
       officeArchiveApproval?: OfficeArchiveApprovalPort;
       officeArchiveWorker?: OfficeZipWorkerPort;
@@ -340,7 +341,11 @@ export class A9WorkspaceService {
     this.containsSensitiveData = options.containsSensitiveData ?? (() => false);
     this.containsSensitiveFeedbackData = options.containsSensitiveFeedbackData ?? this.containsSensitiveData;
     this.ignoreFilter = createWorkspaceIgnoreFilter(canonicalRoot);
-    this.checkpointManager = new CheckpointManager(canonicalRoot, undefined, this.containsSensitiveData);
+    const sharedCheckpointManager = options.sharedCheckpointManager;
+    if (sharedCheckpointManager && sharedCheckpointManager.getWorkspaceRoot() !== canonicalRoot) {
+      throw new WorkspaceError('WORKSPACE_ROOT_INVALID', 'Checkpoint 与工作区根目录不匹配。');
+    }
+    this.checkpointManager = sharedCheckpointManager ?? new CheckpointManager(canonicalRoot, undefined, this.containsSensitiveData);
     this.officeBatch = new OfficeBatchService(canonicalRoot, this.checkpointManager, value => this.resolvePath(value), options.officeBatchApproval);
     this.officeArchive = new OfficeArchiveService(
       canonicalRoot,
@@ -377,7 +382,7 @@ export class A9WorkspaceService {
       value => this.resolvePath(value),
       options.officeSkillsApproval ?? (options.officeBatchApproval as unknown as OfficeSkillsApprovalPort | undefined),
     );
-    if (fs.existsSync(this.checkpointManager.getRecoveryRoot())) {
+    if (!sharedCheckpointManager && fs.existsSync(this.checkpointManager.getRecoveryRoot())) {
       this.checkpointManager.ensureRecoveryIgnore();
     }
   }
