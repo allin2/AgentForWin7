@@ -29,7 +29,7 @@ function createA9ReminderService(options) {
   let disposed = false;
   let nextDueAt = null;
   let lastDiagnostic = null;
-  // reminder id -> { until, recorded }: failed "mark due" attempts. Bounded by the number of pending reminders.
+  // reminder id -> { until }: failed "mark due" attempts and their backoff deadline. Bounded by the number of pending reminders.
   const markFailures = new Map();
 
   function diagnostic(code, error) {

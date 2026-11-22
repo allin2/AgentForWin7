@@ -3494,9 +3494,11 @@ function createA9AgentRuntime(options) {
   }
 
   /**
-   * A9-72 A: the left column and the notification scan read only this bounded summary.
-   * It never reads conversation facts, checkpoints, events or timeline of any conversation,
-   * so refreshing it costs the same whether the active conversation has ten or ten thousand turns.
+   * A9-72 A: the left column and the notification scan read only this bounded summary (ADR-0347, ADR-0348).
+   * No conversation fact payloads, checkpoints, timeline, messages or tool results are read.
+   * Bounded aggregates over events, runs, approvals and tasks are still executed to derive activity
+   * and the pending attention key; their cost relative to history length is not benchmarked and is
+   * not claimed here.
    */
   function getDirectorySummary() {
     const session = activeSession();

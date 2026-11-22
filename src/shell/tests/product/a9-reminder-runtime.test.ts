@@ -78,7 +78,7 @@ describe('A9-72 directory summary, reminders and scoped IPC on real SQLite', () 
   const metadataOf = (id: string) => JSON.parse(db.prepare('SELECT metadata_json FROM a9_sessions WHERE session_id = ?').get(id).metadata_json);
 
   describe('A: left column reads summaries only', () => {
-    it('getDirectorySummary and registry.directory() read no conversation bodies (events, checkpoints, turns)', () => {
+    it('getDirectorySummary and registry.directory() read no fact payloads or history rows (bounded event/run/task/approval aggregates only)', () => {
       registry.activate(b);
       sql = [];
       const summary = registry.getActive().runtime.getDirectorySummary();
