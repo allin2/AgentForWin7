@@ -91,16 +91,19 @@ describe('C2 setAgentStatus enforces the table fail-closed', () => {
     const observed: any[] = [];
     const pushes: string[] = [];
     const context: any = {
-      agentStatusModel: status, activeController: null, currentPendingApproval: null, currentPendingQuestion: null, activeLifecycle: null,
+      agentStatusModel: status,
+      session: { agentStatus: initial, activeController: null, currentPendingApproval: null, currentPendingQuestion: null, activeLifecycle: null },
       config: { agentStatusObserver: (t: any) => observed.push(t), onSnapshotChanged: (c: any) => pushes.push(c.reason), ...overrides },
       recordRuntimeDiagnostic: (code: string, error: any) => diagnostics.push([code, error]),
       Object, Error, String, Boolean,
     };
     const source = read('a9-agent-runtime.js');
-    const start = source.indexOf("  let agentStatus = 'idle';");
-    const end = source.indexOf('  function markCancelling()');
-    vm.runInNewContext(source.slice(start, end).replace("let agentStatus = 'idle';", `let agentStatus = ${JSON.stringify(initial)};`)
-      + '\nthis.set = setAgentStatus; this.get = () => agentStatus;', context);
+    const start = source.indexOf('  function notifySnapshotChanged(');
+    const end = source.indexOf('  function markCancelling(session)');
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    vm.runInNewContext(source.slice(start, end)
+      + '\nthis.set = (next, options) => setAgentStatus(session, next, options); this.get = () => session.agentStatus;', context);
     return { set: context.set as (n: string, o?: any) => void, get: context.get as () => string, diagnostics, observed, pushes, context };
   }
 
@@ -115,8 +118,8 @@ describe('C2 setAgentStatus enforces the table fail-closed', () => {
 
   test('an illegal transition throws, keeps the current status and records a diagnostic with the scene', () => {
     const h = harness('completed');
-    h.context.activeController = {};
-    h.context.currentPendingQuestion = { questionId: 'q' };
+    h.context.session.activeController = {};
+    h.context.session.currentPendingQuestion = { questionId: 'q' };
     let caught: any;
     try { h.set('cancelling'); } catch (error) { caught = error; }
     expect(caught.code).toBe('A9_AGENT_STATUS_TRANSITION_ILLEGAL');
@@ -167,11 +170,11 @@ describe('C2 setAgentStatus enforces the table fail-closed', () => {
 
   test('Stop/shutdown cannot turn an already-effective abort into an error, but the illegal edge stays diagnosed', () => {
     const source = read('a9-agent-runtime.js');
-    const start = source.indexOf('  function markCancelling()');
+    const start = source.indexOf('  function markCancelling(session)');
     const body = source.slice(start, source.indexOf('  function statusForConversationActivity', start));
     expect(body).toContain("error.code !== 'A9_AGENT_STATUS_TRANSITION_ILLEGAL'");
     expect(body).toContain('throw error');
-    expect((source.match(/setAgentStatus\('cancelling'\)/g) || [])).toHaveLength(1);
+    expect((source.match(/setAgentStatus\(session, 'cancelling'\)/g) || [])).toHaveLength(1);
   });
 });
 

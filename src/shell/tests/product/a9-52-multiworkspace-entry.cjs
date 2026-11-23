@@ -25,9 +25,16 @@ async function parent() {
   };
   const release = prompt => {
     const res = held.get(prompt); if (!res || res.destroyed) throw new Error('NO_HELD_REQUEST ' + prompt); held.delete(prompt);
-    const tool = prompt.endsWith('-SHELL') ? { name: 'shell', arguments: JSON.stringify({ command: `printf '%s' '${prompt}' > shell-result.txt; pwd` }) }
+    if (prompt.endsWith('-ASK-ANSWER')) {
+      send(res, { content: prompt + ' completed' });
+      return;
+    }
+    const tool = prompt.endsWith('-ASK') ? { name: 'ask_user', arguments: JSON.stringify({ prompt: `确认 ${prompt}` }) }
+      : prompt.endsWith('-SHELL') ? { name: 'shell', arguments: JSON.stringify({ command: `printf '%s' '${prompt}' > shell-result.txt; pwd` }) }
+      : prompt === 'A9-71-B-READ' ? { name: 'read', arguments: '{"path":"note.txt"}' }
       : { name: 'write', arguments: JSON.stringify({ path: 'result.txt', content: prompt }) };
-    send(res, { tool_calls: [{ index: 0, id: 'call-' + prompt, function: tool }] }, 'tool_calls');
+    const tools = prompt === 'A9-71-B-WRITE' ? [{ name: 'read', arguments: '{"path":"result.txt"}' }, tool] : [tool];
+    send(res, { tool_calls: tools.map((fn, index) => ({ index, id: `call-${prompt}-${index}`, function: fn })) }, 'tool_calls');
   };
   const server = http.createServer((req, res) => {
     if (req.method === 'GET') {
@@ -43,10 +50,19 @@ async function parent() {
           send(res, { tool_calls: [{ index: 0, id: 'probe', function: { name: 'probe_test_echo', arguments: '{"message":"probe_ok"}' } }] }, 'tool_calls'); return;
         }
         const prompt = data.messages.filter(item => item.role === 'user').pop().content;
-        const fact = { prompt, startedAt: Date.now(), endedAt: null }; report.requests.push(fact);
+        const fact = { prompt, startedAt: Date.now(), endedAt: null, tools: (data.tools || []).map(item => item.function.name) }; report.requests.push(fact);
         res.once('close', () => { fact.endedAt = Date.now(); if (held.get(prompt) === res) held.delete(prompt); });
         const lastUser = data.messages.map(item => item.role).lastIndexOf('user');
-        if (data.messages.slice(lastUser + 1).some(item => item.role === 'tool')) send(res, { content: prompt + ' completed' });
+        const tool = data.messages.slice(lastUser + 1).find(item => item.role === 'tool');
+        if (tool) {
+          if (prompt.endsWith('-ASK')) {
+            held.set(prompt + '-ANSWER', res);
+            res.once('close', () => { if (held.get(prompt + '-ANSWER') === res) held.delete(prompt + '-ANSWER'); });
+            return;
+          }
+          if (prompt === 'A9-71-B-READ') fact.readContent = String(tool.content).includes('preserve');
+          send(res, { content: prompt + ' completed' });
+        }
         else held.set(prompt, res);
       } catch (error) { report.providerError = error.message; res.writeHead(500); res.end('fixture failed'); }
     });
@@ -55,7 +71,8 @@ async function parent() {
   try {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const fixture = `http://127.0.0.1:${server.address().port}`;
-    for (const phase of (arg('geometry-only') ? ['geometry'] : ['first', 'restart'])) {
+    const phases = arg('same-workspace') ? ['same-workspace'] : arg('geometry-only') ? ['geometry'] : ['first', 'restart'];
+    for (const phase of phases) {
       const env = { ...process.env, WIN7AGENT_A9_DATAROOT: path.join(temporary, 'data'), WIN7AGENT_A9_ELECTRON_SQLITE: native };
       for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'WIN7AGENT_A9_WORKSPACE', 'WIN7AGENT_PORTABLE']) delete env[key];
       const log = fs.openSync(path.join(out, phase + '.log'), 'wx');
@@ -69,7 +86,9 @@ async function parent() {
       const detail = JSON.parse(fs.readFileSync(path.join(out, phase + '.json'), 'utf8'));
       report.phases.push({ phase, ...result, detail }); assert.strictEqual(result.code, 0, detail.error); assert.strictEqual(detail.status, 'PASS', detail.error);
     }
-    if (!arg('geometry-only')) {
+    if (arg('same-workspace')) {
+      assert.strictEqual(fs.readFileSync(path.join(a, 'result.txt'), 'utf8'), 'A9-71-A-WRITE');
+    } else if (!arg('geometry-only')) {
     assert.strictEqual(fs.readFileSync(path.join(b, 'result.txt'), 'utf8'), 'B-WRITE');
     assert.strictEqual(fs.readFileSync(path.join(a, 'result.txt'), 'utf8'), 'A-WRITE');
     assert.strictEqual(fs.readFileSync(path.join(a, 'shell-result.txt'), 'utf8'), 'A-SHELL');
@@ -112,7 +131,11 @@ async function child() {
   const click = id => evaluate(value => document.getElementById(value).click(), id);
   const input = value => evaluate(text => { const el = document.getElementById('task-prompt'); el.value = text; el.dispatchEvent(new Event('input', { bubbles: true })); }, value);
   const submit = async prompt => { await input(prompt); await until(() => evaluate(() => !document.getElementById('run-task').disabled), 'send enabled'); await click('run-task'); await until(async () => (await control('/facts')).held.includes(prompt), 'request ' + prompt); };
-  const check = async (name, run) => { const detail = await run(); report.checks.push({ name, status: 'PASS', detail }); };
+  const check = async (name, run) => {
+    const detail = await run();
+    report.checks.push({ name, status: 'PASS', detail });
+    return detail;
+  };
   // A9-52 inbox: another workspace is reached by clicking one of its inbox rows; the row must be enabled.
   const selectWorkspace = async id => {
     if ((await snapshot()).scope.workspaceId === id) return;
@@ -152,6 +175,11 @@ async function child() {
             const hit = el => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); };
             const list = document.getElementById('conversation-list'), filter = document.getElementById('conversation-filter'), add = document.getElementById('conversation-new');
             const rows = [...list.querySelectorAll('.conversation-row')];
+            const rowHits = rows.map(row => {
+              row.scrollIntoView({ block: 'nearest' });
+              const current = row.getAttribute('aria-current') === 'true';
+              return { current, disabled: row.disabled, buttonHit: hit(row), parentHit: hit(row.parentElement) };
+            });
             // Budget uses the taller two-line row (min 44px) even when only compact settled rows are rendered.
             const rowHeight = Math.max(44, ...rows.map(row => row.getBoundingClientRect().height));
             return { width: innerWidth, height: innerHeight, scrollWidth: document.documentElement.scrollWidth,
@@ -159,7 +187,9 @@ async function child() {
               rows: rows.length, rowHeight, listHeight: list.clientHeight,
               // One group head stays visible above the rows; each row also has a 2px list-item margin.
               rowCapacity: rowHeight ? Math.floor((list.clientHeight - 8 - (list.querySelector('.conversation-group-head, .conversation-group-toggle')?.getBoundingClientRect().height || 0)) / (rowHeight + 2)) : 0,
-              filterHit: hit(filter), newHit: hit(add), rowsHit: rows.every(row => { row.scrollIntoView({ block: 'nearest' }); return hit(row); }),
+              filterHit: hit(filter), newHit: hit(add),
+              // A9-56 puts the context menu hit target on the current, disabled row's list item.
+              rowsHit: rowHits.every(row => row.current && row.disabled ? row.parentHit : row.buttonHit), rowHits,
               // A9-56 (ADR-0324): the in-composer directory bar is removed; the header entry carries the directory.
               composerWorkspace: !document.getElementById('composer-workspace') };
           });
@@ -184,6 +214,152 @@ async function child() {
       await evaluate(() => { document.querySelector('input[name="a9-mode-choice"][value="read_only"]').checked = true; document.getElementById('a9-mode-apply').click(); });
       await until(async () => (await snapshot()).mode === 'read_only', 'geometry mode');
       await check('responsive_directory_and_composer', responsive);
+    } else if (phase === 'same-workspace') {
+      const selectConversation = async id => {
+        await evaluate(value => {
+          const row = [...document.querySelectorAll('#conversation-list .conversation-row')]
+            .find(item => item.dataset.conversationId === value);
+          if (!row || row.disabled) throw new Error('CONVERSATION_ROW_NOT_SELECTABLE');
+          row.click();
+        }, id);
+        await until(async () => (await snapshot()).activeConversationId === id, 'conversation selected');
+        await until(() => evaluate(value => [...document.querySelectorAll('#conversation-list .conversation-row')]
+          .some(row => row.dataset.conversationId === value && row.getAttribute('aria-current') === 'true'), id), 'conversation row current');
+      };
+      const applyMode = mode => evaluate(value => {
+        [...document.querySelectorAll('input[name="a9-mode-choice"]')].find(radio => radio.value === value).checked = true;
+        document.getElementById('a9-mode-apply').click();
+      }, mode);
+      const done = async () => ['completed', 'completed_with_warnings', 'blocked'].includes((await snapshot()).agentStatus);
+      const resultFile = path.join(temporary, 'A 中文', 'result.txt');
+      await applyMode('full_access');
+      await until(async () => (await snapshot()).mode === 'full_access', 'initial mode');
+      await evaluate(url => {
+        document.getElementById('a9-provider-url').value = url + '/v1';
+        document.getElementById('a9-provider-model').value = 'local-a971';
+        document.getElementById('a9-provider-apply').click();
+      }, fixture);
+      await until(async () => (await snapshot()).provider.probe?.classification === 'tool_calling', 'provider configured');
+      const archived = (await snapshot()).scope;
+      assert((await evaluate(scope => window.win7Agent.a9.forScope(scope).archiveConversation(scope.conversationId), archived)).ok);
+      await refresh();
+      const a = (await snapshot()).scope;
+      const b = await check('Q1_same_directory_opens_read_only_with_writer_link', async () => {
+        await submit('A9-71-A-WRITE');
+        await click('conversation-new');
+        await until(() => evaluate(id => [...document.querySelectorAll('.project-picker-item')]
+          .some(item => item.dataset.value === id), a.workspaceId), 'project picker current directory');
+        await evaluate(id => [...document.querySelectorAll('.project-picker-item')]
+          .find(item => item.dataset.value === id).click(), a.workspaceId);
+        await until(async () => (await snapshot()).activeConversationId !== a.conversationId, 'same-directory conversation created');
+        await until(() => evaluate(() => !document.getElementById('conversation-new-dialog').open), 'picker closed');
+        const s = await snapshot();
+        assert.strictEqual(s.scope.workspaceId, a.workspaceId);
+        assert.strictEqual(s.mode, 'read_only');
+        assert.strictEqual(s.writeSlot.conversationId, a.conversationId);
+        assert(await evaluate(() => !document.getElementById('write-slot-owner').hidden
+          && document.getElementById('cancel-task').hidden && document.getElementById('a9-mode-open').textContent.includes('只读并行')));
+        return s.scope;
+      });
+      await check('same_directory_sidebar_activates_live_rows_and_browses_archives', async () => {
+        await click('write-slot-owner');
+        await until(async () => (await snapshot()).activeConversationId === a.conversationId, 'write-slot owner selected');
+        await until(() => evaluate(id => [...document.querySelectorAll('#conversation-list .conversation-row')]
+          .some(row => row.dataset.conversationId === id && row.getAttribute('aria-current') === 'true'), a.conversationId), 'writer row current');
+        await until(() => evaluate(id => {
+          const panel = document.getElementById('browse-panel');
+          if (!panel.hidden) return true;
+          document.getElementById('conversation-archive-section').open = true;
+          [...document.querySelectorAll('#conversation-archive-list .conversation-row')]
+            .find(row => row.dataset.conversationId === id).click();
+          return !panel.hidden;
+        }, archived.conversationId), 'archived read-only panel');
+        assert.strictEqual((await snapshot()).activeConversationId, a.conversationId);
+        await selectConversation(b.conversationId);
+        assert(await evaluate(() => document.getElementById('browse-panel').hidden));
+        assert((await control('/facts')).held.includes('A9-71-A-WRITE'));
+      });
+      await check('overlapping_reader_reads_disk_and_cannot_write', async () => {
+        for (const prompt of ['A9-71-B-READ', 'A9-71-B-FORBIDDEN-WRITE']) {
+          await submit(prompt);
+          const facts = await control('/facts');
+          assert(facts.held.includes('A9-71-A-WRITE'));
+          const advertised = facts.requests.find(request => request.prompt === prompt).tools;
+          assert(advertised.includes('read'));
+          assert(!advertised.includes('write') && !advertised.includes('shell'));
+          assert.strictEqual((await snapshot()).accounting.activeRequests, 2);
+          await control('/release?prompt=' + prompt);
+          await until(done, prompt + ' terminal');
+        }
+        assert((await control('/facts')).requests.some(request => request.prompt === 'A9-71-B-READ' && request.readContent));
+        assert(!fs.existsSync(resultFile));
+      });
+      await check('stop_reader_preserves_writer', async () => {
+        await submit('A9-71-B-CANCEL');
+        await click('cancel-task');
+        await until(async () => (await snapshot()).agentStatus === 'cancelled', 'reader stopped');
+        assert((await control('/facts')).held.includes('A9-71-A-WRITE'));
+        await control('/release?prompt=A9-71-A-WRITE');
+        await until(async () => !(await snapshot()).writeSlot, 'writer released slot');
+        assert.strictEqual((await snapshot()).activeConversationId, b.conversationId);
+        assert.strictEqual(fs.readFileSync(resultFile, 'utf8'), 'A9-71-A-WRITE');
+      });
+      await check('Q2_read_only_conversation_becomes_writable_and_can_undo', async () => {
+        await click('a9-mode-open');
+        await applyMode('full_access');
+        await until(async () => (await snapshot()).mode === 'full_access', 'reader promoted by user');
+        await submit('A9-71-B-WRITE');
+        await control('/release?prompt=A9-71-B-WRITE');
+        await until(done, 'B write completed');
+        assert.strictEqual(fs.readFileSync(resultFile, 'utf8'), 'A9-71-B-WRITE');
+        const s = await snapshot();
+        const turn = s.conversation.find(fact => fact.requestPrompt === 'A9-71-B-WRITE');
+        const undone = await evaluate((scope, turnId) => window.win7Agent.a9.forScope(scope).undoTurn(turnId), b, turn.turnId);
+        assert(undone.ok && undone.outcome.errors.length === 0 && undone.outcome.restored.length === 1, JSON.stringify(undone));
+        assert.strictEqual(fs.readFileSync(resultFile, 'utf8'), 'A9-71-A-WRITE');
+      });
+      await check('question_replies_stay_with_their_conversation_during_switches', async () => {
+        await click('a9-mode-open');
+        await applyMode('read_only');
+        await until(async () => (await snapshot()).mode === 'read_only', 'reader mode');
+        const ask = async (scope, prompt) => {
+          await selectConversation(scope.conversationId);
+          await submit(prompt);
+          await control('/release?prompt=' + prompt);
+          await until(async () => (await snapshot()).pendingQuestion?.conversationId === scope.conversationId, prompt);
+        };
+        const reply = async (scope, prompt) => {
+          await selectConversation(scope.conversationId);
+          await until(() => evaluate(value => {
+            const card = document.getElementById('a9-question-card');
+            const input = card?.querySelector('textarea');
+            if (!input || input.disabled || !card.textContent.includes(value)) return false;
+            input.value = '确认';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            card.querySelector('.a9-question-actions button').click();
+            return true;
+          }, prompt), 'reply button enabled ' + prompt);
+          await until(async () => (await control('/facts')).held.includes(prompt + '-ANSWER'), 'reply reached model ' + prompt);
+        };
+        const askA = 'A9-71-A-ASK';
+        const askB = 'A9-71-B-ASK';
+        await ask(a, askA);
+        await ask(b, askB);
+        await reply(a, askA);
+        await reply(b, askB);
+        await control('/release?prompt=' + askA + '-ANSWER');
+        await until(async () => !(await snapshot()).writeSlot, 'A reply finished while B is running');
+        assert.strictEqual((await snapshot()).activeConversationId, b.conversationId);
+        assert.strictEqual((await snapshot()).agentStatus, 'running');
+        await control('/release?prompt=' + askB + '-ANSWER');
+        await until(done, 'B reply finished');
+        await selectConversation(a.conversationId);
+        assert.strictEqual((await snapshot()).pendingQuestion, undefined);
+        assert((await snapshot()).conversation.some(fact => fact.requestPrompt === askA && fact.outcome === 'completed'));
+        await selectConversation(b.conversationId);
+        assert.strictEqual((await snapshot()).pendingQuestion, undefined);
+        assert((await snapshot()).conversation.some(fact => fact.requestPrompt === askB && fact.outcome === 'completed'));
+      });
     } else if (phase === 'first') {
       await evaluate(() => { document.querySelector('input[name="a9-mode-choice"][value="full_access"]').checked = true; document.getElementById('a9-mode-apply').click(); });
       await until(async () => (await snapshot()).mode === 'full_access', 'mode');

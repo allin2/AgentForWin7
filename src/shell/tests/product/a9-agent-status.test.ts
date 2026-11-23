@@ -33,7 +33,7 @@ describe('A9 agent turn lifecycle vocabulary', () => {
   test('the runtime writes agentStatus only through setAgentStatus', () => {
     const source = fs.readFileSync(path.join(__dirname, '../../product/a9-agent-runtime.js'), 'utf8');
     const writes = source.split('\n').filter((line) => /\bagentStatus\s*=[^=]/.test(line)).map((line) => line.trim());
-    expect(writes).toEqual(["let agentStatus = 'idle';", 'agentStatus = next;']);
+    expect(writes).toEqual(['session.agentStatus = next;']);
   });
 });
 
@@ -87,11 +87,8 @@ describe('A9 agent turn lifecycle transition contract', () => {
   test('only durable resynchronization writes are marked resync in the runtime', () => {
     const source = fs.readFileSync(path.join(__dirname, '../../product/a9-agent-runtime.js'), 'utf8');
     const resyncs = source.split('\n').filter((line) => line.includes('resync: true')).map((line) => line.trim());
-    expect(resyncs).toEqual([
-      'setAgentStatus(statusForConversationActivity(activeConversation.activity), { resync: true });',
-      'setAgentStatus(statusForConversationActivity(record.activity), { resync: true });',
-      "setAgentStatus('needs_input', { resync: true });",
-    ]);
+    expect(source).toContain('agentStatus: statusForConversationActivity(record.activity)');
+    expect(resyncs).toEqual(["setAgentStatus(session, 'needs_input', { resync: true });"]);
   });
 });
 

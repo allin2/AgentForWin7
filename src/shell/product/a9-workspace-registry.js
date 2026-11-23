@@ -6,6 +6,11 @@ const crypto = require('crypto');
 const { reserveWorkdir, validateWorkdirName, pathOccupied, verifyWorkdir } = require('./a9-default-workdir');
 
 function failure(code, message) { return Object.assign(new Error(message), { code }); }
+// A9-72: identity checks must not project a conversation's history page.
+function activeConversationIdOf(runtime) {
+  return typeof runtime.getActiveConversationId === 'function'
+    ? runtime.getActiveConversationId() : runtime.getSnapshot({ conversationPage: true }).activeConversationId;
+}
 function pathKey(value) { return process.platform === 'win32' ? value.toLowerCase() : value; }
 function workspaceId(value) { return crypto.createHash('sha256').update(pathKey(value), 'utf8').digest('hex'); }
 // Windows persistence keys workspaces by a lowercased path; reopening from that key
@@ -67,13 +72,25 @@ function createA9WorkspaceRegistry(options) {
   let closingAll = false;
   const closing = new Set();
   const transferReservations = new Set();
-  const accounting = { maxConcurrentRequests: 2, activeRequests: 0, requests: 0, usageReports: 0, missingUsageReports: 0,
+  const accounting = { maxConcurrentRequests: 3, activeRequests: 0, requests: 0, usageReports: 0, missingUsageReports: 0,
     reportedTokens: { promptTokens: 0, completionTokens: 0, totalTokens: 0 } };
 
   let defaultRoot = null;
   let creatingDefault = false;
+  let persistenceReadyReported = false;
+  // A9-72: the reminder scheduler starts only once the state database is really open, so a launch
+  // without any workspace still creates no state file (F1).
+  function reportPersistenceReady() {
+    if (persistenceReadyReported || !persistenceOutcome || persistenceOutcome.status !== 'ready' || !config.onPersistenceReady) return;
+    persistenceReadyReported = true;
+    setImmediate(() => {
+      try { config.onPersistenceReady(); }
+      catch (error) { if (config.onDiagnostic) config.onDiagnostic({ code: 'A9_PERSISTENCE_READY_HOOK_FAILED', detail: String(error && error.code || error && error.message || 'unknown').slice(0, 120) }); }
+    });
+  }
   function initializePersistence() {
     if (!persistenceOutcome && config.openPersistence) persistenceOutcome = config.openPersistence();
+    reportPersistenceReady();
   }
   function manager() {
     initializePersistence();
@@ -107,7 +124,7 @@ function createA9WorkspaceRegistry(options) {
         if (!['sendStreamRequest', 'sendRequest'].includes(property)) return value.bind(receiver);
         return async (...args) => {
           if (accounting.activeRequests >= accounting.maxConcurrentRequests) {
-            throw failure('A9_MODEL_CONCURRENCY_LIMIT', '已有两个模型请求在执行，请稍后重试；队列将暂停。');
+            throw failure('A9_MODEL_CONCURRENCY_LIMIT', '已有三个模型请求在执行，请稍后重试；队列将暂停。');
           }
           accounting.activeRequests += 1;
           accounting.requests += 1;
@@ -154,13 +171,13 @@ function createA9WorkspaceRegistry(options) {
     return next;
   }
 
-  function transferPort(ownerId) {
+  function transferPort(ownerId, ownerConversationId) {
     function resolve(id) {
       const entry = entries.get(id);
       if (!entry || closing.has(id) || closingAll || providerChanging || !entry.runtime.getTransferWorkspace) return undefined;
       assertRuntimeAvailable(entry.runtime);
       if (admit(entry.workspaceRoot).workspaceId !== id) throw failure('A9_TRANSFER_REGISTRATION_CHANGED', '转移工作区身份已变化。');
-      const value = entry.runtime.getTransferWorkspace({ allowActive: id === ownerId });
+      const value = entry.runtime.getTransferWorkspace(id === ownerId ? { sourceConversationId: ownerConversationId } : {});
       if (value.workspaceId !== id) throw failure('A9_TRANSFER_REGISTRATION_CHANGED', '转移工作区身份不一致。');
       return value;
     }
@@ -171,10 +188,10 @@ function createA9WorkspaceRegistry(options) {
       }
     } };
   }
-  async function withTransferReservation(ownerId, ids, operation) {
+  async function withTransferReservation(ownerId, ownerConversationId, ids, operation) {
     if (!Array.isArray(ids) || ids.length !== 2 || new Set(ids).size !== 2 || !ids.includes(ownerId) ||
         ids.some(id => transferReservations.has(id))) throw failure('A9_TRANSFER_BUSY', '转移工作区正在使用。');
-    const port = transferPort(ownerId);
+    const port = transferPort(ownerId, ownerConversationId);
     if (ids.some(id => !port.resolve(id))) throw failure('A9_TRANSFER_UNREGISTERED', '请先打开源和目标两个工作区。');
     ids.forEach(id => transferReservations.add(id));
     try { return await operation(); } finally { ids.forEach(id => transferReservations.delete(id)); }
@@ -190,6 +207,7 @@ function createA9WorkspaceRegistry(options) {
         ...(initialWorkdir ? { initialWorkdir } : {}),
         openPersistence: (values, open) => {
           if (!persistenceOutcome) persistenceOutcome = open(values);
+          reportPersistenceReady();
           return persistenceOutcome;
         },
         wrapProvider,
@@ -198,8 +216,8 @@ function createA9WorkspaceRegistry(options) {
           if (transferReservations.has(next.workspaceId)) throw failure('A9_TRANSFER_BUSY', '文件配对转移正在执行。');
         },
         isTransferReserved: () => transferReservations.has(next.workspaceId),
-        transferWorkspaces: transferPort(next.workspaceId),
-        withTransferReservation: (ids, operation) => withTransferReservation(next.workspaceId, ids, operation),
+        transferWorkspaces: conversationId => transferPort(next.workspaceId, conversationId),
+        withTransferReservation: (conversationId, ids, operation) => withTransferReservation(next.workspaceId, conversationId, ids, operation),
         isProviderConfiguring: () => providerChanging,
         onSnapshotChanged: (change) => {
           if (typeof config.onSnapshotChanged === 'function') config.onSnapshotChanged({ ...change, workspaceId: next.workspaceId });
@@ -250,7 +268,7 @@ function createA9WorkspaceRegistry(options) {
       if (config.onActivate) config.onActivate(entry.workspaceRoot);
       activeId = entry.workspaceId;
       selectionClosed = false;
-      const conversationId = entry.runtime.getSnapshot({ conversationPage: true }).activeConversationId;
+      const conversationId = activeConversationIdOf(entry.runtime);
       if (mode !== undefined) entry.runtime.setMode(mode);
       return { runtime: entry.runtime, scope: { workspaceId: entry.workspaceId, conversationId }, workdir: entry.runtime.getWorkdirInfo() };
     } finally { creatingDefault = false; }
@@ -292,8 +310,7 @@ function createA9WorkspaceRegistry(options) {
       assertWorkdirIdle(entry, scope.conversationId, target);
       const next = admit(target, operation === 'rename' ? { origin: 'auto' } : undefined, entry.workspaceId);
       targetEntry = entries.get(next.workspaceId);
-      if (targetEntry && targetEntry !== entry) assertWorkdirIdle(targetEntry,
-        targetEntry.runtime.getSnapshot({ conversationPage: true }).activeConversationId);
+      if (targetEntry && targetEntry !== entry) assertWorkdirIdle(targetEntry, activeConversationIdOf(targetEntry.runtime));
       const cleanup = await runtime.shutdown({ cancelPending: true });
       if (cleanup && ((cleanup.unresolved || []).length || (cleanup.leftToSystem || []).length)) throw failure('A9_WORKSPACE_CLEANUP_UNCONFIRMED', '工作区关闭未确认。');
       entries.delete(entry.workspaceId); closed = true;
@@ -347,24 +364,72 @@ function createA9WorkspaceRegistry(options) {
       }
     }
     for (const entry of entries.values()) paths.set(entry.workspaceId, entry.workspaceRoot);
+    const liveStatuses = ['running', 'cancelling', 'needs_approval', 'needs_input'];
+    const liveStatus = (activity) => activity === 'waiting_approval' ? 'needs_approval'
+      : activity === 'waiting_input' ? 'needs_input' : activity;
     return Array.from(paths, ([id, workspace]) => {
       const entry = entries.get(id);
-      const snapshot = entry && entry.runtime.getSnapshot({ conversationPage: true });
+      // A9-72: the left column reads bounded summaries only. Runtimes without a summary
+      // (restricted or fake) keep the previous full-snapshot path.
+      const snapshot = entry && (typeof entry.runtime.getDirectorySummary === 'function'
+        ? entry.runtime.getDirectorySummary() : entry.runtime.getSnapshot({ conversationPage: true }));
+      const activeList = snapshot ? (snapshot.conversations || []).filter(item => item.state === 'active') : [];
+      const liveItem = activeList.find(item => liveStatuses.includes(liveStatus(item.activity)));
+      const status = snapshot
+        ? (liveStatuses.includes(snapshot.agentStatus)
+          ? snapshot.agentStatus
+          : liveItem ? liveStatus(liveItem.activity) : snapshot.agentStatus || snapshot.status)
+        : 'closed';
       return { workspaceId: id, workspaceRoot: workspace, displayName: path.basename(workspace),
         ...(snapshot && snapshot.workdir ? { workdir: snapshot.workdir } : {}),
         opened: Boolean(entry), active: id === activeId,
-        status: snapshot ? snapshot.agentStatus || snapshot.status : 'closed',
+        status,
         activeConversationId: snapshot && snapshot.activeConversationId,
-        canSwitch: snapshot ? Boolean(snapshot.conversationControls && snapshot.conversationControls.canSwitch) : true,
+        canSwitch: snapshot ? Boolean(snapshot.conversationControls?.canActivate ?? snapshot.conversationControls?.canSwitch) : true,
+        ...(snapshot && snapshot.writeSlot ? { writeSlot: snapshot.writeSlot } : {}),
         // Bounded summaries for the cross-workspace inbox; full facts stay behind scoped requests.
-        conversations: snapshot ? (snapshot.conversations || []).filter(item => item.state === 'active').slice(0, 32)
-          .map(item => ({ sessionId: item.sessionId, title: item.title, activity: item.activity, updatedAt: item.updatedAt,
+        conversations: activeList.slice(0, 32)
+          .map(item => ({ sessionId: item.sessionId, title: item.title,
+            activity: item.sessionId === snapshot.activeConversationId ? snapshot.agentStatus || item.activity : item.activity,
+            updatedAt: item.updatedAt,
             settledAt: item.settledAt, lastVisitedAt: item.lastVisitedAt,
             lastCompletedAt: item.lastCompletedAt, lastActivityAt: item.lastActivityAt,
-            hasDraft: item.hasDraft === true })) : [],
+            hasDraft: item.hasDraft === true,
+            ...(item.reminder ? { reminder: item.reminder } : {}),
+            ...(item.attentionKey ? { attentionKey: item.attentionKey } : {}),
+            ...(item.effectiveMode ? { effectiveMode: item.effectiveMode } : {}),
+            ...(item.holdsWriteSlot ? { holdsWriteSlot: true } : {}) })),
       };
     });
   }
+
+  // A9-74 (ADR-0358): reminders live in the shared state database, so they are found even when
+  // the conversation's workspace is not resident (for example after a restart).
+  function reminderRecords() {
+    initializePersistence();
+    if (!persistenceOutcome || persistenceOutcome.status !== 'ready') return [];
+    return persistenceOutcome.manager.listConversationReminders();
+  }
+  function displayRootOf(workspace) {
+    if (!displayRoots.has(workspace)) displayRoots.set(workspace, displayCasing(workspace));
+    return displayRoots.get(workspace);
+  }
+  /** Due, unacknowledged reminders from every workspace, newest first and bounded. */
+  function dueReminders() {
+    return reminderRecords().filter(item => item.reminder.status === 'due')
+      .sort((a, b) => String(b.reminder.firedAt).localeCompare(String(a.reminder.firedAt))).slice(0, 50)
+      .map(item => {
+        const root = displayRootOf(item.workspacePath);
+        return { workspaceId: workspaceId(item.workspacePath), workspaceRoot: root, displayName: path.basename(root),
+          sessionId: item.sessionId, title: item.title,
+          reminder: { id: item.reminder.id, dueAt: item.reminder.dueAt, firedAt: item.reminder.firedAt } };
+      });
+  }
+  function describeWorkspace(workspacePath) {
+    return { workspaceId: workspaceId(workspacePath), displayName: path.basename(displayRootOf(workspacePath)) };
+  }
+  function markReminderDue(sessionId, reminderId, now) { return manager().markConversationReminderDue(sessionId, reminderId, now); }
+  function markReminderNotified(sessionId, reminderId, now) { return manager().markConversationReminderNotified(sessionId, reminderId, now); }
 
   function resolve(scope) {
     const entry = entries.get(scope && scope.workspaceId);
@@ -373,8 +438,7 @@ function createA9WorkspaceRegistry(options) {
     }
     // Revalidate aliases and shared Git identity before any scoped operation.
     if (admit(entry.workspaceRoot).workspaceId !== entry.workspaceId) throw failure('A9_SCOPE_STALE', '工作区目录身份已变化。');
-    const snapshot = entry.runtime.getSnapshot({ conversationPage: true });
-    if (snapshot.activeConversationId !== scope.conversationId) throw failure('A9_SCOPE_STALE', '对话目标已变化，请刷新后重试。');
+    if (activeConversationIdOf(entry.runtime) !== scope.conversationId) throw failure('A9_SCOPE_STALE', '对话目标已变化，请刷新后重试。');
     return entry.runtime;
   }
 
@@ -414,8 +478,9 @@ function createA9WorkspaceRegistry(options) {
   async function configureProvider(runtime, values) {
     if (transferReservations.size) throw failure('A9_TRANSFER_BUSY', '文件转移完成或停止后才能更改模型配置。');
     assertExecutionAllowed();
-    if (Array.from(entries.values()).some(entry => entry.runtime.canLeaveWorkspace && !entry.runtime.canLeaveWorkspace().allowed)) {
-      throw failure('A9_PROVIDER_RECONFIGURE_BUSY', '请先完成或停止所有工作区任务、队列及后台进程，再修改全应用模型配置。');
+    if (Array.from(entries.values()).some(entry => entry.runtime.canLeaveWorkspace && !entry.runtime.canLeaveWorkspace().allowed)
+      || (persistenceOutcome?.status === 'ready' && persistenceOutcome.manager.listPendingQuestionConversationIds().length)) {
+      throw failure('A9_PROVIDER_RECONFIGURE_BUSY', '请先处理所有工作区的待答问询，并完成或停止任务、队列及后台进程，再修改全应用模型配置。');
     }
     providerChanging = true;
     try { return await runtime.configureProvider(values); }
@@ -468,7 +533,8 @@ function createA9WorkspaceRegistry(options) {
     } finally { closingAll = false; }
   }
 
-  return { admit, open, activate, startDefaultConversation, getComposerMaxChars, changeWorkdir, resolve, resolveWorkdirLinkScope, resolveInboxScope, assertRuntimeAvailable, directory, configureProvider, close, shutdown,
+  return { reminderRecords, dueReminders, describeWorkspace, markReminderDue, markReminderNotified,
+    admit, open, activate, startDefaultConversation, getComposerMaxChars, changeWorkdir, resolve, resolveWorkdirLinkScope, resolveInboxScope, assertRuntimeAvailable, directory, configureProvider, close, shutdown,
     getActive: () => entries.get(activeId) || null,
     getById: id => entries.get(id) || null,
     get size() { return entries.size; },

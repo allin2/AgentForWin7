@@ -110,7 +110,7 @@ describe('A9 unified desktop workbench contract', () => {
     expect(script).toContain("snapshot.provider.probe.classification === 'tool_calling'");
     expect(script).not.toContain('api.submitTask');
     expect(script).toContain('activeManagedProcesses(snapshot)');
-    expect(script).toContain('snapshot.controls && snapshot.controls.canStop');
+    expect(script).toContain('canStopConversation(snapshot)');
     expect(script).toContain("stopKind === 'turn' ? '停止任务' : stopKind === 'managed_process' ? '停止后台进程' : '停止'");
     expect(script).toContain('应用不会发送终止信号');
     expect(script).toContain('function renderConversation(snapshot)');
@@ -435,10 +435,11 @@ describe('A9 unified desktop workbench contract', () => {
     };
     const ready = { status: 'ready', mode: 'read_only', agentStatus: 'running',
       provider: { configured: true, probe: { classification: 'tool_calling' } } };
-    const context: any = { root: { win7AgentComposerController: require('../../product/renderer/a9-composer-controller') }, renderQueue: () => {}, state: { snapshot: ready, running: true }, el: node,
+    const context: any = { root: { win7AgentComposerController: require('../../product/renderer/a9-composer-controller') }, renderQueue: () => {},
+      state: { snapshot: ready, running: true, queueUpdates: new Set() }, el: node,
       text: (id: string, value: string) => { node(id).textContent = value; },
       SUPPORTED_MODES: new Set(['read_only', 'full_access']), activeManagedProcesses: () => [], runtimeDiagnostic: () => 'restricted' };
-    const source = script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function activeManagedProcesses('))
+    const source = script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function renderManagedProcesses('))
       + script.slice(script.indexOf('  function syncComposer('), script.indexOf('  function resizeComposer('));
     vm.runInNewContext(source + ';this.sync = syncComposer;this.sendable = canSubmit;', context);
     context.sync();
@@ -471,11 +472,11 @@ describe('A9 unified desktop workbench contract', () => {
     const ready = { status: 'ready', mode: 'full_access', agentStatus: 'idle', activeConversationId: 'c1',
       provider: { configured: true, probe: { classification: 'tool_calling' } } };
     const context: any = { root: { win7AgentComposerController: require('../../product/renderer/a9-composer-controller') }, renderQueue: () => {},
-      state: { snapshot: ready, running: false, activeConversationId: 'c1', draftTimer: null }, el: node,
+      state: { snapshot: ready, running: false, activeConversationId: 'c1', draftTimer: null, queueUpdates: new Set() }, el: node,
       text: (id: string, value: string) => { node(id).textContent = value; }, a9: { saveDraft: jest.fn() }, resizeComposer: () => {},
       SUPPORTED_MODES: new Set(['read_only', 'full_access']), activeManagedProcesses: () => [], runtimeDiagnostic: () => 'restricted' };
     const next = (marker: string) => { const start = script.indexOf(marker); return script.slice(start, script.indexOf('\n  function ', start + marker.length) + 1); };
-    const source = script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function activeManagedProcesses('))
+    const source = script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function renderManagedProcesses('))
       + script.slice(script.indexOf('  function syncComposer('), script.indexOf('  function resizeComposer('))
       + next('  function hydrateDraft(')
       + script.slice(script.indexOf('  async function saveDraftNow('), script.indexOf('  function scheduleDraftSave('));
@@ -487,7 +488,7 @@ describe('A9 unified desktop workbench contract', () => {
     expect(script).not.toContain('当前工作区已就绪。高影响操作会在执行前显示精确目标并请求批准。');
     for (const [patch, message] of [
       [{ provider: { configured: false } }, 'Provider 尚未配置'],
-      [{ pendingApproval: {} }, '先处理当前绑定审批'],
+      [{ pendingApproval: {} }, '请先处理当前对话的审批'],
       [{ pendingQuestion: {} }, '先回答或取消当前问题'],
       [{ status: 'diagnostics' }, 'Runtime 初始化受限'],
       [{ mode: 'needs_selection' }, '先为当前工作区明确选择'],
@@ -638,7 +639,7 @@ describe('A9 unified desktop workbench contract', () => {
       const state: any = {
         eventMaxId: 0, eventsTruncated: false, eventsError: '', eventsLoading: false,
         localRequest: null, conversationSignature: null, renderedConversationId: 'conversation-a',
-        streamDom: new Map(), turnEvents: new Map(), turnIdToFactTask: new Map(),
+        streamDom: new Map(), turnEvents: new Map(), turnIdToFactTask: new Map(), continuingTasks: new Map(),
         inspectorEvents: new Map(), releasedEventCount: 0,
         activeTurnId: null, truncatedNote: null, streamFollow: false,
       };
@@ -712,7 +713,7 @@ describe('A9 unified desktop workbench contract', () => {
         conversationSignature: null, renderedConversationId: 'c', streamDom: new Map(), turnEvents,
         inspectorEvents: new Map(), releasedEventCount: 0,
         turnIdToFactTask: new Map(), activeTurnId: 'turn-live', truncatedNote: null, streamFollow: false,
-        running: true, runningItems: new Set(), liveModelPreview: preview,
+        running: true, runningItems: new Set(), liveModelPreview: preview, continuingTasks: new Map(),
       };
       const context: any = {
         state, document, Date, Map, Set, Array, String, JSON, Number,
@@ -1386,22 +1387,22 @@ describe('A9 unified desktop workbench contract', () => {
       workspaces: [
         { workspaceId: a, workspaceRoot: 'C:\\work\\alpha', displayName: 'alpha', opened: true, active: true, status: 'running', activeConversationId: 's1', canSwitch: true, conversations: [] },
         { workspaceId: b, workspaceRoot: 'C:\\work\\beta', displayName: 'beta', opened: true, active: false, status: 'needs_approval', activeConversationId: 'b1', canSwitch: false,
-          conversations: [{ sessionId: 'b1', title: '待审批对话', activity: 'idle', updatedAt: '2026-11-07T08:00:00.000Z', hasDraft: false },
+          conversations: [{ sessionId: 'b1', title: '待审批对话', activity: 'needs_approval', updatedAt: '2026-11-07T08:00:00.000Z', hasDraft: false },
             { sessionId: 'b2', title: '另一对话', activity: 'idle', updatedAt: '2026-11-07T07:00:00.000Z', hasDraft: true, lastActivityAt: eightDaysAgo }] },
       ],
     };
     context.renderDirectory(snapshot);
     const list = h.nodes.get('conversation-list')!;
     const heads = list.children.filter((c) => c.classList.contains('conversation-group-head'));
-    expect(heads.map((head) => head.textContent)).toEqual(['活跃3', '已结束1']);
+    expect(heads.map((head) => head.textContent)).toEqual(['活跃2', '运行中1', '已结束1']);
     const rows = list.children.filter((c) => !c.classList.contains('conversation-group-head')).map((li) => li.children[0]);
-    // 需要处理的排在运行中前面；有草稿的对话保持在活跃组；已结束组默认折叠。
+    // A9-72（FR-02）：未置顶的运行中对话单独进入“运行中”组；待审批留在活跃组最前；已结束组默认折叠。
     expect(rows.map((row: any) => String(row.getAttribute('aria-label')).split('，').slice(0, 3).join('，'))).toEqual([
-      '待审批对话，beta，待审批', '运行中对话，alpha，运行中', '另一对话，beta，空闲']);
-    expect(rows[1].getAttribute('aria-current')).toBe('true');
+      '待审批对话，beta，待审批', '另一对话，beta，空闲', '运行中对话，alpha，运行中']);
+    expect(rows[2].getAttribute('aria-current')).toBe('true');
     // beta 有任务未结束：可回到它绑定的对话，不能切到同工作区的其他对话。
     expect(rows[0].disabled).toBe(false);
-    expect(rows[2].disabled).toBe(true);
+    expect(rows[1].disabled).toBe(true);
     rows[0].fire('click');
     expect(activateWorkspace).toHaveBeenCalledWith({ workspaceId: b, conversationId: 'b1' });
     expect(h.nodes.get('conversation-archive-count')!.textContent).toBe('1');
@@ -1433,10 +1434,21 @@ describe('A9 unified desktop workbench contract', () => {
       if (response instanceof Error) throw response;
       return response || { ok: true };
     });
+    // A9-72：提醒方法多带一个参数（dueAt 或 reminderId），记录为第 4 项，不改变原有三项调用记录的形状。
+    const reminderMethod = (name: string, scope: any) => jest.fn(async (conversationId: string, argument: string) => {
+      calls.push([name, { ...scope }, conversationId, argument] as any);
+      const response = responses[name];
+      if (response instanceof Error) throw response;
+      return response || { ok: true };
+    });
     const forScope = jest.fn((scope: any) => ({
       settleConversation: method('settle', scope),
       reopenConversation: method('reopen', scope),
       visitConversation: method('visit', scope),
+      setConversationReminder: reminderMethod('remind.set', scope),
+      cancelConversationReminder: reminderMethod('remind.cancel', scope),
+      acknowledgeConversationReminder: reminderMethod('remind.ack', scope),
+      wakeConversation: reminderMethod('remind.wake', scope),
     }));
     const warn = jest.fn();
     const rootListeners: Record<string, Array<(event?: any) => void>> = {};
@@ -1458,6 +1470,7 @@ describe('A9 unified desktop workbench contract', () => {
         },
         console: { warn },
         innerWidth: 1366, innerHeight: 768,
+        win7AgentInboxModel: require('../../product/renderer/a9-inbox-model'),
         addEventListener: (type: string, handler: (event?: any) => void) => { (rootListeners[type] ||= []).push(handler); },
         ...inboxTimers(),
       },
@@ -1514,7 +1527,7 @@ describe('A9 unified desktop workbench contract', () => {
         { workspaceId: a, workspaceRoot: 'C:\\work\\alpha', displayName: 'alpha', opened: true, status: 'running', activeConversationId: 'a1', canSwitch: true, conversations: [] },
         { workspaceId: b, workspaceRoot: 'C:\\work\\beta', displayName: 'beta', opened: true, status: 'needs_input', activeConversationId: 'b1', canSwitch: false,
           conversations: [
-            { sessionId: 'b1', title: '待回答', activity: 'idle', updatedAt: iso(0), lastActivityAt: iso(0) },
+            { sessionId: 'b1', title: '待回答', activity: 'needs_input', updatedAt: iso(0), lastActivityAt: iso(0) },
             { sessionId: 'b2', title: '后台空闲', activity: 'idle', updatedAt: iso(DAY), lastActivityAt: iso(DAY), lastCompletedAt: iso(DAY) },
             { sessionId: 'b3', title: '后台已结束', activity: 'idle', updatedAt: iso(2 * DAY), lastActivityAt: iso(9 * DAY) },
           ] },
@@ -1546,7 +1559,7 @@ describe('A9 unified desktop workbench contract', () => {
     const buckets = Object.fromEntries(context.classify(items, now).map((x: any) => [x.sessionId, x.bucket]));
     expect(buckets).toEqual({
       'pinned-settled': 'pinned', 'pinned-old': 'pinned',
-      'live-running': 'active', 'live-needs_approval': 'active', 'live-needs_input': 'active', 'live-failed': 'active', 'live-interrupted': 'active',
+      'live-running': 'running', 'live-needs_approval': 'active', 'live-needs_input': 'active', 'live-failed': 'active', 'live-interrupted': 'active',
       'draft-old': 'active', 'draft-settled': 'settled', manual: 'settled',
       almost: 'active', exact: 'settled', unknown: 'active', fresh: 'active',
     });
@@ -1616,7 +1629,7 @@ describe('A9 unified desktop workbench contract', () => {
     const { a, b, snapshot } = inboxSnapshot();
     t.context.state.inboxSettledOpen = true;
     t.render(snapshot);
-    expect(t.groups()).toEqual({ 活跃: ['b1', 'a1', 'b2', 'a2'], 已结束: ['a3', 'b3'] });
+    expect(t.groups()).toEqual({ 活跃: ['b1', 'b2', 'a2'], 运行中: ['a1'], 已结束: ['a3', 'b3'] });
     // ADR-0324 替代 A9-54 §3.4 悬停入口：行内不再有快捷按钮，左键只切换。
     for (const id of ['b1', 'a1', 'b2', 'a2', 'a3', 'b3']) expect(t.actions(id)).toEqual([]);
     expect(script).not.toContain('conversation-row-actions');
@@ -1815,6 +1828,9 @@ describe('A9 unified desktop workbench contract', () => {
     expect(t.menu().style).toEqual(expect.objectContaining({ left: '28px', top: '60px' }));
     expect(t.h.document.activeElement).toBe(t.pinItem());
     const key = (name: string) => t.menu().fire('keydown', t.event({ key: name }));
+    // A9-72：菜单在“置顶”和“结束对话”之间新增“稍后提醒…”，方向键循环顺序随之多一项。
+    key('ArrowDown');
+    expect(t.h.document.activeElement).toBe(t.el('conversation-row-menu-remind'));
     key('ArrowDown');
     expect(t.h.document.activeElement).toBe(t.lifecycleItem());
     key('ArrowDown');
@@ -2022,7 +2038,7 @@ describe('A9 unified desktop workbench contract', () => {
     t.state.defaultConversationPending = true;
     t.state.activeConversationId = null;
     t.state.snapshot = null;
-    const functions = script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function activeManagedProcesses('))
+    const functions = script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function renderManagedProcesses('))
       + script.slice(script.indexOf('  function syncComposer('), script.indexOf('  function resizeComposer('))
       + script.slice(script.indexOf('  async function saveDraftNow('), script.indexOf('  async function runConversationOperation('));
     vm.runInNewContext(functions + ';this.sync = syncComposer;this.sendable = canSubmit;this.save = saveDraftNow;this.schedule = scheduleDraftSave;', t.context);
@@ -2079,7 +2095,7 @@ describe('A9 unified desktop workbench contract', () => {
     expect(script).toContain("response = await api.a9.startDefaultConversation(prompt, DEFAULT_CONVERSATION_MODE);");
     expect(script).toContain("const DEFAULT_CONVERSATION_MODE = 'full_access';");
     // 常规快照渲染仍按各工作区自己的模式显示，并清掉发送前提示。
-    expect(script).toContain("modeButton.textContent = `权限：${modeLabel(snapshot.mode)}`;\n    modeButton.title = '';");
+    expect(script).toContain("'只读并行' : modeLabel(snapshot.mode)}`;\n    modeButton.title = '';");
   });
 
   it('A9-55 ordinary workspace without workdir metadata hides directory management', () => {
@@ -2208,6 +2224,486 @@ describe('A9 unified desktop workbench contract', () => {
     expect(questionCss).toMatch(/\.a9-question-card\s*\{[^}]*max-height:\s*min\(300px, 44vh\)[^}]*overflow-y:\s*auto/);
   });
 
+  // ===== A9-74 (ADR-0358): 收件箱分组、提醒菜单、定位卡片、写槽位徽标、通知列表 =====
+  function reminderSnapshot(extra: any = {}) {
+    const a = 'a'.repeat(64);
+    const b = 'b'.repeat(64);
+    const now = Date.now();
+    const iso = (ms: number) => new Date(now - ms).toISOString();
+    const inFuture = (ms: number) => new Date(now + ms).toISOString();
+    const snapshot: any = {
+      status: 'ready', workspaceRoot: 'C:\\work\\alpha', scope: { workspaceId: a, conversationId: 'a1' },
+      activeConversationId: 'a1', agentStatus: 'idle', conversationControls: { canSwitch: true, canActivate: true, maxActive: 16 },
+      conversations: [
+        { sessionId: 'a1', title: '当前', state: 'active', activity: 'idle', updatedAt: iso(0), lastActivityAt: iso(0) },
+        { sessionId: 'a2', title: '稍后看', state: 'active', activity: 'idle', updatedAt: iso(DAY), lastActivityAt: iso(DAY),
+          reminder: { version: 1, id: 'rem-a2', status: 'pending', dueAt: inFuture(3600_000), createdAt: iso(1000), firedAt: null, notifiedAt: null } },
+        { sessionId: 'a3', title: '跑着', state: 'active', activity: 'running', updatedAt: iso(1000), lastActivityAt: iso(1000) },
+        { sessionId: 'a4', title: '空闲', state: 'active', activity: 'idle', updatedAt: iso(DAY), lastActivityAt: iso(DAY) },
+      ],
+      workspaces: [
+        { workspaceId: a, workspaceRoot: 'C:\\work\\alpha', displayName: 'alpha', opened: true, status: 'idle', activeConversationId: 'a1', canSwitch: true, conversations: [] },
+        { workspaceId: b, workspaceRoot: 'C:\\work\\beta', displayName: 'beta', opened: true, status: 'needs_approval', activeConversationId: 'b1', canSwitch: false,
+          conversations: [
+            { sessionId: 'b1', title: '待审批', activity: 'needs_approval', updatedAt: iso(0), lastActivityAt: iso(0) },
+            { sessionId: 'b2', title: '后台跑', activity: 'running', updatedAt: iso(1000), lastActivityAt: iso(1000) },
+          ] },
+      ],
+      ...extra,
+    };
+    return { a, b, snapshot, iso, inFuture };
+  }
+
+  it('A9-72 default view is the cross-workspace inbox: pinned/active/running/snoozed/settled, running open, snoozed folded with its nearest due time', () => {
+    const t = createInboxHarness();
+    t.context.loadInboxPrefs();
+    const { snapshot } = reminderSnapshot();
+    t.render(snapshot);
+    expect(t.context.state.inboxView).toBe('inbox');
+    const heads = t.h.nodes.get('conversation-list')!.children.filter((c: any) => c.classList.contains('conversation-group-head')).map((head: any) => head.textContent);
+    expect(heads[0]).toBe('活跃3');
+    expect(heads[1]).toMatch(/^运行中2/);
+    expect(heads[2]).toMatch(/^稍后提醒1最近 /);
+    // 稍后提醒默认折叠：行不显示；运行中默认展开。
+    expect(t.groups()['稍后提醒']).toBeUndefined();
+    expect(Object.keys(t.groups())[1]).toMatch(/^运行中/);
+    expect(t.groups().活跃).toEqual(['b1', 'a1', 'a4']);
+  });
+
+  it('A9-72 group fold state and arrangement are remembered across restarts and unreadable preferences fall back to defaults', () => {
+    const first = createInboxHarness();
+    first.context.loadInboxPrefs();
+    const { snapshot } = reminderSnapshot();
+    first.render(snapshot);
+    const toggle = (t: any, label: string) => t.h.nodes.get('conversation-list')!.children
+      .find((c: any) => c.classList.contains('conversation-group-head') && c.textContent.startsWith(label)).children[0];
+    toggle(first, '稍后提醒').fire('click');
+    const snoozedKey = (t: any) => Object.keys(t.groups()).find((name) => name.startsWith('稍后提醒'));
+    expect(snoozedKey(first)).toBeDefined();
+    expect(first.groups()[snoozedKey(first)!]).toEqual(['a2']);
+    expect(JSON.parse(first.storage.get('a9.inboxOpen.v1')!)).toEqual({ snoozed: true });
+    first.context.setInboxView('workspace');
+    expect(first.storage.get('a9.inboxView.v1')).toBe('workspace');
+    const second = createInboxHarness();
+    for (const [key, value] of first.storage) second.storage.set(key, value);
+    second.context.loadInboxPrefs();
+    expect(second.context.state.inboxView).toBe('workspace');
+    expect(second.context.state.inboxOpen).toEqual({ snoozed: true });
+    const broken = createInboxHarness();
+    broken.storage.set('a9.inboxView.v1', '???'); broken.storage.set('a9.inboxOpen.v1', '{bad');
+    broken.context.loadInboxPrefs();
+    expect(broken.context.state.inboxView).toBe('inbox');
+    expect(broken.context.state.inboxOpen).toEqual({});
+  });
+
+  it('A9-72 workspace arrangement shows one collapsible group per directory with its pending count and a new-conversation button', () => {
+    const t = createInboxHarness();
+    t.context.loadInboxPrefs();
+    const { a, b, snapshot } = reminderSnapshot();
+    t.context.setInboxView('workspace');
+    t.render(snapshot);
+    const heads = () => t.h.nodes.get('conversation-list')!.children.filter((c: any) => c.classList.contains('workspace-group'));
+    // 有待处理的目录排在前面，折叠后仍显示待处理数与运行数。
+    expect(heads().map((head: any) => head.dataset.workspaceId)).toEqual([b, a]);
+    const beta = heads()[0];
+    const badge: any = beta.children.find((child: any) => child.className === 'conversation-group-attention');
+    expect(badge.textContent).toBe('待处理 1');
+    expect((beta.children.find((child: any) => child.className === 'conversation-group-running') as any).textContent).toBe('运行中 1');
+    expect(t.groups().beta === undefined).toBe(true);
+    beta.children[0].fire('click');
+    const collapsed = heads()[0];
+    expect(collapsed.children[0].getAttribute('aria-expanded')).toBe('false');
+    expect(collapsed.children.some((child: any) => child.className === 'conversation-group-attention')).toBe(true);
+    expect(JSON.parse(t.storage.get('a9.inboxOpen.v1')!)[`ws:${b}`]).toBe(false);
+    const create: any = heads()[0].children.find((child: any) => child.className === 'conversation-group-new');
+    create.fire('click');
+    expect(t.context.activateWorkspace).toHaveBeenCalledWith({ workspaceId: b, createConversation: true });
+    // 回到收件箱排列：行与分组恢复，且不触发任何切换。
+    t.context.setInboxView('inbox');
+    expect(t.h.nodes.get('conversation-list')!.children.some((c: any) => c.classList.contains('workspace-group'))).toBe(false);
+    expect(t.context.switchConversation).not.toHaveBeenCalled();
+  });
+
+  it('A9-72 switching the arrangement keeps the current conversation, the unsent draft and the focused row', () => {
+    const t = createInboxHarness();
+    t.context.loadInboxPrefs();
+    const { a, snapshot } = reminderSnapshot();
+    t.render(snapshot);
+    const draft = t.el('a9-prompt');
+    draft.value = '还没发送的草稿';
+    t.row('a1').children[0].focus();
+    t.context.setInboxView('workspace');
+    // 当前行按钮禁用时，焦点回到同身份新行的 <li>；否则回到新按钮：两者都属于 a1 这一行。
+    expect([t.row('a1'), t.row('a1').children[0]]).toContain(t.h.document.activeElement);
+    expect(a).toHaveLength(64);
+    expect(draft.value).toBe('还没发送的草稿');
+    expect(t.context.state.snapshot.activeConversationId).toBe('a1');
+    expect(t.context.switchConversation).not.toHaveBeenCalled();
+    expect(t.context.activateWorkspace).not.toHaveBeenCalled();
+    // 后台对话从运行中回到活跃：当前对话、草稿、焦点都不变。
+    const idle = { ...snapshot, conversations: snapshot.conversations.map((item: any) => item.sessionId === 'a3' ? { ...item, activity: 'idle' } : item) };
+    t.render(idle);
+    expect([t.row('a1'), t.row('a1').children[0]]).toContain(t.h.document.activeElement);
+    expect(draft.value).toBe('还没发送的草稿');
+    expect(t.context.state.snapshot.activeConversationId).toBe('a1');
+  });
+
+  it('A9-72 a pending reminder moves the conversation into 稍后提醒 with its due time; opening it keeps the reminder; approvals stay active', () => {
+    const t = createInboxHarness();
+    t.context.loadInboxPrefs();
+    t.context.state.inboxOpen = { snoozed: true };
+    const { snapshot, inFuture, a } = reminderSnapshot();
+    t.render(snapshot);
+    expect(t.groups()['稍后提醒最近 ' + t.context.win7AgentInboxModel?.formatDue] === undefined).toBe(true);
+    const names = Object.keys(t.groups());
+    const snoozedName = names.find(name => name.startsWith('稍后提醒'))!;
+    expect(t.groups()[snoozedName]).toEqual(['a2']);
+    const title = t.row('a2').children[0].getAttribute('aria-label');
+    expect(title).toMatch(/提醒 /);
+    // 打开（查看）该对话：提醒仍在，不调用任何提醒接口。
+    const opened = { ...snapshot, activeConversationId: 'a2', scope: { workspaceId: a, conversationId: 'a2' } };
+    t.render(opened);
+    expect(Object.keys(t.groups()).find(name => name.startsWith('稍后提醒'))).toBeDefined();
+    expect(t.calls.filter(([name]: any) => String(name).startsWith('remind.'))).toEqual([]);
+    // 待审批对话即使设了提醒也留在活跃区最前。
+    const withApproval = { ...snapshot, workspaces: [snapshot.workspaces[0], { ...snapshot.workspaces[1], conversations: snapshot.workspaces[1].conversations.map((item: any) =>
+      item.sessionId === 'b1' ? { ...item, reminder: { version: 1, id: 'rem-b1', status: 'pending', dueAt: inFuture(60_000), createdAt: new Date().toISOString(), firedAt: null, notifiedAt: null } } : item) }] };
+    t.render(withApproval);
+    expect(t.groups().活跃[0]).toBe('b1');
+  });
+
+  it('A9-72 a due reminder regroups by state, shows 提醒到期, and opening that conversation acknowledges it exactly once', async () => {
+    const t = createInboxHarness();
+    t.context.loadInboxPrefs();
+    const { a, snapshot, iso } = reminderSnapshot();
+    const due = { version: 1, id: 'rem-a2', status: 'due', dueAt: iso(60_000), createdAt: iso(120_000), firedAt: iso(59_000), notifiedAt: iso(58_000) };
+    const dueSnapshot = { ...snapshot, conversations: snapshot.conversations.map((item: any) => item.sessionId === 'a2' ? { ...item, reminder: due } : item) };
+    t.render(dueSnapshot);
+    expect(t.groups().活跃).toContain('a2');
+    expect(t.row('a2').children[0].getAttribute('aria-label')).toContain('提醒到期');
+    const opened = { ...dueSnapshot, activeConversationId: 'a2', scope: { workspaceId: a, conversationId: 'a2' } };
+    t.render(opened); await t.flush();
+    t.render(opened); await t.flush();
+    expect(t.calls.filter(([name]: any) => name === 'remind.ack')).toEqual([['remind.ack', { workspaceId: a, conversationId: 'a2' }, 'a2', 'rem-a2']]);
+  });
+
+  it('A9-72 a hidden window or a failed history load does not mark the result as displayed, so unread stays', async () => {
+    const t = createInboxHarness();
+    t.context.loadInboxPrefs();
+    const { snapshot, iso } = reminderSnapshot();
+    const unread = { ...snapshot, conversations: snapshot.conversations.map((item: any) => item.sessionId === 'a1' ? { ...item, lastCompletedAt: iso(1000), lastVisitedAt: iso(DAY) } : item) };
+    t.h.document.hidden = true;
+    t.render(unread); await t.flush();
+    expect(t.calls.filter(([name]: any) => name === 'visit')).toEqual([]);
+    t.h.document.hidden = false; t.context.state.historyError = '加载失败';
+    t.render(unread); await t.flush();
+    expect(t.calls.filter(([name]: any) => name === 'visit')).toEqual([]);
+    t.context.state.historyError = '';
+    t.render(unread); await t.flush();
+    expect(t.calls.filter(([name]: any) => name === 'visit').length).toBe(1);
+  });
+
+  it('A9-72 row menu: preset and custom reminders call the row\'s own scope; invalid custom times show a Chinese error and call nothing', async () => {
+    const t = createInboxHarness();
+    t.context.loadInboxPrefs();
+    const { a, b, snapshot } = reminderSnapshot();
+    t.render(snapshot);
+    t.openMenu('b2');
+    // b2 不在快照（只有 b1/b2 里的 b2 在跑），改用 a4（空闲、当前工作区）。
+    t.openMenu('a4');
+    const remind = t.el('conversation-row-menu-remind');
+    expect(remind.hidden).toBe(false);
+    expect(remind.textContent).toBe('稍后提醒…');
+    expect(t.el('conversation-row-menu-wake').hidden).toBe(true);
+    expect(t.el('conversation-row-menu-clear-remind').hidden).toBe(true);
+    remind.fire('click');
+    expect(t.el('conversation-remind-panel').hidden).toBe(false);
+    expect(remind.getAttribute('aria-expanded')).toBe('true');
+    expect(t.h.document.activeElement).toBe(t.el('conversation-remind-15m'));
+    // 自定义：过去时间
+    const input = t.el('conversation-remind-custom');
+    input.value = '2000-01-01T09:00';
+    t.el('conversation-remind-apply').fire('click');
+    await t.flush();
+    expect(t.el('conversation-remind-error').hidden).toBe(false);
+    expect(t.el('conversation-remind-error').textContent).toContain('晚于当前时间');
+    expect(t.calls.filter(([name]: any) => name === 'remind.set')).toEqual([]);
+    expect(t.h.document.activeElement).toBe(input);
+    // 预设：15 分钟后
+    const before = Date.now();
+    t.el('conversation-remind-15m').fire('click');
+    await t.flush();
+    const [, scopeUsed, conversationId, dueAt] = t.calls.find(([name]: any) => name === 'remind.set') as any;
+    expect(scopeUsed).toEqual({ workspaceId: a, conversationId: 'a4' });
+    expect(conversationId).toBe('a4');
+    expect(Date.parse(dueAt)).toBeGreaterThanOrEqual(before + 15 * 60_000 - 1000);
+    expect(Date.parse(dueAt)).toBeLessThanOrEqual(Date.now() + 15 * 60_000 + 1000);
+    expect(t.menu().hidden).toBe(true);
+    expect(t.context.refreshSnapshot).toHaveBeenCalled();
+    // 自定义：未来时间
+    t.openMenu('a4');
+    t.el('conversation-row-menu-remind').fire('click');
+    const future = new Date(Date.now() + 5 * 3600_000);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    input.value = `${future.getFullYear()}-${pad(future.getMonth() + 1)}-${pad(future.getDate())}T${pad(future.getHours())}:${pad(future.getMinutes())}`;
+    t.el('conversation-remind-apply').fire('click');
+    await t.flush();
+    const sets = t.calls.filter(([name]: any) => name === 'remind.set') as any[];
+    expect(sets).toHaveLength(2);
+    expect(Math.abs(Date.parse(sets[1][3]) - future.setSeconds(0, 0))).toBeLessThan(2000);
+    expect(b).not.toBe(a);
+  });
+
+  it('A9-72 row menu: change time, cancel and 立即唤醒 use the stored reminder id and report backend refusals in Chinese', async () => {
+    const t = createInboxHarness();
+    t.context.loadInboxPrefs();
+    t.context.state.inboxOpen = { snoozed: true };
+    const { a, snapshot } = reminderSnapshot();
+    t.render(snapshot);
+    t.openMenu('a2');
+    expect(t.el('conversation-row-menu-remind').textContent).toMatch(/^修改提醒时间（/);
+    expect(t.el('conversation-row-menu-wake').hidden).toBe(false);
+    expect(t.el('conversation-row-menu-clear-remind').textContent).toBe('取消提醒');
+    t.el('conversation-row-menu-wake').fire('click'); await t.flush();
+    t.openMenu('a2');
+    t.el('conversation-row-menu-clear-remind').fire('click'); await t.flush();
+    expect(t.calls.filter(([name]: any) => String(name).startsWith('remind.'))).toEqual([
+      ['remind.wake', { workspaceId: a, conversationId: 'a2' }, 'a2', 'rem-a2'],
+      ['remind.cancel', { workspaceId: a, conversationId: 'a2' }, 'a2', 'rem-a2']]);
+    t.responses['remind.wake'] = { ok: false, error: { code: 'A9_REMINDER_STALE' } };
+    t.openMenu('a2');
+    t.el('conversation-row-menu-wake').fire('click'); await t.flush();
+    expect(t.context.state.inboxActionError).toEqual({ key: `${a}:a2`, message: expect.stringContaining('已被修改') });
+  });
+
+  it('A9-72 the viewed row with a pending approval or question locates the original card; a stale target is dropped', () => {
+    const t = createInboxHarness();
+    t.context.loadInboxPrefs();
+    const { a, snapshot } = reminderSnapshot();
+    const waiting = { ...snapshot, conversations: snapshot.conversations.map((item: any) => item.sessionId === 'a1' ? { ...item, activity: 'needs_approval' } : item),
+      agentStatus: 'needs_approval', pendingApproval: { approvalId: 'x' } };
+    t.render(waiting);
+    const button = t.row('a1').children[0];
+    expect(button.disabled).toBe(false);
+    const card = t.el('a9-approval-card');
+    const target = { focus: jest.fn() };
+    card.hidden = false; card.scrollIntoView = jest.fn(); card.querySelector = () => target;
+    // 点击把页面定位到原卡片：卡片已显示时立即滚动并聚焦，之后不再保留定位目标。
+    button.fire('click');
+    expect(card.scrollIntoView).toHaveBeenCalledWith({ block: 'center' });
+    expect(target.focus).toHaveBeenCalled();
+    expect(card.classList.contains('locate-flash')).toBe(true);
+    expect(t.context.state.locateTarget).toBeNull();
+    t.context.requestLocate(a, 'a1'); card.hidden = true;
+    expect(t.context.locatePendingCard(waiting)).toBe(false);
+    expect(t.context.state.locateTarget).toMatchObject({ conversationId: 'a1' });
+    card.hidden = false;
+    expect(t.context.locatePendingCard(waiting)).toBe(true);
+    // 目标已过期或对话不同：不跳转、不聚焦。
+    t.context.requestLocate(a, 'a1'); t.context.state.locateTarget.at = Date.now() - 20_000;
+    expect(t.context.locatePendingCard(waiting)).toBe(false);
+    t.context.requestLocate(a, 'zzz');
+    expect(t.context.locatePendingCard(waiting)).toBe(false);
+    // 没有待处理项的当前行保持不可点。
+    t.render(snapshot);
+    expect(t.row('a1').children[0].disabled).toBe(true);
+  });
+
+  it('A9-72 review P1-1: a running conversation with a reminder goes to 稍后提醒 and shows its due time; a pending approval keeps it in 活跃 with the due time still visible', () => {
+    const t = createInboxHarness();
+    t.context.loadInboxPrefs();
+    t.context.state.inboxOpen = { snoozed: true };
+    const { b, snapshot, inFuture } = reminderSnapshot();
+    const pending = (id: string) => ({ version: 1, id, status: 'pending', dueAt: inFuture(3600_000), createdAt: new Date().toISOString(), firedAt: null, notifiedAt: null });
+    // a3 在当前工作区运行中；b2 在后台运行；b1 待审批。
+    const withReminders = { ...snapshot,
+      conversations: snapshot.conversations.map((item: any) => item.sessionId === 'a3' ? { ...item, reminder: pending('rem-a3') } : item),
+      workspaces: [snapshot.workspaces[0], { ...snapshot.workspaces[1], conversations: snapshot.workspaces[1].conversations.map((item: any) =>
+        item.sessionId === 'b1' ? { ...item, reminder: pending('rem-b1') } : item.sessionId === 'b2' ? { ...item, reminder: pending('rem-b2') } : item) }] };
+    t.render(withReminders);
+    const groups = t.groups();
+    const snoozedName = Object.keys(groups).find(name => name.startsWith('稍后提醒'))!;
+    expect(groups[snoozedName].sort()).toEqual(['a2', 'a3', 'b2']);
+    expect(groups.活跃).toContain('b1');
+    expect(groups.活跃[0]).toBe('b1');
+    const label = (id: string) => t.row(id).children[0].getAttribute('aria-label');
+    const visible = (id: string) => t.row(id).children[0].children.map((child: any) => child.textContent).join('|');
+    // 到期时间在行的可见文字里，而不只是无障碍标签。
+    for (const id of ['a3', 'b2', 'b1']) {
+      expect(label(id)).toMatch(/提醒 /);
+      expect(visible(id)).toMatch(/提醒 /);
+    }
+    expect(visible('a3')).toContain('运行中');
+    expect(visible('b1')).toContain('待审批');
+    // 后台任务继续运行：提醒不改变活动状态，也不调用任何接口。
+    expect(t.calls.filter(([name]: any) => name !== 'visit')).toEqual([]);
+    // 立即唤醒之后按运行状态归组：回到「运行中」，原提醒不再显示。
+    const woken = { ...withReminders, conversations: withReminders.conversations.map((item: any) => { const { reminder, ...rest } = item; return item.sessionId === 'a3' ? rest : item; }) };
+    t.render(woken);
+    expect(Object.keys(t.groups()).some(name => name.startsWith('运行中'))).toBe(true);
+    expect(Object.entries(t.groups()).find(([name]) => name.startsWith('运行中'))![1]).toContain('a3');
+    expect(visible('a3')).not.toMatch(/提醒 /);
+    expect(b).toHaveLength(64);
+  });
+
+  it('A9-72 review P2-7: an unread result is not auto-settled after 7 idle days and is found in 活跃; once seen it settles', () => {
+    const t = createInboxHarness();
+    t.context.loadInboxPrefs();
+    const { snapshot, iso } = reminderSnapshot();
+    const old = (fields: any) => ({ ...snapshot, conversations: snapshot.conversations.map((item: any) =>
+      item.sessionId === 'a4' ? { ...item, lastActivityAt: iso(30 * DAY), updatedAt: iso(30 * DAY), ...fields } : item) });
+    t.render(old({ lastCompletedAt: iso(30 * DAY), lastVisitedAt: iso(31 * DAY) }));
+    expect(t.groups().活跃).toContain('a4');
+    expect(t.row('a4').children[0].getAttribute('aria-label')).toContain('已完成');
+    t.render(old({ lastCompletedAt: iso(30 * DAY), lastVisitedAt: iso(29 * DAY) }));
+    t.context.state.inboxSettledOpen = true;
+    t.render(old({ lastCompletedAt: iso(30 * DAY), lastVisitedAt: iso(29 * DAY) }));
+    expect(t.groups().已结束).toContain('a4');
+  });
+
+  it('A9-72 review P2-8: a reminder action blocked by a running one shows a visible reason on the row instead of returning silently', async () => {
+    const t = createInboxHarness();
+    t.context.loadInboxPrefs();
+    const { a, snapshot } = reminderSnapshot();
+    t.render(snapshot);
+    t.context.state.reminderBusy = `${a}:a2`;
+    const item = t.context.classify([{ key: `${a}:a4`, sessionId: 'a4', activity: 'idle', scope: { workspaceId: a, conversationId: 'a4' }, workspace: { workspaceId: a, displayName: 'alpha' }, lastActivityAt: new Date().toISOString() }])[0];
+    expect(await t.context.runReminderAction('cancel', item, {})).toBeNull();
+    expect(t.context.state.inboxActionError).toEqual({ key: `${a}:a4`, message: '正在处理上一项对话操作，请稍候。' });
+    expect(t.calls.filter(([name]: any) => String(name).startsWith('remind.'))).toEqual([]);
+    expect(await t.context.runReminderAction('set', { ...item, scope: null }, { dueAt: new Date().toISOString() })).toBeNull();
+    expect(t.context.state.inboxActionError.message).toContain('暂不可操作');
+  });
+
+  function createNoticeHarness(snapshot: any) {
+    const h = createPaneHarness();
+    const inbox = script.slice(script.indexOf('  function conversationStatusLabel('), script.indexOf('  function hydrateDraft('));
+    const composer = script.slice(script.indexOf('  function composerModeView('), script.indexOf('  function renderWriteSlot('));
+    const notice = script.slice(script.indexOf('  const NOTICE_KIND_TEXT'), script.indexOf('  function renderSnapshot('));
+    const el = (id: string) => h.document.getElementById(id) as any;
+    const timeouts: Array<() => void> = [];
+    const acknowledge = jest.fn(async () => true);
+    const context: any = {
+      Date, document: h.document, el, state: { searchQuery: '', snapshot, inboxView: 'inbox', inboxOpen: {} },
+      text: (id: string, value: unknown) => { const node = el(id); if (node) node.textContent = String(value); },
+      pathName: (value: string) => String(value || '').split(/[\\/]+/).filter(Boolean).pop() || '',
+      activateWorkspace: jest.fn(async () => ({ ok: true })), refreshSnapshot: jest.fn(async () => null),
+      browseBlocked: jest.fn(() => false), switchConversation: jest.fn(), restoreConversation: jest.fn(),
+      api: { a9: { forScope: jest.fn(() => ({ acknowledgeConversationReminder: acknowledge })) } },
+      root: { localStorage: { getItem: () => null, setItem: () => {} }, console: { warn: jest.fn() }, innerWidth: 1366, innerHeight: 768,
+        win7AgentInboxModel: require('../../product/renderer/a9-inbox-model'),
+        setTimeout: (fn: () => void) => { timeouts.push(fn); return timeouts.length; }, clearTimeout: () => {}, addEventListener: () => {} },
+    };
+    vm.runInNewContext(`${inbox}\n${composer}\n${notice}`, context);
+    return { h, el, context, timeouts, acknowledge };
+  }
+
+  it('A9-72 composer mode badge always says 可写 / 只读并行 / 只读 and can jump to the write-slot holder', () => {
+    const t = createNoticeHarness(null);
+    const view = (fields: any) => t.context.composerModeView({ status: 'ready', activeConversationId: 'c1', ...fields });
+    expect(view({ mode: 'full_access' })).toEqual({ text: '可写', tone: 'write', holder: null });
+    expect(view({ mode: 'read_only' })).toMatchObject({ text: '只读', tone: 'read', holder: null });
+    expect(view({ mode: 'read_only', modeScope: 'conversation' })).toMatchObject({ text: '只读并行', holder: null });
+    const holder = { conversationId: 'c2', title: '正在写的对话', reason: 'running' };
+    expect(view({ mode: 'read_only', writeSlot: holder })).toMatchObject({ text: '只读并行', holder });
+    expect(view({ mode: 'full_access', writeSlot: holder }).text).toBe('可写');
+    expect(view({ mode: 'read_only', writeSlot: { ...holder, conversationId: 'c1' } })).toMatchObject({ text: '只读', holder: null });
+    expect(view({})).toMatchObject({ text: '未选择权限', tone: 'unset' });
+    expect(t.context.composerModeView({ status: 'loading' })).toBeNull();
+    t.context.renderComposerMode({ status: 'ready', activeConversationId: 'c1', mode: 'read_only', writeSlot: holder });
+    const badge = t.el('composer-mode');
+    expect(badge.hidden).toBe(false);
+    expect(badge.textContent).toBe('只读并行 · 写入：正在写的对话');
+    expect(badge.disabled).toBe(false);
+    expect(badge.dataset.holderConversationId).toBe('c2');
+    t.context.renderComposerMode({ status: 'ready', activeConversationId: 'c1', mode: 'full_access' });
+    expect(badge.textContent).toBe('可写');
+    expect(badge.disabled).toBe(true);
+    t.context.renderComposerMode({ status: 'loading' });
+    expect(badge.hidden).toBe(true);
+  });
+
+  it('A9-72 one notice entry lists due reminders (also from closed workspaces), approvals and questions with 打开对话', async () => {
+    const { a, b, snapshot } = reminderSnapshot();
+    const withQuestion = { ...snapshot, dueReminders: [
+      { workspaceId: 'c'.repeat(64), workspaceRoot: 'D:\\closed 目录', displayName: 'closed 目录', sessionId: 'z1', title: '关闭目录里的对话',
+        reminder: { id: 'rem-z1', dueAt: new Date(Date.now() - 60_000).toISOString(), firedAt: new Date().toISOString() } }],
+      workspaces: [snapshot.workspaces[0], { ...snapshot.workspaces[1], conversations: [
+        { sessionId: 'b1', title: '待审批', activity: 'needs_approval', updatedAt: new Date().toISOString(), lastActivityAt: new Date().toISOString() },
+        { sessionId: 'b3', title: '待回答', activity: 'needs_input', updatedAt: new Date().toISOString(), lastActivityAt: new Date().toISOString() }] }] };
+    const t = createNoticeHarness(withQuestion);
+    t.context.renderNoticeEntry(withQuestion);
+    const button = t.el('conversation-due');
+    expect(button.hidden).toBe(false);
+    expect(t.el('conversation-due-count').textContent).toBe('3');
+    expect(button.getAttribute('aria-label')).toBe('待处理提醒，3 项');
+    t.context.openNoticePanel();
+    const list = t.el('a9-due-list');
+    expect(list.children).toHaveLength(3);
+    const first = list.children[0];
+    expect(first.textContent).toContain('关闭目录里的对话');
+    expect(first.textContent).toContain('提醒到期');
+    expect(t.el('a9-due-panel').hidden).toBe(false);
+    // 非驻留工作区的到期提醒没有「知道了」（对话不在驻留工作区，清除要先打开）。
+    expect(first.children.some((child: any) => child.className === 'a9-due-dismiss')).toBe(false);
+    const open = first.children.find((child: any) => child.className === 'a9-due-open');
+    open.fire('click'); await new Promise(resolve => setImmediate(resolve));
+    expect(t.context.activateWorkspace).toHaveBeenCalledWith({ workspaceId: 'c'.repeat(64), conversationId: 'z1' });
+    expect(t.acknowledge).toHaveBeenCalledWith('z1', 'rem-z1');
+    // 审批/问询：只定位，不清除任何提醒记录。
+    const approval = list.children.find((li: any) => li.textContent.includes('待审批'));
+    approval.children.find((child: any) => child.className === 'a9-due-open').fire('click');
+    await new Promise(resolve => setImmediate(resolve));
+    expect(t.context.activateWorkspace).toHaveBeenCalledWith({ workspaceId: b, conversationId: 'b1' });
+    expect(t.context.state.locateTarget).toMatchObject({ workspaceId: b, conversationId: 'b1' });
+    expect(a).toHaveLength(64);
+    // 没有待处理项时入口隐藏并收起列表。
+    t.context.renderNoticeEntry({ ...snapshot, workspaces: [snapshot.workspaces[0]], dueReminders: [] });
+    expect(button.hidden).toBe(true);
+    expect(t.el('a9-due-panel').hidden).toBe(true);
+  });
+
+  it('A9-72 toasts are non-focus-stealing, merge several items, cap at three and ignore the conversation already on screen', () => {
+    const { a, snapshot } = reminderSnapshot();
+    const t = createNoticeHarness({ ...snapshot });
+    t.context.state.activeConversationId = 'a1';
+    const item = (id: string, kind = 'approval', workspaceId = 'b'.repeat(64)) => ({ kind, workspaceId, conversationId: id, title: `T ${id}`, workspaceName: 'beta' });
+    const focusSpy = jest.fn();
+    t.el('a9-notice-toasts').focus = focusSpy;
+    const shown = t.context.handleA9Notification({ schemaVersion: 1, type: 'toast', total: 1, items: [item('x1')] });
+    expect(shown.getAttribute('role')).toBe('status');
+    expect(t.el('a9-notice-toasts').children).toHaveLength(1);
+    expect(t.h.document.activeElement).toBeNull();
+    expect(focusSpy).not.toHaveBeenCalled();
+    expect(shown.textContent).toContain('待审批：T x1');
+    expect(shown.textContent).toContain('打开对话');
+    // 合并：一条通知里多项，显示总数并提供列表入口。
+    const merged = t.context.handleA9Notification({ schemaVersion: 1, type: 'toast', total: 4, items: [item('x2'), item('x3', 'question'), item('x4', 'reminder_due')] });
+    expect(merged.textContent).toContain('4 条对话需要你处理');
+    expect(merged.textContent).toContain('查看列表');
+    // 总数与可见条目一致：被渲染层过滤掉的条目（正在查看的对话）不计入；主进程截断到 20 条时其余仍计入。
+    const filteredToast = t.context.handleA9Notification({ schemaVersion: 1, type: 'toast', total: 3, items: [item('a1', 'approval', a), item('f1'), item('f2')] });
+    expect(filteredToast.textContent).toContain('2 条对话需要你处理');
+    const truncated = t.context.handleA9Notification({ schemaVersion: 1, type: 'toast', total: 25, items: [item('g1'), item('g2')] });
+    expect(truncated.textContent).toContain('25 条对话需要你处理');
+    // 最多同时 3 条。
+    t.context.handleA9Notification({ schemaVersion: 1, type: 'toast', total: 1, items: [item('x5')] });
+    t.context.handleA9Notification({ schemaVersion: 1, type: 'toast', total: 1, items: [item('x6')] });
+    expect(t.el('a9-notice-toasts').children.length).toBeLessThanOrEqual(3);
+    // 正在查看的对话出现的新审批不再弹窗；到期提醒始终提示。
+    expect(t.context.handleA9Notification({ schemaVersion: 1, type: 'toast', total: 1, items: [item('a1', 'approval', a)] })).toBeNull();
+    expect(t.context.handleA9Notification({ schemaVersion: 1, type: 'toast', total: 1, items: [item('a1', 'reminder_due', a)] })).not.toBeNull();
+    // 协议不匹配或形状错误被忽略；点击托盘气泡推来的 open-due-list 打开列表。
+    expect(t.context.handleA9Notification({ schemaVersion: 2, type: 'toast', items: [item('y')] })).toBeNull();
+    expect(t.context.handleA9Notification({ schemaVersion: 1, type: 'toast', items: 'x' })).toBeNull();
+    expect(t.context.handleA9Notification(null)).toBeNull();
+    t.context.renderNoticeEntry(snapshot);
+    expect(t.context.handleA9Notification({ schemaVersion: 1, type: 'open-due-list' })).toBe('panel');
+    expect(t.el('a9-due-panel').hidden).toBe(false);
+    expect(t.context.refreshSnapshot).toHaveBeenCalled();
+    // 15 秒后自动消失（定时器由 root.setTimeout 提供）。
+    expect(t.timeouts.length).toBeGreaterThan(0);
+  });
 });
 
 
@@ -2252,16 +2748,17 @@ describe('A9-32 recovery card uses production DOM and preserves node identity', 
     const harness = createRendererDomHarness();
     const script = fs.readFileSync(path.join(__dirname, '../../product/renderer/a9-workbench.js'), 'utf8');
     const fragment = script.slice(script.indexOf('  function updateContinuationCard('), script.indexOf('  function renderTurnDropped('));
-    const state = { running: false, continuingTaskId: null as string | null }; const click = jest.fn();
+    const state = { running: false, activeConversationId: 'current', continuingTasks: new Map<string, string>() };
+    const click = jest.fn();
     const box: any = { document: harness.document, state, continueInterruptedTask: click };
     vm.runInNewContext(fragment + ';this.render = updateContinuationCard;', box);
     const block: any = { root: new harness.FakeNode() };
     const recovery = { taskId: 'task', originalGoal: '原目标', confirmedSteps: ['read: recorded'], changedPaths: ['中文.txt'], verification: 'not_verified', unknownResults: [{ status: 'result_unknown' }], canContinue: false, blockedReason: 'A9_MANAGED_PROCESS_CLEANUP_UNCONFIRMED' };
     box.render(block, recovery); const card = block.continueEl;
     expect(card.textContent).toContain('原目标'); expect(card.textContent).toContain('副作用结果未知'); expect(card.textContent).toContain('A9_MANAGED_PROCESS_CLEANUP_UNCONFIRMED'); expect(block.continueButton.disabled).toBe(true);
-    card.scrollTop = 80; recovery.canContinue = true; recovery.blockedReason = ''; state.continuingTaskId = 'task'; box.render(block, recovery);
+    card.scrollTop = 80; recovery.canContinue = true; recovery.blockedReason = ''; state.continuingTasks.set('current', 'task'); box.render(block, recovery);
     expect(block.continueEl).toBe(card); expect(card.scrollTop).toBe(80); expect(block.continueButton.textContent).toBe('正在继续'); expect(block.continueButton.disabled).toBe(true);
-    state.continuingTaskId = null; box.render(block, recovery); expect(block.continueButton.disabled).toBe(false);
+    state.continuingTasks.delete('current'); box.render(block, recovery); expect(block.continueButton.disabled).toBe(false);
     box.render(block, null); expect(block.continueEl).toBeNull();
   });
 });

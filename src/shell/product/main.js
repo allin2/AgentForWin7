@@ -13,6 +13,8 @@ const {
   safeStorage,
   nativeImage,
   session,
+  Tray,
+  powerMonitor,
 } = require('electron');
 
 // Electron 22 can leave an otherwise healthy renderer surface uncommitted on
@@ -37,6 +39,8 @@ const { createA9ProductRequestHandler, A9_ACTIONS } = require('./a9-product-ipc'
 const { createA9AgentRuntime, openA9RuntimePersistence, normalizeConversationTitle } = require('./a9-agent-runtime');
 const { createSnapshotPushNotifier } = require('./a9-snapshot-push');
 const { createA9WorkspaceRegistry } = require('./a9-workspace-registry');
+const { createA9ReminderService } = require('./a9-reminder-service');
+const { createA9NotificationCenter } = require('./a9-notification-center');
 const { loadA9PackageRuntime } = require('./a9-package-runtime');
 const { createActiveWorkspaceStore } = require('./active-workspace-store');
 const { installSessionPolicy, installWindowPolicy } = require('./security-policy');
@@ -1045,7 +1049,61 @@ const a9SnapshotPush = createSnapshotPushNotifier({
   },
   onError: (error) => { runtimeState.errors.push('a9-snapshot-push:' + String(error && error.message).slice(0, 160)); },
 });
+// A9-74 (ADR-0358): reminders and the single notification entry. Both are created before the registry so
+// the registry can start them once the state database is open; neither touches a workspace or a model.
+const A9_NOTIFICATION_TRAY_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAIklEQVR4nGOQ9ev8TwlmABH6tRfJwqMGjBowagC1DaAEAwCNkVwDFMptbwAAAABJRU5ErkJggg==';
+function recordA9NotificationDiagnostic(entry) {
+  void diagnosticsLog.record('a9-notification', { errorCode: entry.code, reason: entry.detail, ...(entry.platform ? { stage: entry.platform } : {}) });
+}
+function a9WindowForeground() {
+  return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused());
+}
+function sendA9Notification(message) {
+  if (!mainWindow || mainWindow.isDestroyed()) throw Object.assign(new Error('A9_NOTIFY_NO_WINDOW'), { code: 'A9_NOTIFY_NO_WINDOW' });
+  mainWindow.webContents.send('a9:notification', message);
+}
+const a9Notifications = createA9NotificationCenter({
+  platform: process.platform,
+  isForeground: a9WindowForeground,
+  sendToRenderer: sendA9Notification,
+  // Electron 22 Tray is created only while a balloon is pending and destroyed afterwards. Only Windows reaches it.
+  createTray: () => new Tray(nativeImage.createFromDataURL(A9_NOTIFICATION_TRAY_ICON)),
+  openDueList: () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    sendA9Notification({ schemaVersion: 1, type: 'open-due-list' });
+  },
+  readDirectory: () => a9Workspaces.directory(),
+  describeWorkspace: workspacePath => a9Workspaces.describeWorkspace(workspacePath),
+  onDelivered: batch => {
+    for (const item of batch) {
+      if (item.kind !== 'reminder_due') continue;
+      try { a9Workspaces.markReminderNotified(item.conversationId, item.reminderId, new Date().toISOString()); }
+      catch (error) { recordA9NotificationDiagnostic({ code: 'A9_REMINDER_NOTIFIED_MARK_FAILED', detail: String(error && error.code || 'unknown') }); }
+    }
+  },
+  record: recordA9NotificationDiagnostic,
+});
+const a9Reminders = createA9ReminderService({
+  listReminders: () => a9Workspaces.reminderRecords(),
+  markDue: (sessionId, reminderId, now) => a9Workspaces.markReminderDue(sessionId, reminderId, now),
+  onDue: batch => a9Notifications.notifyDue(batch),
+  record: recordA9NotificationDiagnostic,
+});
+let a9RemindersStarted = false;
+function startA9Reminders() {
+  if (a9RemindersStarted || legacyRendererRequested) return;
+  a9RemindersStarted = true;
+  a9Reminders.start();
+  a9Notifications.startScanning();
+  try { powerMonitor.on('resume', () => { a9Reminders.resume(); }); }
+  catch (error) { recordA9NotificationDiagnostic({ code: 'A9_POWER_MONITOR_UNAVAILABLE', detail: String(error && error.code || error && error.message || 'unknown') }); }
+}
 const a9Workspaces = createA9WorkspaceRegistry({
+  onPersistenceReady: startA9Reminders,
+  onDiagnostic: recordA9NotificationDiagnostic,
   createRuntime: createWorkspaceRuntime,
   onSnapshotChanged: change => a9SnapshotPush.notify(change),
   getDocumentsPath: () => app.getPath('documents'),
@@ -1121,6 +1179,14 @@ registerDiagnosticIpc('product:a9-request', withStartupBarrier(createA9ProductRe
   getA9Runtime: getOrCreateA9Runtime,
   isValidRendererSender: validRendererSender,
   workspaceRegistry: a9Workspaces,
+  onReminderChanged: ({ action, scope, reminderId }) => {
+    a9Reminders.reschedule();
+    if (action === 'a9.conversation.remind.set') {
+      // The replaced reminder may still sit in the 400 ms merge window: drop it, then treat what already waits as announced.
+      a9Notifications.forgetConversationReminders(scope.conversationId);
+      a9Notifications.suppressConversation(scope.conversationId);
+    } else if (reminderId) a9Notifications.forgetReminder(reminderId);
+  },
   openWorkdir: async workspacePath => {
     const error = await shell.openPath(workspacePath);
     if (error) throw Object.assign(new Error(error), { code: 'A9_WORKDIR_OPEN_FAILED' });
@@ -1491,6 +1557,8 @@ if (!hasSingleInstanceLock) {
 
   app.on('window-all-closed', () => app.quit());
   app.on('will-quit', () => {
+    a9Reminders.dispose();
+    a9Notifications.dispose();
     if (diagnosticWillQuitStarted) return;
     diagnosticWillQuitStarted = true;
     startupClosing = true;

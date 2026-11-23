@@ -26,7 +26,7 @@ function staleScopeError() {
 
 /**
  * @param {{
- *   currentSessionId: () => string,
+ *   currentSessionId: () => string | null,
  *   isShutdownRequested: () => boolean,
  *   restoreSync: (sessionId: string) => { messages: unknown[], stats: object },
  *   restoreAsync: (sessionId: string, signal: { aborted: boolean }) => Promise<{ messages: unknown[], stats: object }>,
@@ -120,6 +120,11 @@ function createProviderContextState(port) {
     isRestorePending: () => restorePending,
     invalidateScope,
     requireRestore,
+    // A recovered question starts independently of the interrupted Loop's history.
+    startFresh() {
+      invalidateScope();
+      commit(deferredContext());
+    },
     ensureRestoredSync,
     ensureRestoredAsync,
     refreshStatsAsync,

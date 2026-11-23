@@ -3,10 +3,18 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as http from 'http';
+import * as vm from 'vm';
 import Database from 'better-sqlite3';
 const { createA9AgentRuntime } = require('../../product/a9-agent-runtime');
 const { createA9WorkspaceRegistry } = require('../../product/a9-workspace-registry');
 const { createA9ProductRequestHandler } = require('../../product/a9-product-ipc');
+const { A9WorkspaceService } = require('../../../workspace/dist');
+
+function gate() {
+  let release!: () => void;
+  const promise = new Promise<void>(resolve => { release = resolve; });
+  return { promise, release };
+}
 
 async function until(check: () => boolean) {
   const deadline = Date.now() + 5000;
@@ -17,13 +25,15 @@ async function until(check: () => boolean) {
 }
 
 async function fixture(options: { officeRoute?: (request: any) => any } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'win7-a9-52-'));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'win7-a9-52-')));
   const a = path.join(root, 'A 中文'), b = path.join(root, 'B space');
   fs.mkdirSync(a); fs.mkdirSync(b);
   for (const workspace of [a, b]) fs.writeFileSync(path.join(workspace, 'note.txt'), 'preserved', 'utf8');
   const held = new Map<string, http.ServerResponse>();
   const sockets = new Set<any>(); const databases: any[] = [];
   const requests: any[] = [];
+  let probeRequests = 0;
+  let persistence: any;
   const send = (res: http.ServerResponse, delta: any, reason = 'stop') => {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     res.end(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: reason }] })}\n\ndata: [DONE]\n\n`);
@@ -33,6 +43,7 @@ async function fixture(options: { officeRoute?: (request: any) => any } = {}) {
     req.on('end', () => {
       const data = JSON.parse(body);
       if (data.tools?.[0]?.function?.name === 'probe_test_echo') {
+        probeRequests += 1;
         send(res, { tool_calls: [{ index: 0, id: 'probe', function: { name: 'probe_test_echo', arguments: '{"message":"probe_ok"}' } }] }, 'tool_calls'); return;
       }
       requests.push(data);
@@ -41,7 +52,8 @@ async function fixture(options: { officeRoute?: (request: any) => any } = {}) {
         send(res, delta, delta.tool_calls ? 'tool_calls' : 'stop'); return;
       }
       const prompt = data.messages.filter((m: any) => m.role === 'user').pop().content;
-      if (!data.messages.some((m: any) => m.role === 'tool')) held.set(prompt, res);
+      const lastUser = data.messages.map((m: any) => m.role).lastIndexOf('user');
+      if (!data.messages.slice(lastUser + 1).some((m: any) => m.role === 'tool')) held.set(prompt, res);
       else send(res, { content: 'done' });
     });
   });
@@ -49,13 +61,18 @@ async function fixture(options: { officeRoute?: (request: any) => any } = {}) {
   let selected = a;
   const registry = createA9WorkspaceRegistry({ createRuntime: (workspaceRoot: string, hostOptions: any) => createA9AgentRuntime({
     ...hostOptions, workspaceRoot, dataRoot: path.join(root, 'data'), ownerId: `main-${process.pid}`,
+    openPersistence: (values: any, open: any) => {
+      const outcome = hostOptions.openPersistence(values, open);
+      persistence = outcome.manager;
+      return outcome;
+    },
     openDatabase: (file: string, options: any) => { const db = new Database(file, options); databases.push(db); return db; },
   }) });
   const handler = createA9ProductRequestHandler({ workspaceRegistry: registry, isValidRendererSender: (e: any) => e.trusted !== false,
     getA9Runtime: () => registry.getActive()?.runtime || registry.activate(selected).runtime,
     selectWorkspace: async (workspace: string) => { selected = workspace; }, chooseWorkspace: async () => null });
   const call = (action: string, payload: any = {}, scope?: any, schemaVersion = 9) => handler({}, { schemaVersion, action, payload, ...(scope ? { scope } : {}) });
-  const scope = () => { const entry = registry.getActive(); return { workspaceId: entry.workspaceId, conversationId: entry.runtime.getSnapshot().activeConversationId }; };
+  const scope = () => { const entry = registry.getActive(); return { workspaceId: entry.workspaceId, conversationId: entry.runtime.getSnapshot({ conversationPage: true }).activeConversationId }; };
   async function close() {
     try { await registry.shutdown(); }
     finally {
@@ -70,14 +87,37 @@ async function fixture(options: { officeRoute?: (request: any) => any } = {}) {
     const ra = registry.activate(a).runtime; ra.setMode('full_access');
     await registry.configureProvider(ra, { baseUrl: `http://127.0.0.1:${(server.address() as any).port}`, model: 'fixture', apiKey: 'MEMORY_ONLY_SENTINEL' });
   } catch (error) { await close(); throw error; }
-  return { root, a, b, registry, held, requests, databases, call, scope, close,
-    release(prompt: string, tool?: string) {
+  return { root, a, b, registry, held, requests, databases, persistence, call, scope, close,
+    get probeRequests() { return probeRequests; },
+    toolNames(prompt: string) {
+      return requests.find(data => data.messages.filter((m: any) => m.role === 'user').pop().content === prompt)
+        ?.tools.map((tool: any) => tool.function.name);
+    },
+    release(prompt: string, tool?: string, target = 'result.txt') {
       const res = held.get(prompt)!; held.delete(prompt);
       if (tool === 'delete') send(res, { tool_calls: [{ index: 0, id: `delete-${prompt}`, function: { name: 'delete', arguments: '{"path":"note.txt","permanent":true}' } }] }, 'tool_calls');
-      else if (tool === 'write') send(res, { tool_calls: [{ index: 0, id: `write-${prompt}`, function: { name: 'write', arguments: JSON.stringify({ path: 'result.txt', content: prompt }) } }] }, 'tool_calls');
+      else if (tool === 'write' || tool === 'read') send(res, { tool_calls: [{ index: 0, id: `${tool}-${prompt}`, function: {
+        name: tool, arguments: JSON.stringify({ path: target, ...(tool === 'write' ? { content: prompt } : {}) }),
+      } }] }, 'tool_calls');
       else send(res, { content: `${prompt} done` });
     },
   };
+}
+
+async function leaveQuestionForRestart(f: Awaited<ReturnType<typeof fixture>>) {
+  const first = f.scope();
+  const { runtime } = f.registry.getActive();
+  runtime.createConversation();
+  const second = f.scope();
+  runtime.activateConversation(first.conversationId);
+  await f.registry.close(first.workspaceId);
+  const fact = { schemaVersion: 1, conversationId: second.conversationId, workspace: f.a, taskId: 'cold-task',
+    turnId: 'cold-turn', questionId: 'cold-question', revision: 1, callId: 'ask', prompt: 'Which file?', options: [] };
+  f.persistence.upsertTask(fact.taskId, fact.conversationId, 'interrupted');
+  f.persistence.upsertTurn(fact.turnId, fact.taskId, fact.conversationId, 'interrupted');
+  f.persistence.upsertRun(`run-${fact.turnId}`, fact.turnId, fact.conversationId, 'interrupted');
+  f.persistence.recordQuestionPending(f.a, fact);
+  return { first, second, fact };
 }
 
 describe('A9-52 real SQLite/runtime multiworkspace isolation', () => {
@@ -140,19 +180,525 @@ describe('A9-52 real SQLite/runtime multiworkspace isolation', () => {
     } finally { await f.close(); }
   });
 
-  it('rejects same-workspace switching during a task but permits returning to its running conversation', async () => {
+  it('allows same-workspace switching during a task and returning to its running conversation without interruption', async () => {
     const f = await fixture();
     try {
       const aEntry = f.registry.getActive(); const first = f.scope();
       aEntry.runtime.createConversation(); const second = f.scope();
       const running = f.call('a9.turn.submit', { prompt: 'A' }, second);
       await until(() => f.held.has('A'));
-      const denied = await f.call('a9.workspace.activate', { workspaceId: first.workspaceId, conversationId: first.conversationId });
-      expect(denied.error.code).toBe('A9_CONVERSATION_BUSY');
+      // A9-71：切回同目录的空闲会话允许（写槽位仍由 running 会话持有）。
+      const back = await f.call('a9.workspace.activate', { workspaceId: first.workspaceId, conversationId: first.conversationId });
+      expect(back.ok).toBe(true);
       f.registry.activate(f.b);
+      // 再切回正在运行的会话，不打断 A。
       const allowed = await f.call('a9.workspace.activate', { workspaceId: second.workspaceId, conversationId: second.conversationId });
       expect(allowed.ok).toBe(true);
       f.release('A'); await running;
+      expect(f.registry.getActive().runtime.getSnapshot().activeConversationId).toBe(second.conversationId);
+    } finally { await f.close(); }
+  });
+
+  it('rejects a second Full Access turn in the same workspace while the write slot is held', async () => {
+    const f = await fixture();
+    try {
+      const aEntry = f.registry.getActive(); const first = f.scope();
+      // 预先创建第二个 full_access 会话（无 override，沿用工作区默认）。
+      aEntry.runtime.createConversation(); const second = f.scope();
+      // 切回第一个会话，让它作为写轮次持有写槽位。
+      expect(aEntry.runtime.activateConversation(first.conversationId).ok).toBe(true);
+      const running = f.call('a9.turn.submit', { prompt: 'A' }, first);
+      await until(() => f.held.has('A'));
+      // 切到第二个会话（工作区默认 full_access），发送必须被显式拒绝（FR-02 单写合同）。
+      expect(aEntry.runtime.activateConversation(second.conversationId).ok).toBe(true);
+      const refused = await f.call('a9.turn.submit', { prompt: 'B' }, second);
+      expect(refused.ok).toBe(false);
+      expect(refused.error.code).toBe('A9_WRITE_SLOT_BUSY');
+      expect(f.held.has('B')).toBe(false);
+      f.release('A'); await running;
+    } finally { await f.close(); }
+  });
+
+  it('persists a turn to the executing conversation even while the foreground switches (FR-01 identity binding)', async () => {
+    const f = await fixture();
+    try {
+      const aEntry = f.registry.getActive(); const first = f.scope();
+      aEntry.runtime.createConversation(); const second = f.scope();
+      expect(aEntry.runtime.activateConversation(first.conversationId).ok).toBe(true);
+      const running = f.call('a9.turn.submit', { prompt: 'A writes' }, first);
+      await until(() => f.held.has('A writes'));
+      // A 挂起期间把前台切到第二个会话：A 的执行事实必须仍绑定 first。
+      expect(aEntry.runtime.activateConversation(second.conversationId).ok).toBe(true);
+      f.release('A writes', 'write');
+      const result = await running;
+      expect(result.ok).toBe(true);
+      const db = f.databases[0];
+      const turns = db.prepare('SELECT session_id FROM a9_turns').all();
+      const tasks = db.prepare("SELECT session_id FROM a9_tasks WHERE status='active'").all();
+      const checkpoints = db.prepare('SELECT session_id FROM a9_checkpoints').all();
+      expect(turns.every((row: any) => row.session_id === first.conversationId)).toBe(true);
+      expect(tasks.every((row: any) => row.session_id === first.conversationId)).toBe(true);
+      expect(checkpoints.every((row: any) => row.session_id === first.conversationId)).toBe(true);
+      expect(fs.readFileSync(path.join(f.a, 'result.txt'), 'utf8')).toBe('A writes');
+      expect(aEntry.runtime.getSnapshot({ conversationPage: true }).timeline).toEqual([]);
+      aEntry.runtime.activateConversation(first.conversationId);
+      const timeline = aEntry.runtime.getSnapshot({ conversationPage: true }).timeline;
+      expect(timeline).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'turn_completed', turnId: result.result.turnId })]));
+      expect(db.prepare("SELECT DISTINCT session_id FROM a9_events WHERE event_type='model_chunk' AND turn_id=?")
+        .all(result.result.turnId)).toEqual([{ session_id: first.conversationId }]);
+    } finally { await f.close(); }
+  });
+
+  it('A9-71 Q2 uses the saved mode for dispatch while a read-only sibling is running', async () => {
+    const f = await fixture();
+    try {
+      const aEntry = f.registry.getActive(); const first = f.scope();
+      // S1 先跑 A，占用写槽位。
+      const running = f.call('a9.turn.submit', { prompt: 'A' }, first);
+      await until(() => f.held.has('A'));
+      // 写槽位占用时 + 新建对话直接建为 read_only 并行（Q1）。
+      const parallel = aEntry.runtime.createConversation();
+      expect(parallel.ok).toBe(true);
+      expect(parallel.parallelReadOnly).toBe(true);
+      const ro = f.scope();
+      const refused = await f.call('a9.mode.set', { mode: 'full_access' }, ro);
+      f.release('A'); await running;
+      aEntry.runtime.createConversation({ mode: 'read_only' }); const peer = f.scope();
+      const reading = f.call('a9.turn.submit', { prompt: 'peer reading' }, peer);
+      await until(() => f.held.has('peer reading'));
+      aEntry.runtime.activateConversation(ro.conversationId);
+      await expect(f.registry.configureProvider(aEntry.runtime, {})).rejects.toMatchObject({ code: 'A9_PROVIDER_RECONFIGURE_BUSY' });
+      const restored = await f.call('a9.mode.set', { mode: 'full_access' }, ro);
+      expect(restored.ok).toBe(true);
+      expect(refused).toMatchObject({ ok: false, error: { code: 'A9_WRITE_SLOT_BUSY' } });
+      expect(aEntry.runtime.getSnapshot({ conversationPage: true }).mode).toBe('full_access');
+      const writing = f.call('a9.turn.submit', { prompt: 'B writes' }, ro);
+      await until(() => f.held.has('B writes'));
+      const names = f.toolNames('B writes');
+      f.release('B writes', 'write'); await writing;
+      f.release('peer reading'); await reading;
+      expect(names).toContain('write');
+      expect(fs.readFileSync(path.join(f.a, 'result.txt'), 'utf8')).toBe('B writes');
+    } finally { await f.close(); }
+  });
+
+  it('A9-71 promotes an idle inherited Read Only conversation while its peer reads (Q2)', async () => {
+    const f = await fixture();
+    try {
+      const { runtime } = f.registry.getActive();
+      const target = f.scope();
+      runtime.setMode('read_only');
+      runtime.createConversation();
+      const peer = f.scope();
+      const reading = f.call('a9.turn.submit', { prompt: 'inherited reader' }, peer);
+      await until(() => f.held.has('inherited reader'));
+      expect(await f.call('a9.mode.set', { mode: 'full_access' }, peer))
+        .toMatchObject({ ok: false, error: { code: 'A9_MODE_CHANGE_BLOCKED_ACTIVE_TURN' } });
+      runtime.activateConversation(target.conversationId);
+      const inherited = runtime.getSnapshot({ conversationPage: true });
+      expect(inherited.writeSlot).toBeUndefined();
+      expect(await f.call('a9.mode.set', { mode: 'full_access' }, target)).toMatchObject({ ok: true, mode: 'full_access' });
+      expect(inherited.modeScope).toBe('conversation');
+      expect(f.toolNames('inherited reader')).not.toContain('write');
+      expect(runtime.getSnapshot({ conversationPage: true }).conversations).toEqual(expect.arrayContaining([
+        expect.objectContaining({ sessionId: peer.conversationId, activity: 'running', effectiveMode: 'read_only' }),
+        expect.objectContaining({ sessionId: target.conversationId, modeOverride: 'full_access', effectiveMode: 'full_access' }),
+      ]));
+      const writing = f.call('a9.turn.submit', { prompt: 'promoted writer' }, target);
+      await until(() => f.held.has('promoted writer'));
+      f.release('promoted writer', 'write');
+      expect(await writing).toMatchObject({ ok: true });
+      f.release('inherited reader');
+      expect(await reading).toMatchObject({ ok: true });
+      expect(fs.readFileSync(path.join(f.a, 'result.txt'), 'utf8')).toBe('promoted writer');
+      await f.registry.close(target.workspaceId);
+      const reopened = f.registry.activate(f.a).runtime;
+      expect(reopened.getSnapshot({ conversationPage: true })).toMatchObject({ mode: 'full_access', activeConversationId: target.conversationId });
+      reopened.activateConversation(peer.conversationId);
+      expect(reopened.getSnapshot({ conversationPage: true })).toMatchObject({ mode: 'read_only' });
+    } finally { await f.close(); }
+  });
+
+  it('A9-71 binds a read-only turn to its own tools across an asynchronous history restore', async () => {
+    const f = await fixture();
+    const restore = gate(); const entered = gate();
+    const scan = f.persistence.scanConversationFactsAsync.bind(f.persistence);
+    const spy = jest.spyOn(f.persistence, 'scanConversationFactsAsync');
+    try {
+      const runtime = f.registry.getActive().runtime;
+      const a = f.scope();
+      const writer = f.call('a9.turn.submit', { prompt: 'A running' }, a);
+      await until(() => f.held.has('A running'));
+      runtime.createConversation(); const b = f.scope();
+      spy.mockImplementation(async (sessionId: any, options: any) => {
+        if (sessionId === b.conversationId) { entered.release(); await restore.promise; }
+        return scan(sessionId, options);
+      });
+      const reader = f.call('a9.turn.submit', { prompt: 'B attempts write' }, b);
+      await entered.promise;
+      runtime.activateConversation(a.conversationId);
+      restore.release();
+      let settled = false;
+      void reader.then(() => { settled = true; });
+      await until(() => settled || f.held.has('B attempts write'));
+      const names = f.toolNames('B attempts write');
+      if (f.held.has('B attempts write')) f.release('B attempts write', 'write');
+      const response = await reader;
+      expect(f.held.has('A running')).toBe(true);
+      expect(fs.existsSync(path.join(f.a, 'result.txt'))).toBe(false);
+      expect(response.ok).toBe(true);
+      expect(names).toContain('read');
+      expect(names).not.toContain('write');
+      expect(names).not.toContain('shell');
+      f.release('A running'); await writer;
+    } finally { restore.release(); spy.mockRestore(); await f.close(); }
+  });
+
+  it('A9-71 persists a Full Access to Read Only override before rebuilding the cached loop', async () => {
+    const f = await fixture();
+    try {
+      const runtime = f.registry.getActive().runtime;
+      runtime.createConversation({ mode: 'full_access' }); const b = f.scope();
+      const write = f.call('a9.turn.submit', { prompt: 'initial write' }, b);
+      await until(() => f.held.has('initial write')); f.release('initial write', 'write'); await write;
+      expect(await f.call('a9.mode.set', { mode: 'read_only' }, b)).toMatchObject({ ok: true });
+      const mode = runtime.getSnapshot({ conversationPage: true }).mode;
+      const read = f.call('a9.turn.submit', { prompt: 'rejected write' }, b);
+      await until(() => f.held.has('rejected write')); f.release('rejected write', 'write'); await read;
+      expect(f.persistence.getConversationModeOverride(b.conversationId)).toBe('read_only');
+      expect(mode).toBe('read_only');
+      expect(f.toolNames('rejected write')).toContain('read');
+      expect(f.toolNames('rejected write')).not.toContain('write');
+      expect(fs.readFileSync(path.join(f.a, 'result.txt'), 'utf8')).toBe('initial write');
+    } finally { await f.close(); }
+  });
+
+  it('A9-71 a sibling read cannot replace the writer’s file-change baseline', async () => {
+    const f = await fixture();
+    try {
+      const runtime = f.registry.getActive().runtime;
+      const a = f.scope();
+      const submitTool = async (prompt: string, tool: string, scope: any) => {
+        const result = f.call('a9.turn.submit', { prompt }, scope);
+        await until(() => f.held.has(prompt)); f.release(prompt, tool, 'note.txt');
+        return result;
+      };
+      await submitTool('A reads before edit', 'read', a);
+      fs.writeFileSync(path.join(f.a, 'note.txt'), 'user edit', 'utf8');
+      runtime.createConversation({ mode: 'read_only' });
+      await submitTool('B reads user edit', 'read', f.scope());
+      runtime.activateConversation(a.conversationId);
+      await submitTool('A attempts stale write', 'write', a);
+      expect(fs.readFileSync(path.join(f.a, 'note.txt'), 'utf8')).toBe('user edit');
+      expect(JSON.stringify(f.requests.find(data => data.messages.some((message: any) =>
+        message.role === 'tool' && String(message.content).includes('BASELINE_DRIFT'))))).toContain('BASELINE_DRIFT');
+    } finally { await f.close(); }
+  });
+
+  it('A9-71 binds approval responses, drafts, and inbox activity to their initiating conversation', async () => {
+    const f = await fixture();
+    try {
+      const runtime = f.registry.getActive().runtime;
+      const a = f.scope();
+      const request = f.call('a9.turn.submit', { prompt: 'A approval' }, a);
+      await until(() => f.held.has('A approval'));
+      runtime.createConversation(); const b = f.scope();
+      runtime.saveDraft('B unsent');
+      const bInbox = f.persistence.getConversationInbox(b.conversationId);
+      f.release('A approval', 'delete');
+      const response = await request;
+      const approval = response.result.pendingApproval;
+      const task = f.databases[0].prepare('SELECT task_id FROM a9_tasks WHERE session_id=?').get(a.conversationId);
+      expect(approval).toMatchObject({ conversationId: a.conversationId, taskId: task.task_id, turnId: response.result.turnId });
+      expect(runtime.getSnapshot({ conversationPage: true })).toMatchObject({ activeConversationId: b.conversationId, draft: { text: 'B unsent' }, timeline: [] });
+      expect(f.persistence.getConversationInbox(b.conversationId)).toEqual(bInbox);
+      runtime.activateConversation(a.conversationId);
+      const { conversationId, taskId, turnId, approvalId, bindingDigest } = approval;
+      expect(await f.call('a9.turn.resumeApproval', { conversationId, taskId, turnId, approvalId, bindingDigest, decision: 'denied' }, a)).toMatchObject({ ok: true });
+      expect(fs.readFileSync(path.join(f.a, 'note.txt'), 'utf8')).toBe('preserved');
+    } finally { await f.close(); }
+  });
+
+  it('A9-71 dispatches a background queue without changing or restoring the foreground', async () => {
+    const f = await fixture();
+    try {
+      const runtime = f.registry.getActive().runtime;
+      const a = f.scope();
+      const first = f.call('a9.turn.submit', { prompt: 'A first' }, a);
+      await until(() => f.held.has('A first'));
+      runtime.saveDraft('A unsent');
+      runtime.updateQueue({ conversationId: a.conversationId, operation: 'add', text: 'A queued' });
+      runtime.createConversation(); const b = f.scope();
+      runtime.saveDraft('B unsent');
+      f.release('A first'); await first;
+      await until(() => f.held.has('A queued'));
+      const foregroundWhileQueued = f.scope();
+      runtime.createConversation({ mode: 'read_only' }); const c = f.scope();
+      f.release('A queued');
+      await until(() => f.databases[0].prepare("SELECT COUNT(*) n FROM a9_tasks WHERE session_id=? AND status='completed'")
+        .get(a.conversationId).n === 2);
+      expect(foregroundWhileQueued).toEqual(b);
+      expect(f.scope()).toEqual(c);
+      expect(f.persistence.getActiveConversationId(f.a)).toBe(c.conversationId);
+      runtime.activateConversation(b.conversationId);
+      expect(runtime.getSnapshot({ conversationPage: true }).draft.text).toBe('B unsent');
+      runtime.activateConversation(a.conversationId);
+      expect(runtime.getSnapshot({ conversationPage: true }).draft.text).toBe('A unsent');
+    } finally { await f.close(); }
+  });
+
+  it('A9-71 blocks a recovered write behind another writer and persists an admitted continuation to its owner', async () => {
+    const f = await fixture();
+    try {
+      const runtime = f.registry.getActive().runtime;
+      const a = f.scope();
+      runtime.createConversation(); const b = f.scope();
+      const db = f.persistence;
+      db.upsertTask('interrupted-a9-71', b.conversationId, 'interrupted');
+      db.upsertTurn('old-turn-a9-71', 'interrupted-a9-71', b.conversationId, 'interrupted');
+      db.recordModelEvent(b.conversationId, null, 'conversation.request', { taskId: 'interrupted-a9-71', requestPrompt: 'recover B' });
+      const fact = db.getTaskRecovery(f.a, b.conversationId, 'interrupted-a9-71');
+      const input = { conversationId: b.conversationId, taskId: fact.taskId, interruptedTurnId: fact.interruptedTurnId,
+        recoveryRevision: fact.recoveryRevision };
+      runtime.activateConversation(a.conversationId);
+      const writer = f.call('a9.turn.submit', { prompt: 'A holds slot' }, a);
+      await until(() => f.held.has('A holds slot'));
+      runtime.activateConversation(b.conversationId);
+      const request = () => f.call('a9.task.continue', input, b);
+      const continuationPrompt = () => [...f.held.keys()].find(prompt => prompt.startsWith('用户主动请求继续原任务'));
+      let settled = false;
+      const blocked = request().then((value: any) => { settled = true; return value; });
+      await until(() => settled || Boolean(continuationPrompt()));
+      if (continuationPrompt()) f.release(continuationPrompt()!);
+      expect(await blocked).toMatchObject({ ok: false, error: { code: 'A9_WRITE_SLOT_BUSY' } });
+      f.release('A holds slot'); await writer;
+      const continued = request();
+      await until(() => Boolean(continuationPrompt()));
+      runtime.activateConversation(a.conversationId);
+      f.release(continuationPrompt()!);
+      const response = await continued;
+      expect(response).toMatchObject({ ok: true, result: { outcome: 'completed' } });
+      const id = response.result.turnId;
+      expect(db.getCheckpoint(id).sessionId).toBe(b.conversationId);
+      expect(db.db.prepare('SELECT session_id FROM a9_turns WHERE turn_id=?').get(id)).toEqual({ session_id: b.conversationId });
+      expect(db.db.prepare('SELECT DISTINCT session_id FROM a9_events WHERE turn_id=?').all(id)).toEqual([{ session_id: b.conversationId }]);
+    } finally { await f.close(); }
+  });
+
+  it.each(['undoTurn', 'undoFile'])('A9-71 %s holds the write slot across async checkpoint validation', async action => {
+    const f = await fixture();
+    const reconcile = gate(); const entered = gate();
+    const service = A9WorkspaceService.prototype;
+    const original = service.reconcilePendingExternalBaseline;
+    const spy = jest.spyOn(service, 'reconcilePendingExternalBaseline');
+    try {
+      const runtime = f.registry.getActive().runtime;
+      const a = f.scope();
+      runtime.createConversation(); const b = f.scope();
+      runtime.activateConversation(a.conversationId);
+      const turn = f.call('a9.turn.submit', { prompt: 'A creates file' }, a);
+      await until(() => f.held.has('A creates file')); f.release('A creates file', 'write');
+      const { result: { turnId } } = await turn;
+      spy.mockImplementation(async function (this: any, ...args: any[]) {
+        entered.release(); await reconcile.promise;
+        return original.apply(this, args);
+      });
+      const undo = f.call(`a9.checkpoint.${action}`, { turnId, ...(action === 'undoFile' ? { path: 'result.txt' } : {}) }, a);
+      await entered.promise;
+      runtime.activateConversation(b.conversationId);
+      let settled = false;
+      const other = f.call('a9.turn.submit', { prompt: 'B races with undo' }, b).then((value: any) => { settled = true; return value; });
+      await until(() => settled || f.held.has('B races with undo'));
+      if (f.held.has('B races with undo')) f.release('B races with undo');
+      const denied = await other;
+      reconcile.release();
+      expect(denied).toMatchObject({ ok: false, error: { code: 'A9_WRITE_SLOT_BUSY' } });
+      expect(await undo).toMatchObject({ ok: true, outcome: { errors: [], restored: [expect.stringContaining('result.txt')] } });
+      expect(f.scope()).toEqual(b);
+      expect(fs.existsSync(path.join(f.a, 'result.txt'))).toBe(false);
+    } finally { reconcile.release(); spy.mockRestore(); await f.close(); }
+  });
+
+  it('A9-71 Read Only cannot use either checkpoint undo entry point to mutate files', async () => {
+    const f = await fixture();
+    try {
+      const runtime = f.registry.getActive().runtime;
+      const a = f.scope();
+      const turn = f.call('a9.turn.submit', { prompt: 'preserve this file' }, a);
+      await until(() => f.held.has('preserve this file')); f.release('preserve this file', 'write');
+      const { result: { turnId } } = await turn;
+      runtime.setMode('read_only');
+      expect(await f.call('a9.checkpoint.undoFile', { turnId, path: 'result.txt' }, a))
+        .toMatchObject({ ok: false, error: { code: 'A9_MODE_READ_ONLY' } });
+      expect(await f.call('a9.checkpoint.undoTurn', { turnId }, a))
+        .toMatchObject({ ok: false, error: { code: 'A9_MODE_READ_ONLY' } });
+      expect(fs.readFileSync(path.join(f.a, 'result.txt'), 'utf8')).toBe('preserve this file');
+    } finally { await f.close(); }
+  });
+
+  it('A9-71 leaves a recovered answer retryable while a different writer holds the slot', async () => {
+    const f = await fixture();
+    try {
+      const a = f.scope();
+      f.registry.getActive().runtime.createConversation();
+      const b = f.scope();
+      await f.registry.close(a.workspaceId);
+      const store = f.persistence;
+      const fact = { schemaVersion: 1, conversationId: b.conversationId, workspace: f.a, taskId: 'recovered-question-task',
+        turnId: 'recovered-question-turn', questionId: 'recovered-question', revision: 1, callId: 'ask', prompt: 'Which file?', options: [] };
+      store.upsertTask(fact.taskId, b.conversationId, 'interrupted');
+      store.upsertTurn(fact.turnId, fact.taskId, b.conversationId, 'interrupted');
+      store.recordModelEvent(b.conversationId, null, 'conversation.request', { taskId: fact.taskId, requestPrompt: 'recover question' });
+      store.recordQuestionPending(f.a, fact);
+      const runtime = f.registry.activate(f.a).runtime;
+      runtime.activateConversation(a.conversationId);
+      const writer = f.call('a9.turn.submit', { prompt: 'A writer' }, a);
+      await until(() => f.held.has('A writer'));
+      runtime.activateConversation(b.conversationId);
+      const reply = { conversationId: b.conversationId, questionId: fact.questionId, revision: 1, decision: 'answered', answer: 'note.txt' };
+      expect(await f.call('a9.question.reply', reply, b)).toMatchObject({ ok: false, error: { code: 'A9_WRITE_SLOT_BUSY' } });
+      expect(store.getPendingQuestion(f.a, b.conversationId)).toMatchObject({ questionId: fact.questionId });
+      f.release('A writer'); await writer;
+      const resumed = f.call('a9.question.reply', reply, b);
+      const recoveryPrompt = () => [...f.held.keys()].find(prompt => prompt.startsWith('用户已回答重启前的问询'));
+      await until(() => Boolean(recoveryPrompt()));
+      runtime.activateConversation(a.conversationId);
+      f.release(recoveryPrompt()!);
+      const response = await resumed;
+      expect(response.ok).toBe(true);
+      expect(store.getCheckpoint(response.result.turnId).sessionId).toBe(b.conversationId);
+      expect(store.getPendingQuestion(f.a, b.conversationId)).toBeNull();
+    } finally { await f.close(); }
+  });
+
+  it('A9-71 blocks Provider changes for durable unanswered questions, including unopened workspaces', async () => {
+    const f = await fixture();
+    try {
+      const { first, second, fact } = await leaveQuestionForRestart(f);
+      const reader = f.registry.activate(f.b).runtime;
+      const original = reader.getSnapshot({ conversationPage: true }).provider;
+      const scope = f.scope();
+      const probeRequests = f.probeRequests;
+      const change = (suffix: string) => f.call('a9.provider.configure', { baseUrl: original.baseUrl + suffix,
+        model: 'replacement', apiKey: 'NEW_KEY' }, scope);
+      const nonresident = await change('/nonresident');
+      const reopened = f.registry.activate(f.a).runtime;
+      expect(reopened.getSnapshot({ conversationPage: true })).toMatchObject({ activeConversationId: first.conversationId,
+        conversations: expect.arrayContaining([expect.objectContaining({ sessionId: second.conversationId, activity: 'waiting_input' })]) });
+      f.registry.activate(f.b);
+      const resident = await change('/resident');
+      const busy = { ok: false, error: { code: 'A9_PROVIDER_RECONFIGURE_BUSY' } };
+      expect([nonresident, resident]).toMatchObject([busy, busy]);
+      expect(f.probeRequests).toBe(probeRequests);
+      expect(f.requests).toHaveLength(0);
+      expect(f.persistence.getPendingQuestion(f.a, second.conversationId)).toMatchObject({ questionId: fact.questionId });
+      await f.registry.close(first.workspaceId);
+      expect(await change('/after-close')).toMatchObject({ ok: true });
+    } finally { await f.close(); }
+  });
+
+  it('A9-71 explicit close resolves unanswered questions in conversations never selected after restart', async () => {
+    const f = await fixture();
+    try {
+      const { first, second, fact } = await leaveQuestionForRestart(f);
+      const reopened = f.registry.activate(f.a).runtime;
+      expect(f.scope()).toEqual(first);
+      expect(reopened.getSnapshot({ conversationPage: true }).pendingQuestion).toBeUndefined();
+      expect(await f.call('a9.workspace.close', { workspaceId: first.workspaceId, confirmed: true })).toMatchObject({ ok: true });
+      expect(f.persistence.getPendingQuestion(f.a, second.conversationId)).toBeNull();
+      expect(f.databases[0].prepare('SELECT status FROM a9_tasks WHERE task_id = ?').get(fact.taskId)).toEqual({ status: 'cancelled' });
+      expect(f.persistence.getCheckpoint(fact.turnId)).toMatchObject({ sessionId: second.conversationId, payload: { outcome: 'cancelled' } });
+      expect(f.requests).toHaveLength(0);
+    } finally { await f.close(); }
+  });
+
+  it('A9-71 can retry a close that failed to persist the recovered question cancellation', async () => {
+    const f = await fixture();
+    try {
+      const { first, second, fact } = await leaveQuestionForRestart(f);
+      f.registry.activate(f.a);
+      const checkpoint = jest.spyOn(f.persistence, 'saveCheckpoint').mockImplementationOnce(() => {
+        throw Object.assign(new Error('fixture checkpoint write failed'), { code: 'A9_TEST_CHECKPOINT_WRITE_FAILURE' });
+      });
+      const close = () => f.call('a9.workspace.close', { workspaceId: first.workspaceId, confirmed: true });
+      try {
+        expect(await close()).toMatchObject({ ok: false, error: { code: 'A9_TEST_CHECKPOINT_WRITE_FAILURE' } });
+      } finally { checkpoint.mockRestore(); }
+      expect(f.registry.getActive().workspaceId).toBe(first.workspaceId);
+      expect(f.persistence.getPendingQuestion(f.a, second.conversationId)).toMatchObject({ questionId: fact.questionId });
+      expect(f.databases[0].prepare('SELECT status FROM a9_tasks WHERE task_id = ?').get(fact.taskId)).toEqual({ status: 'interrupted' });
+      expect(await close()).toMatchObject({ ok: true });
+      expect(f.persistence.getPendingQuestion(f.a, second.conversationId)).toBeNull();
+      expect(f.persistence.getCheckpoint(fact.turnId)).toMatchObject({ sessionId: second.conversationId, payload: { outcome: 'cancelled' } });
+    } finally { await f.close(); }
+  });
+
+  it('A9-71 closing a view without the workspace lock leaves another owner’s pending question intact', async () => {
+    const f = await fixture();
+    try {
+      const { first, second, fact } = await leaveQuestionForRestart(f);
+      const owner = 'other-window';
+      expect(f.persistence.acquireWorkspaceLock(f.a, owner).acquired).toBe(true);
+      try {
+        const runtime = f.registry.activate(f.a).runtime;
+        expect(runtime.getSnapshot({ conversationPage: true }).lock).toMatchObject({ held: false, holder: owner });
+        expect(await f.call('a9.workspace.close', { workspaceId: first.workspaceId, confirmed: true })).toMatchObject({ ok: true });
+        expect(f.persistence.getPendingQuestion(f.a, second.conversationId)).toMatchObject({ questionId: fact.questionId });
+      } finally { f.persistence.releaseWorkspaceLock(f.a, owner); }
+    } finally { await f.close(); }
+  });
+
+  it('A9-71 cross-workspace inbox and picker attribute activity to the running conversation only', async () => {
+    const f = await fixture();
+    try {
+      const { runtime } = f.registry.getActive();
+      const idle = f.scope();
+      runtime.createConversation({ mode: 'read_only' });
+      const reader = f.scope();
+      const reading = f.call('a9.turn.submit', { prompt: 'reader in background workspace' }, reader);
+      await until(() => f.held.has('reader in background workspace'));
+      runtime.activateConversation(idle.conversationId);
+      f.registry.activate(f.b);
+      const workspaces = f.registry.directory();
+      const workspace = workspaces.find((item: any) => item.workspaceId === idle.workspaceId);
+      expect(workspace).toMatchObject({ status: 'running', activeConversationId: idle.conversationId });
+      const snapshot = { scope: f.scope(), workspaceRoot: f.b, workspaces };
+      const source = fs.readFileSync(path.resolve(__dirname, '../../product/renderer/a9-workbench.js'), 'utf8');
+      const fragment = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end));
+      const context: any = { state: { snapshot }, pathName: path.basename };
+      vm.runInNewContext([
+        fragment('  const LIVE_ACTIVITY', '  /** 徽标'),
+        fragment('  function inboxConversations', '  function inboxTime'),
+        fragment('  function workspaceSummary', '  function pickerOption'),
+        'this.inbox = inboxConversations; this.summary = workspaceSummary;',
+      ].join('\n'), context);
+      expect(context.inbox(snapshot)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ sessionId: idle.conversationId, activity: 'idle' }),
+        expect.objectContaining({ sessionId: reader.conversationId, activity: 'running' }),
+      ]));
+      expect(context.summary(workspace)).toEqual({ attention: 0, running: 1 });
+      f.release('reader in background workspace'); await reading;
+    } finally { await f.close(); }
+  });
+
+  it('A9-71 updates the Provider boundary of cached background conversations', async () => {
+    const f = await fixture();
+    try {
+      const runtime = f.registry.getActive().runtime;
+      const a = f.scope();
+      const initial = f.call('a9.turn.submit', { prompt: 'A original endpoint' }, a);
+      await until(() => f.held.has('A original endpoint'));
+      f.release('A original endpoint'); await initial;
+      runtime.createConversation({ mode: 'read_only' });
+      const before = runtime.getSnapshot({ conversationPage: true }).provider;
+      await f.registry.configureProvider(runtime, { baseUrl: before.baseUrl + '/replacement', model: 'replacement', apiKey: 'NEW_ENDPOINT_KEY' });
+      runtime.activateConversation(a.conversationId);
+      const after = f.call('a9.turn.submit', { prompt: 'A new endpoint' }, a);
+      await until(() => f.held.has('A new endpoint'));
+      const requests = f.requests.filter(data => data.model === 'replacement');
+      f.release('A new endpoint'); await after;
+      expect(requests).toHaveLength(1);
+      expect(requests[0].messages.filter((item: any) => item.role === 'user').map((item: any) => item.content)).toEqual(['A new endpoint']);
     } finally { await f.close(); }
   });
 
@@ -207,7 +753,7 @@ describe('A9-52 real SQLite/runtime multiworkspace isolation', () => {
     } finally { await f.close(); }
   });
 
-  it('enforces the model cap globally without sending a third request, then recovers capacity', async () => {
+  it('enforces the model cap globally without sending a fourth request, then recovers capacity', async () => {
     const f = await fixture();
     try {
       const ra = f.registry.getActive().runtime;
@@ -216,13 +762,17 @@ describe('A9-52 real SQLite/runtime multiworkspace isolation', () => {
       const bRequest = rb.submitTurn('B'); await until(() => f.held.has('B'));
       const c = path.join(f.root, 'C'); fs.mkdirSync(c);
       const rc = f.registry.activate(c).runtime; rc.setMode('read_only');
-      const refused = await rc.submitTurn('C');
+      const cRequest = rc.submitTurn('C'); await until(() => f.held.has('C'));
+      // A9-71 Q3：全应用在途模型请求上限放宽至 3 路；第 4 路被显式拒绝。
+      const d = path.join(f.root, 'D'); fs.mkdirSync(d);
+      const rd = f.registry.activate(d).runtime; rd.setMode('read_only');
+      const refused = await rd.submitTurn('D');
       expect(refused.result.outcome).toBe('failed');
-      expect(f.held.has('C')).toBe(false);
-      expect(f.registry.accounting().activeRequests).toBe(2);
+      expect(f.held.has('D')).toBe(false);
+      expect(f.registry.accounting().activeRequests).toBe(3);
       f.release('A'); await aRequest;
-      const cRequest = rc.submitTurn('C retry'); await until(() => f.held.has('C retry'));
-      f.release('C retry'); f.release('B'); await Promise.all([bRequest, cRequest]);
+      const dRequest = rd.submitTurn('D retry'); await until(() => f.held.has('D retry'));
+      f.release('D retry'); f.release('C'); f.release('B'); await Promise.all([bRequest, cRequest, dRequest]);
       expect(f.registry.accounting().activeRequests).toBe(0);
     } finally { await f.close(); }
   });

@@ -359,3 +359,7 @@
 | ADR-0353 | Phase C 处置句柄损坏时的原归属证据 | Accepted |
 | ADR-0354 | A9-72 alpha.9 发布身份与限定接受路径 | Accepted |
 | ADR-0355 | A9-73 Alpha.10 启动修复换发身份 | Accepted |
+| ADR-0357 | A9-71 同目录一写多只读并行对话模型与持久化边界 | Accepted |
+| ADR-0358 | A9-72 收件箱分组、提醒持久化与通知边界 | Accepted |
+| ADR-0359 | A9-72 左栏摘要的读取范围修正 | Accepted |
+| ADR-0360 | A9-72 提醒分组优先级与调度分段补充 | Accepted |

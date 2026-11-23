@@ -1356,6 +1356,38 @@ describe('A9-06: A9 persistence with a real SQLite adapter', () => {
     expect(manager.listConversations('/ws').filter((item) => item.state === 'archived')).toHaveLength(1);
   });
 
+  it('persists per-conversation modeOverride in metadata_json without changing schema v4 contract', () => {
+    const outcome = A9PersistenceManager.open({ databasePath: env.dbPath, openDatabase: openReal, dataRoot: env.dataRoot });
+    expect(outcome.status).toBe('ready');
+    if (outcome.status !== 'ready') return;
+    const manager = outcome.manager;
+
+    const first = manager.createConversation('a9c-writer', '/ws');
+    expect(first.modeOverride).toBeUndefined();
+    expect(manager.getConversationModeOverride('a9c-writer')).toBeNull();
+
+    const second = manager.createConversation('a9c-reader', '/ws', { modeOverride: 'read_only' });
+    expect(second.modeOverride).toBe('read_only');
+    expect(manager.getConversationModeOverride('a9c-reader')).toBe('read_only');
+
+    manager.mergeConversationInbox('a9c-reader', '/ws', { settledAt: '2026-11-16T00:00:00.000Z' });
+    expect(manager.getConversationModeOverride('a9c-reader')).toBe('read_only');
+
+    manager.setConversationModeOverride('a9c-reader', '/ws', 'full_access');
+    expect(manager.getConversationModeOverride('a9c-reader')).toBe('full_access');
+    expect(manager.listConversations('/ws').find((item) => item.sessionId === 'a9c-reader')?.modeOverride).toBe('full_access');
+
+    manager.setConversationModeOverride('a9c-reader', '/ws', null);
+    expect(manager.getConversationModeOverride('a9c-reader')).toBeNull();
+    expect(manager.getConversationInbox('a9c-reader').settledAt).toBe('2026-11-16T00:00:00.000Z');
+    expect('modeOverride' in (manager.listConversations('/ws').find((item) => item.sessionId === 'a9c-reader') || {})).toBe(false);
+
+    expect(() => manager.setConversationModeOverride('a9c-reader', '/other', 'read_only'))
+      .toThrow(expect.objectContaining({ code: 'A9_CONVERSATION_WORKSPACE_MISMATCH' }));
+    expect(() => manager.setConversationModeOverride('a9c-reader', '/ws', 'review' as any))
+      .toThrow(expect.objectContaining({ code: 'A9_CONVERSATION_MODE_INVALID' }));
+  });
+
   it('enforces the 90-day retention policy on events', () => {
     const outcome = A9PersistenceManager.open({ databasePath: env.dbPath, openDatabase: openReal, dataRoot: env.dataRoot });
     expect(outcome.status).toBe('ready');

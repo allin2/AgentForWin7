@@ -317,19 +317,27 @@ describe('A9-66 F-007 product entries restore Provider context through the bound
     const sessionId = await prepareHistory(env, baseUrl, 1200);
     const oracle = oracleFor(env, sessionId);
     const runtime = makeRuntime(env);
-    runtime.setMode('full_access');
-    await runtime.configureProvider({ baseUrl, model: 'model-a', skipProbe: true });
-    // configure restored already; force a fresh pending scope through a conversation round trip.
-    const other = runtime.createConversation().conversationId;
-    runtime.activateConversation(sessionId);
-    expect(other).toBeTruthy();
-    const pending = runtime.submitTurn('will be interrupted by close');
-    await new Promise<void>(resolve => setImmediate(resolve));
-    const closing = runtime.shutdown();
-    const turn = await pending;
-    await closing;
-    expect(turn.ok).toBe(false);
-    expect(seen.length).toBe(0);
+    // Bind the interruption to a cold scan. Switching away and back now keeps
+    // an already restored conversation in memory.
+    const proto = require('../../../state/dist').A9PersistenceManager.prototype;
+    const scan = proto.scanConversationFactsAsync;
+    let release!: () => void, markEntered!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const entered = new Promise<void>(resolve => { markEntered = resolve; });
+    const held = jest.spyOn(proto, 'scanConversationFactsAsync').mockImplementationOnce(async function (this: any, ...args: any[]) {
+      markEntered();
+      await gate;
+      return scan.apply(this, args);
+    });
+    try {
+      const pending = runtime.submitTurn('will be interrupted by close');
+      await Promise.race([entered, pending.then(() => { throw new Error('Expected a cold restore before dispatch'); })]);
+      const closing = runtime.shutdown();
+      release();
+      expect((await pending).ok).toBe(false);
+      await closing;
+      expect(seen).toHaveLength(0);
+    } finally { release(); held.mockRestore(); await runtime.shutdown(); }
 
     const reopened = makeRuntime(env);
     try {

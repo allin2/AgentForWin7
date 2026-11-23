@@ -12,6 +12,8 @@
 
 ## 当前交付、进行中的工作与授权
 
+- [A9-71 同目录并行](tasks/A9_71_SAME_WORKSPACE_READONLY_CONCURRENCY.md#9-主线集成) 与 [A9-74 收件箱和提醒](tasks/A9_72_INBOX_REMINDERS.md#11-主线集成与验证) 完成开发机集成验证。合并父提交为 `8ec0174b…` 与 `76affa21…`，后者包含 A9-71 交接 `8e8caa57…`。Electron 22 同目录 6 项、跨工作区 10 项、提醒 4 项通过。历史 Win7 r7 绑定 `76affa21…` 的开发包，当前组合的目标机验证为 `NOT_PERFORMED`。
+
 - [健康体检与体验优化（Phase A / Phase B / Phase C）](tasks/README.md#当前工作与待批准任务)：`APPROVED_FOR_IMPLEMENTATION`。负责人授权开展全面体检、Phase A 快速修复、Phase B 体验与质量提升以及 Phase C 长期架构优化。Phase A（已提交 `fda0aee`）、Phase B（已提交 `35678eb`，ADR-0339）、Phase C 批次 1（已提交 `dbf9cf1`，ADR-0340）与 Phase C 批次 2（已提交 `c717f7d`，ADR-0341）均已闭环。当前完成 Phase C 批次 3：C1 巨石文件拆分（`a9-card-renderers.js`、`a9-runtime-office.js`、`a9-runtime-model-failure.js`、`a9-runtime-redaction.js`、`a9-runtime-persisted-context.js`、`a9-runtime-unavailable.js`），并通过代码审查修复加固；开发机通过 Shell、Core、Gateway 全量测试及文档一致性检查。Win10、Win7 实机、正式门 A/B 与公开推送为 `NOT_PERFORMED`。
 
 - [Phase C 快照与 SQLite 遗留修复](#phase-c-开发分支交接)：第七轮独立复审确认本地未提交修复差异 `45fde898…` 的 P1 为 0，开发机复审阻断解除。目录创建时间 P2 已在第六轮通过。

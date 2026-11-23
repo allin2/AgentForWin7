@@ -158,6 +158,10 @@ function createA9Api(scope) {
     settleConversation: (conversationId) => boundRequest('a9.conversation.settle', { conversationId }),
     reopenConversation: (conversationId) => boundRequest('a9.conversation.reopen', { conversationId }),
     visitConversation: (conversationId) => boundRequest('a9.conversation.visit', { conversationId }),
+    setConversationReminder: (conversationId, dueAt) => boundRequest('a9.conversation.remind.set', { conversationId, dueAt }),
+    cancelConversationReminder: (conversationId, reminderId) => boundRequest('a9.conversation.remind.cancel', { conversationId, reminderId }),
+    acknowledgeConversationReminder: (conversationId, reminderId) => boundRequest('a9.conversation.remind.ack', { conversationId, reminderId }),
+    wakeConversation: (conversationId, reminderId) => boundRequest('a9.conversation.wake', { conversationId, reminderId }),
     saveDraft: (text) => boundRequest('a9.draft.save', { text }),
     updateQueue: (values) => boundRequest('a9.queue.update', values),
     listCheckpoints: (options) => boundRequest('a9.checkpoint.list', options || {}),
@@ -252,6 +256,16 @@ const productApi = Object.freeze({
     };
     ipcRenderer.on('desktop:event', listener);
     return () => ipcRenderer.removeListener('desktop:event', listener);
+  },
+  // A9-72: main-to-renderer notices (toast, open the due list). The channel carries only ids and display text.
+  onA9Notification: callback => {
+    if (typeof callback !== 'function') throw new TypeError('onA9Notification callback must be a function');
+    const listener = (_event, message) => {
+      if (!message || message.schemaVersion !== 1 || !['toast', 'open-due-list'].includes(message.type)) return;
+      callback(message);
+    };
+    ipcRenderer.on('a9:notification', listener);
+    return () => ipcRenderer.removeListener('a9:notification', listener);
   },
   signalReady: () => ipcRenderer.send('product:renderer-ready', {
     protocolVersion: '1.0.0',

@@ -7,6 +7,13 @@
 历史合同保留原状态与未关闭义务；不构成当前实施授权，也不改判原候选。
 任务书路径保持稳定，不通过移动文件表达生命周期。
 
+本轮 A9-71 与收件箱提醒合入（负责人明确要求“尝试解决问题并合入”）为 `APPROVED_FOR_IMPLEMENTATION`。
+在 `integration/a9-71-inbox-main` 以 `8ec0174b…` 为基线合并 `76affa21…`，其包含 A9-71 交接 `8e8caa57…`。
+交付本地 `main` 同目录单写多只读、收件箱与提醒。保持 Phase C 的状态转移、锁处置及历史归属，沿用 IPC 9、SQLite Schema 4 与现有工具权限。
+原工作树未提交改动单独保留。实际影响为 Core、State、Workspace、Shell 和普通夹具。现有开发机与 Win7 开发证据绑定原分支。
+先编译依赖，再用开发机 Electron 22 和本地 SSE 验证同目录写入、只读并发、单会话停止、模式升级与撤销。随后验证提醒生命周期、跨会话归属、Phase C 锁处置以及 State/Shell 日常集合、ADR 和文档。
+本地提交与合入在范围内。目标机运行、推送、发布、正式门 A/B 与 683 秒排查属于本轮之外。源码漂移、安全、持久化或生命周期检查失败时，暂停依赖合入直至原因闭环。
+
 本轮 A9-72 alpha.9 集成整合与发布准备（2026-11-20 UTC，负责人明确指示“推动正式发版”，选择选项甲限定接受发版路径）：`APPROVED_FOR_IMPLEMENTATION`，实际分支 `box/phase-abc-p1-repair`，基线 `c00cb8c0…`。
 交付 `0.3.0-alpha.9` / `WIN7-63` 发版 Profile 与输入锁 `release/win7-product-v3/a9-alpha9-input-lock.json`（`A9-ALPHA9-INPUTS-D013-V26-MANAGED`），完整整合体检 Phase ABC（C1～C6、B1、B3）及 P1 锁处置修复（ADR-0347～ADR-0353）；
 单次构建预发布包 `Win7CodingAgent-0.3.0-alpha.9-win7-x64.zip`；绑定 Windows 7 SP1 x64 DEV_CHANNEL 21/21 PASS 实机证据（`outputs/phase-abc-p1-win7/RESULT_FINAL.json`），出具限定接受记录。
@@ -64,8 +71,16 @@ A9-64 只固定 `923bf875…` 的独立审查输入并登记任务；审查由�
 本轮 A9-69 alpha.8 集成整合与发布准备（2026-11-16 UTC，负责人确认“同意”，后继批准 `WIN7-62` Win7 窗口并选择选项甲限定接受及公开发布）：
 `COMPLETE`，产品源码提交 `585ea92b…`，结论 `A9_69_WIN7_62_PASS_WITH_KNOWN_LIMITS`（ADR-0333 / ADR-0320），已移入已关闭任务。
 
+A9-71 同目录一写多只读并行对话已完成开发机验证和独立复审。负责人于 2026-11-16 回复“批准甲”。
+云端接续分支为 `staging/box/a9-71-cloud-handoff`，开发机证据绑定见[任务书 §8](A9_71_SAME_WORKSPACE_READONLY_CONCURRENCY.md#8-云端接续基线)。
+左栏分组、提醒和通知见[接续待办](../plans/A9_INBOX_REMINDERS_AND_SAME_WORKSPACE_CONVERSATIONS.md#7-云端接续待办)。
+
+A9-74 为收件箱与提醒的主线任务号。源分支 box/a9-72-inbox-reminders 延续 A9-71 的 8e8caa57…，源尖端为 76affa21…。主线接续决定见 ADR-0357～ADR-0360，Win7 开发证据与组合验证见下表任务书。
+
 | 任务书 | 类型 | 状态 | Phase-Gate | Win7 验证 |
 |---|---|---|---|---|
+| [A9-74（收件箱与提醒，原功能分支 A9-72，ADR-0358）](A9_72_INBOX_REMINDERS.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_74_DEVELOPER_VERIFIED | NOT_PERFORMED |
+| [A9-71（同目录一写多只读并行对话，ADR-0357）](A9_71_SAME_WORKSPACE_READONLY_CONCURRENCY.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_71_DEVELOPER_VERIFIED | NOT_PERFORMED |
 | [A9-70（第一批办公场景改造：文件整理、模板套打与只读邮箱接口；文件整理及配对转移后端已实施，开发机检查中）](A9_70_OFFICE_WORKFLOW_BATCH1.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_70_IMPLEMENTATION_AUTHORIZED | NOT_PERFORMED |
 | [A9 Settings：上下文预算、输入框上限与 thinking 设置](A9_SETTINGS_CONTEXT_COMPOSER_THINKING.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_SETTINGS_IMPLEMENTATION | NOT_PERFORMED |
 | [A9-65（已合入本地main；开发机收口完成，Win7未执行）](A9_65_VISIBLE_WAITS_AND_DIAGNOSTICS.md) | PRODUCT_RELIABILITY_HARDENING | APPROVED_FOR_IMPLEMENTATION | A9_65_DEVELOPER_VERIFIED | NOT_PERFORMED |

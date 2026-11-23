@@ -564,7 +564,6 @@ export class A9AgentLoop {
   private auditFailure: A9TurnResult['auditIncomplete'];
   private currentSteps = 0;
   private turnStats = { attempted: 0, executed: 0, mutations: false, verifiedAfterMutation: false };
-  private turnSequence = 0;
   /** A9-21 M2 C-1：单 Turn 已用输出字节（审批挂起期间不清零）。 */
   private turnOutputBytes = 0;
   /** C-4：本轮是否出现过截断。 */
@@ -696,14 +695,14 @@ export class A9AgentLoop {
     this.externalChanges = [];
     this.lastExternalSignatures.clear();
     this.verificationEvidence = undefined;
-    this.turnSequence += 1;
     const continuation = options.continuation;
     if (continuation && (!continuation.turnId || !continuation.taskId || !continuation.interruptedTurnId ||
         !/^[a-f0-9]{64}$/.test(continuation.recoveryRevision) || !Array.isArray(continuation.unknownPaths))) {
       throw new Error('A9_CONTINUE_CONTEXT_INVALID');
     }
     this.recoveryCheck = continuation ? { paths: new Set(continuation.unknownPaths), opaque: continuation.opaqueUnknown } : undefined;
-    const turnId = continuation ? continuation.turnId : `turn-${Date.now()}-${this.turnSequence}`;
+    // Concurrent loops share one durable ledger, even when they start in the same millisecond.
+    const turnId = continuation ? continuation.turnId : `turn-${crypto.randomBytes(12).toString('base64url')}`;
     this.currentTurnId = turnId;
     const maxSteps = this.config.maxStepsPerTurn || 30;
 

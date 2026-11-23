@@ -7,6 +7,7 @@ import { withCardRenderers } from './a9-renderer-bundle';
 const rendererRoot = path.resolve(__dirname, '../../product/renderer');
 const source = fs.readFileSync(path.join(rendererRoot, 'a9-workbench.js'), 'utf8');
 const html = fs.readFileSync(path.join(rendererRoot, 'workbench.html'), 'utf8');
+const questionCard = fs.readFileSync(path.join(rendererRoot, 'a9-question-card.js'), 'utf8');
 
 const WS = 'w'.repeat(64);
 const OTHER_WS = 'o'.repeat(64);
@@ -201,11 +202,11 @@ function workbench(initial: any = snapshot()) {
   const storage = new Map<string, string>();
   const window: any = { win7Agent: api, innerWidth: 1366, innerHeight: 900, setInterval, clearInterval, setTimeout, clearTimeout, console,
     localStorage: { getItem: (key: string) => storage.get(key) || null, setItem: (key: string, value: string) => { storage.set(key, value); } },
-    A9QuestionCard: { create: () => ({ update: jest.fn() }) },
     getSelection: () => ({ anchorNode: null, removeAllRanges() {}, addRange() {} }),
     addEventListener: (type: string, listener: (event?: any) => any) => register(`window:${type}`, listener) };
   window.win7AgentStatus = require('../../product/renderer/a9-agent-status');
   window.win7AgentComposerController = require('../../product/renderer/a9-composer-controller');
+  vm.runInNewContext(questionCard, { window, document }, { filename: 'a9-question-card.js' });
   vm.runInNewContext(withCardRenderers(source), { window, document, console }, { filename: 'a9-workbench.js' });
   const fire = (key: string, event: any = {}) => Promise.all((registry.get(key) || []).map((listener) => listener({ preventDefault() {}, stopPropagation() {}, ...event })));
   const node = (id: string) => nodes.get(id)!;
@@ -233,6 +234,135 @@ function workbench(initial: any = snapshot()) {
 type View = ReturnType<typeof workbench>;
 async function openB(view: View, id = 'conv-b') { await view.row(id).fire('click'); await view.settle(); }
 const browsing = (view: View) => !view.node('browse-panel').hidden;
+
+describe('A9-71 Renderer request ownership during same-directory conversation switches', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => { jest.clearAllTimers(); jest.useRealTimers(); });
+
+  function waiting(conversationId: string) {
+    return snapshot({
+      scope: { ...scopeA, conversationId }, activeConversationId: conversationId, agentStatus: 'needs_input',
+      conversationControls: { canActivate: true, canSwitch: false },
+      pendingQuestion: { conversationId, questionId: `question-${conversationId}`, revision: 1, prompt: 'Which file?', options: [] },
+    });
+  }
+
+  function cancelQuestion(view: View) {
+    const card = view.node('a9-question-host').children[0];
+    return card.children.find(node => node.classList.contains('a9-question-actions'))!.children[1];
+  }
+
+  it('keeps the busy state with each question when replies overlap and the user switches back', async () => {
+    const view = workbench(waiting('conv-a'));
+    await view.ready();
+    const replyA = deferred<any>();
+    const replyB = deferred<any>();
+    view.handlers.replyQuestion = (id: string) => id === 'conv-a' ? replyA.promise : replyB.promise;
+    view.handlers.activateConversation = async (id: string) => {
+      view.current = waiting(id);
+      return { ok: true };
+    };
+    const a = cancelQuestion(view).fire('click');
+    await view.settle();
+    await openB(view);
+    expect(view.calls).toContainEqual({ method: 'activateConversation', scope: scopeA, args: ['conv-b'] });
+    expect(cancelQuestion(view).disabled).toBe(false);
+    const b = cancelQuestion(view).fire('click');
+    await view.settle();
+    expect(view.calls.filter(call => call.method === 'replyQuestion').map(call => call.scope.conversationId))
+      .toEqual(['conv-a', 'conv-b']);
+    await openB(view, 'conv-a');
+    expect(cancelQuestion(view).disabled).toBe(true);
+    await openB(view);
+    replyA.resolve({ ok: false, error: { message: 'A retry' } });
+    await a;
+    expect(cancelQuestion(view).disabled).toBe(true);
+    expect(view.node('a9-turn-error').textContent).not.toContain('A retry');
+    view.current = { ...view.current, pendingQuestion: null, agentStatus: 'idle' };
+    replyB.resolve({ ok: true });
+    await b;
+    expect(view.node('a9-question-host').hidden).toBe(true);
+  });
+
+  it('reenables the original question after a failed switch and reply', async () => {
+    const view = workbench(waiting('conv-a'));
+    await view.ready();
+    const reply = deferred<any>();
+    view.handlers.replyQuestion = () => reply.promise;
+    view.handlers.activateConversation = async () => ({ ok: false, error: { code: 'A9_CONVERSATION_NOT_FOUND' } });
+    const first = cancelQuestion(view).fire('click');
+    await view.settle();
+    await openB(view);
+    expect(cancelQuestion(view).disabled).toBe(true);
+    reply.resolve({ ok: false, error: { message: 'Please retry' } });
+    await first;
+    expect(cancelQuestion(view).disabled).toBe(false);
+    await cancelQuestion(view).fire('click');
+    expect(view.calls.filter(call => call.method === 'replyQuestion')).toHaveLength(2);
+  });
+
+  it('does not carry an approval decision into the next conversation', async () => {
+    const approval = (conversationId: string) => snapshot({
+      scope: { ...scopeA, conversationId }, activeConversationId: conversationId, agentStatus: 'needs_approval',
+      conversationControls: { canActivate: true, canSwitch: false },
+      pendingApproval: { conversationId, approvalId: `approval-${conversationId}`, bindingDigest: 'digest', taskId: 'task', turnId: 'turn' },
+    });
+    const view = workbench(approval('conv-a'));
+    await view.ready();
+    const replyA = deferred<any>();
+    const replyB = deferred<any>();
+    view.handlers.resumeApproval = (id: string) => id === 'approval-conv-a' ? replyA.promise : replyB.promise;
+    view.handlers.activateConversation = async (id: string) => {
+      view.current = approval(id);
+      return { ok: true };
+    };
+    const a = view.ui.decideApproval('denied');
+    await openB(view);
+    const b = view.ui.decideApproval('denied');
+    try {
+      expect(view.calls.filter(call => call.method === 'resumeApproval').map(call => call.scope.conversationId))
+        .toEqual(['conv-a', 'conv-b']);
+      replyA.resolve({ ok: false, error: { message: 'A approval failed' } });
+      await a;
+      expect(view.node('a9-approval-deny').disabled).toBe(true);
+      expect(view.node('a9-approval-error').textContent).not.toContain('A approval failed');
+    } finally {
+      replyA.resolve({ ok: true });
+      replyB.resolve({ ok: true });
+      await Promise.all([a, b]);
+    }
+  });
+
+  it('lets a second conversation continue an interrupted task with the first still pending', async () => {
+    const idle = (conversationId: string) => snapshot({
+      scope: { ...scopeA, conversationId }, activeConversationId: conversationId, agentStatus: 'idle',
+      conversationControls: { canActivate: true, canSwitch: true },
+    });
+    const view = workbench(idle('conv-a'));
+    await view.ready();
+    const continueA = deferred<any>();
+    const continueB = deferred<any>();
+    view.handlers.continueTask = (id: string) => id === 'conv-a' ? continueA.promise : continueB.promise;
+    view.handlers.activateConversation = async (id: string) => {
+      view.current = idle(id);
+      return { ok: true };
+    };
+    const start = (id: string) => view.ui.continueInterruptedTask({ conversationId: id, canContinue: true,
+      taskId: `task-${id}`, interruptedTurnId: 'interrupted-turn', recoveryRevision: 'revision' },
+    { root: view.document.createElement('article') });
+    const a = start('conv-a');
+    await openB(view);
+    const b = start('conv-b');
+    try {
+      expect(view.calls.filter(call => call.method === 'continueTask').map(call => call.scope.conversationId))
+        .toEqual(['conv-a', 'conv-b']);
+    } finally {
+      continueA.resolve({ ok: true });
+      continueB.resolve({ ok: true });
+      await Promise.all([a, b]);
+    }
+  });
+});
 
 describe('A9-57 read-only browsing while the execution conversation runs', () => {
   beforeEach(() => jest.useFakeTimers());

@@ -76,7 +76,7 @@ describe('A9-68 nonblocking checkpoint recovery', () => {
     expect(runtime.getSnapshot().activeConversationId).toBeTruthy();
     const turn = runtime.submitTurn('hello');
     const diff = runtime.getDiff(turnId);
-    const undo = runtime.undoTurn(turnId);
+    const undo = runtime.undoTurn(turnId).then((value: any) => value, (error: Error) => error);
     // 对账未完成时入口不 resolve（等待，而非无限轮询卡死）。
     const stillWaiting = await Promise.race([
       Promise.all([turn, diff, undo].map((p) => p.then(() => 'resolved'))),
@@ -86,8 +86,9 @@ describe('A9-68 nonblocking checkpoint recovery', () => {
     expect(requests).toBe(0);
     release();
     expect((await diff).ok).toBe(true);
-    expect((await undo).ok).toBe(true);
+    expect(await undo).toMatchObject({ code: 'A9_CONVERSATION_BUSY' });
     expect((await turn).ok).toBe(true);
+    expect((await runtime.undoTurn(turnId)).ok).toBe(true);
     expect(requests).toBe(1);
     await runtime.whenReady();
   });

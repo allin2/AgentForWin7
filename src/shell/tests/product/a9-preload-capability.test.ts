@@ -152,4 +152,51 @@ describe('A9 preload capability boundary', () => {
       action: 'review.apply', sessionId: 'session-1',
     }));
   });
+
+  // A9-72 (ADR-0347): reminder actions are scope-bound schema 9 calls and the notice channel is a validated, removable listener.
+  it('binds reminder actions to the exact (workspaceId, conversationId) scope at schema 9 and never sends a scope-less reminder', async () => {
+    const { api, invoke } = loadPreload(['electron', 'main.js']);
+    const scope = { workspaceId: 'a'.repeat(64), conversationId: 'c-1' };
+    const bound = api.a9.forScope(scope);
+    await bound.setConversationReminder('c-1', '2026-11-21T01:00:00.000Z');
+    await bound.cancelConversationReminder('c-1', 'r-1');
+    await bound.acknowledgeConversationReminder('c-1', 'r-1');
+    await bound.wakeConversation('c-1', 'r-1');
+    expect(invoke.mock.calls.map((call: any) => call[1])).toEqual([
+      { schemaVersion: 9, action: 'a9.conversation.remind.set', payload: { conversationId: 'c-1', dueAt: '2026-11-21T01:00:00.000Z' }, scope },
+      { schemaVersion: 9, action: 'a9.conversation.remind.cancel', payload: { conversationId: 'c-1', reminderId: 'r-1' }, scope },
+      { schemaVersion: 9, action: 'a9.conversation.remind.ack', payload: { conversationId: 'c-1', reminderId: 'r-1' }, scope },
+      { schemaVersion: 9, action: 'a9.conversation.wake', payload: { conversationId: 'c-1', reminderId: 'r-1' }, scope },
+    ]);
+    expect(Object.isFrozen(bound)).toBe(true);
+  });
+
+  it('delivers only well-formed A9 notices, validates the callback, and unsubscribes by removing the same listener', () => {
+    jest.resetModules();
+    const listeners: Record<string, Array<(event: unknown, message: unknown) => void>> = {};
+    const removeListener = jest.fn();
+    let exposed: Record<string, any> | undefined;
+    jest.doMock('electron', () => ({
+      contextBridge: { exposeInMainWorld: (_name: string, value: Record<string, any>) => { exposed = value; } },
+      ipcRenderer: { invoke: jest.fn(), send: jest.fn(), removeListener,
+        on: (channel: string, listener: (event: unknown, message: unknown) => void) => { (listeners[channel] ||= []).push(listener); } },
+    }), { virtual: true });
+    const originalArgv = process.argv;
+    process.argv = ['electron', 'main.js'];
+    try { require('../../product/preload'); } finally { process.argv = originalArgv; }
+    const api = exposed!;
+    expect(() => api.onA9Notification('not a function')).toThrow(TypeError);
+    const callback = jest.fn();
+    const off = api.onA9Notification(callback);
+    const [listener] = listeners['a9:notification'];
+    const toast = { schemaVersion: 1, type: 'toast', total: 1, items: [{ kind: 'approval', workspaceId: 'w', conversationId: 'c', title: 't' }] };
+    listener({}, toast);
+    listener({}, { schemaVersion: 1, type: 'open-due-list' });
+    for (const bad of [null, undefined, 'x', {}, { schemaVersion: 2, type: 'toast' }, { schemaVersion: 1, type: 'exec' }, { schemaVersion: 1 }]) listener({}, bad);
+    expect(callback.mock.calls.map((call: any) => call[0])).toEqual([toast, { schemaVersion: 1, type: 'open-due-list' }]);
+    off();
+    expect(removeListener).toHaveBeenCalledWith('a9:notification', listener);
+    // The Renderer is never handed ipcRenderer or a generic channel API.
+    expect(Object.keys(api).filter(key => /ipc|invoke|channel|send$/i.test(key))).toEqual([]);
+  });
 });

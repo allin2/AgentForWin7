@@ -76,6 +76,9 @@ function loadMainHarness(options: { failHost?: boolean; deferPaint?: boolean; re
     if (request.endsWith('/active-workspace-store')) return { createActiveWorkspaceStore: () => ({ load: () => options.restore ? { workspacePath } : null, save() {} }) };
     if (request.endsWith('/security-policy')) return { installSessionPolicy() {}, installWindowPolicy() {} };
     if (request.endsWith('/a9-office-preview')) return require('../../product/a9-office-preview');
+    // A9-72: the main entry composes the reminder scheduler and the notification centre; both are pure and run as-is.
+    if (request.endsWith('/a9-reminder-service')) return require('../../product/a9-reminder-service');
+    if (request.endsWith('/a9-notification-center')) return require('../../product/a9-notification-center');
     if (request.endsWith('/desktop-host')) return { createDesktopHost: () => { calls.push('createDesktopHost'); if (options.failHost) throw new Error('HOST_FAIL'); return host; }, serializeError: (e: any) => ({ code: e.code || 'ERR', message: e.message }) };
     if (request.endsWith('/credential-vault')) return { createDpapiCredentialVault: () => ({}) };
     if (request.endsWith('/runner-runtime')) return { createProductRunner: () => null };
@@ -123,6 +126,25 @@ describe('A9-17 real main entry startup ordering', () => {
       const h = loadMainHarness({ platform: 'win32' });
       expect(h.calls).toContain('app.disableHardwareAcceleration');
     }
+  });
+
+  // A9-72 (ADR-0347): the main entry hands reminder changes to the scheduler and disposes it on quit; a minimal state manager never throws.
+  test('A9-72 wires onReminderChanged to the scheduler and survives a state manager without reminder support', async () => {
+    const h = loadMainHarness();
+    expect(typeof h.a9Config.onReminderChanged).toBe('function');
+    for (const action of ['a9.conversation.remind.set', 'a9.conversation.remind.cancel', 'a9.conversation.remind.ack', 'a9.conversation.wake']) {
+      expect(() => h.a9Config.onReminderChanged({ action, scope: { workspaceId: 'a'.repeat(64), conversationId: 'c1' }, reminderId: 'r1' })).not.toThrow();
+    }
+    await until(() => h.records.some(record => record.event === 'a9-notification'));
+    expect(h.records.find(record => record.event === 'a9-notification')!.values).toEqual(expect.objectContaining({ errorCode: expect.stringMatching(/^A9_/) }));
+    expect(() => h.app.emit('will-quit')).not.toThrow();
+  });
+
+  test('A9-72 review P2-3: replacing a reminder drops the old one from the merge window before suppressing what already waits', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', '..', 'product', 'main.js'), 'utf8');
+    const branch = source.slice(source.indexOf("if (action === 'a9.conversation.remind.set')"));
+    expect(branch.indexOf('forgetConversationReminders(scope.conversationId)')).toBeGreaterThan(-1);
+    expect(branch.indexOf('forgetConversationReminders')).toBeLessThan(branch.indexOf('suppressConversation'));
   });
 
   test('defers host creation until ready-to-show and gates valid IPC', async () => {

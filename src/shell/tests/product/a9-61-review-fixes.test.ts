@@ -303,6 +303,7 @@ describe('A9-61 review wait boundaries', () => {
     let closing: Promise<any> | undefined, undo: Promise<any> | undefined;
     try {
       const runtime = f.createRuntime();
+      runtime.setMode('full_access');
       await f.services[0].write('note.txt', 'keep after shutdown', { turnId: 'undo-turn' });
       f.persistence.saveCheckpoint({ turnId: 'undo-turn', sessionId: runtime.getSnapshot().activeConversationId, payload: {} });
       const reconcile = f.services[0].reconcilePendingExternalBaseline.bind(f.services[0]);
@@ -310,7 +311,8 @@ describe('A9-61 review wait boundaries', () => {
         entered.release(); await gate.promise; return reconcile(...args);
       });
       undo = runtime.undoTurn('undo-turn'); const outcome = undo!.then(() => null, error => error);
-      await entered.promise; closing = runtime.shutdown();
+      await Promise.race([entered.promise, outcome.then(error => { throw new Error('Undo never reached verification: ' + String(error)); })]);
+      closing = runtime.shutdown();
       expect(runtime.getSnapshot().lock.held).toBe(true);
       gate.release(); expect(await outcome).toMatchObject({ code: 'A9_RUNTIME_SHUTDOWN' });
       await closing;
@@ -493,7 +495,7 @@ describe('A9-61 review wait boundaries', () => {
     } finally { await f.close(); }
   });
 
-  it.each(['normal', 'listing-failure'])('F3 revokes both populated caches before new-secret validation yields (%s)', async failure => {
+  it.each(['normal', 'listing-failure'])('F3 revokes the shared checkpoint cache before new-secret validation yields (%s)', async failure => {
     const f = environment(); const gate = deferred(), entered = deferred();
     const secret = 'NEWLY-REGISTERED-CHECKPOINT-SECRET-61';
     let configuring: Promise<any> | undefined;
@@ -508,21 +510,23 @@ describe('A9-61 review wait boundaries', () => {
       fs.writeFileSync(path.join(f.a, 'note.txt'), secret, 'utf8');
       await f.services[0].read('note.txt');
       await f.services[0].write('note.txt', 'safe replacement', { turnId: 'secret-turn' });
-      f.persistence.saveCheckpoint({ turnId: 'secret-turn', sessionId: runtime.getSnapshot().activeConversationId, payload: {} });
+      const original = runtime.getSnapshot().activeConversationId;
+      f.persistence.saveCheckpoint({ turnId: 'secret-turn', sessionId: original, payload: {} });
       expect((await runtime.submitTurn('complete without tools')).ok).toBe(true);
-      expect(f.services).toHaveLength(2);
-      const managers = f.services.map(service => service.getCheckpointManager());
-      expect(managers[0]).not.toBe(managers[1]);
-      for (const manager of managers) {
-        expect(manager.loadCheckpoint('secret-turn')).toBeDefined();
-        expect(JSON.stringify(manager.getTurnDiff('secret-turn'))).toContain(secret);
-      }
-      if (failure === 'listing-failure') jest.spyOn(managers[1], 'listPersistedTurns').mockImplementation(() => {
+      runtime.createConversation({ mode: 'read_only' });
+      expect((await runtime.submitTurn('complete from sibling')).ok).toBe(true);
+      runtime.activateConversation(original);
+      expect(f.services).toHaveLength(3);
+      const manager = f.services[0].getCheckpointManager();
+      for (const service of f.services) expect(service.getCheckpointManager()).toBe(manager);
+      expect(manager.loadCheckpoint('secret-turn')).toBeDefined();
+      expect(JSON.stringify(manager.getTurnDiff('secret-turn'))).toContain(secret);
+      if (failure === 'listing-failure') jest.spyOn(manager, 'listPersistedTurns').mockImplementation(() => {
         throw new Error('TEST_ONLY_CHECKPOINT_LISTING_FAILED');
       });
-      const validate = managers[0].revalidatePersistedTurnsAsync.bind(managers[0]);
-      // Start real validation (which revokes manager 1), then hold its completion.
-      jest.spyOn(managers[0], 'revalidatePersistedTurnsAsync').mockImplementation(() => {
+      const validate = manager.revalidatePersistedTurnsAsync.bind(manager);
+      // Start real validation (which revokes the shared cache), then hold its completion.
+      jest.spyOn(manager, 'revalidatePersistedTurnsAsync').mockImplementation(() => {
         const result = validate();
         const settled = result.then(() => null, (error: any) => error);
         entered.release();
@@ -538,7 +542,8 @@ describe('A9-61 review wait boundaries', () => {
       const configurationError = await configured;
       expect(exposed).toBe(false);
       expect(String(readError && readError.message)).toContain('A9_CHECKPOINT_SECRET_BLOCKED');
-      expect(String(configurationError && configurationError.message)).toContain('A9_CHECKPOINT_SECRET_BLOCKED');
+      expect(String(configurationError && configurationError.message)).toContain(
+        failure === 'listing-failure' ? 'TEST_ONLY_CHECKPOINT_LISTING_FAILED' : 'A9_CHECKPOINT_SECRET_BLOCKED');
       expect(JSON.stringify(runtime.getSnapshot())).not.toContain(secret);
       expect(JSON.stringify(f.persistence.listSessionEvents(runtime.getSnapshot().activeConversationId))).not.toContain(secret);
     } finally {

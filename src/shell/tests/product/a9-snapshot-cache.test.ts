@@ -398,6 +398,8 @@ describe('A9 getSnapshot hot-path cache, invalidation, and managed process sync'
       releaseWorkspaceLock: jest.fn(),
       getConversationMetadata: jest.fn(() => ({})),
       getConversationDraftCiphertext: jest.fn(() => null),
+      getConversationReminder: jest.fn(() => null),
+      getConversationAttentionKey: jest.fn(() => null),
       getConversationInboxSummary: jest.fn(() => ({
         settledAt: null, lastVisitedAt: null, lastCompletedAt: null, lastActivityAt: '2026-11-01T00:00:00.000Z',
       })),
