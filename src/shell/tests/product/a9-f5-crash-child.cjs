@@ -20,7 +20,7 @@ const markerFile = process.env.A9_F5_MARKER;
 const runtime = createA9AgentRuntime({
   workspaceRoot,
   dataRoot,
-  ownerId: `f5-child-${process.pid}`,
+  ownerId: `main-${process.pid}`,
   openDatabase: (p, o) => new Database(p, o && o.readonly ? { readonly: true } : {}),
 });
 

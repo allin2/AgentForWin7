@@ -42,8 +42,13 @@ export function identityChanged(label: string, code?: string): WorkspaceError {
 }
 
 function comparablePath(value: string): string {
-  const normalized = path.normalize(value).replace(/[\\/]+$/, '');
-  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+  const normalized = path.normalize(value);
+  const root = path.parse(normalized).root;
+  if (process.platform === 'win32') {
+    const trimmed = normalized.length > root.length ? normalized.replace(/[\\/]+$/, '') : normalized;
+    return trimmed.toLowerCase();
+  }
+  return normalized.length > root.length ? normalized.replace(/\/+$/, '') : normalized;
 }
 
 export function samePath(a: string, b: string): boolean {

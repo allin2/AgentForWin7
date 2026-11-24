@@ -96,12 +96,57 @@ export class TreeSlice {
   }
 }
 
-async function hashFileContentAsync(filePath: string, slice: TreeSlice, options: TreeOptions): Promise<string> {
+/** One read buffer per tree walk, allocated on first use (never per file). */
+type ReadBuffer = () => Buffer;
+function lazyReadBuffer(): ReadBuffer {
+  let buffer: Buffer | undefined;
+  return () => (buffer ??= Buffer.allocUnsafe(TREE_READ_CHUNK_BYTES));
+}
+
+/**
+ * Reads a file whose lstat size was at most FILE_COPY_SYNC_LIMIT_BYTES
+ * synchronously on the verified descriptor, the same rule copyFileBound uses.
+ * Returns true at EOF; false if the file grew past the limit since lstat, in
+ * which case the caller streams the remainder cooperatively on the same fd.
+ */
+function readSmallFileSync(fd: number, buffer: Buffer, onChunk: (chunk: Buffer) => void): boolean {
+  let total = 0;
+  for (;;) {
+    const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, null);
+    if (bytesRead <= 0) return true;
+    onChunk(buffer.subarray(0, bytesRead));
+    total += bytesRead;
+    if (total > FILE_COPY_SYNC_LIMIT_BYTES) return false;
+  }
+}
+
+/**
+ * The caller must have run guardCheck(filePath) in the same synchronous turn
+ * (no await or callback in between) before calling this function.
+ */
+async function hashFileContentAsync(
+  filePath: string,
+  size: number,
+  slice: TreeSlice,
+  readBuffer: ReadBuffer,
+): Promise<string> {
   const digest = crypto.createHash('sha256');
-  guardCheck(options, filePath);
-  const fd = fs.openSync(filePath, 'r');
+  let fd: number | undefined = fs.openSync(filePath, 'r');
   try {
-    const buffer = Buffer.allocUnsafe(TREE_READ_CHUNK_BYTES);
+    const buffer = readBuffer();
+    let bytesSeen = 0;
+    if (size <= FILE_COPY_SYNC_LIMIT_BYTES) {
+      const eof = readSmallFileSync(fd, buffer, (chunk) => { bytesSeen += chunk.length; digest.update(chunk); });
+      if (eof) {
+        // No descriptor stays open across the yield below.
+        const openFd = fd;
+        fd = undefined;
+        fs.closeSync(openFd);
+        if (bytesSeen > 0) await slice.step();
+        return digest.digest('hex');
+      }
+      await slice.step();
+    }
     for (;;) {
       const bytesRead = await readChunk(fd, buffer);
       if (bytesRead <= 0) break;
@@ -109,7 +154,7 @@ async function hashFileContentAsync(filePath: string, slice: TreeSlice, options:
       await slice.step();
     }
   } finally {
-    fs.closeSync(fd);
+    if (fd !== undefined) fs.closeSync(fd);
   }
   return digest.digest('hex');
 }
@@ -118,6 +163,7 @@ async function hashFileContentAsync(filePath: string, slice: TreeSlice, options:
 export async function hashDirectoryTreeAsync(root: string, options: TreeOptions = {}): Promise<string> {
   const slice = new TreeSlice(options.signal);
   const digest = crypto.createHash('sha256');
+  const readBuffer = lazyReadBuffer();
   const visit = async (absolute: string, relative: string): Promise<void> => {
     await slice.step();
     guardCheck(options, absolute);
@@ -136,7 +182,9 @@ export async function hashDirectoryTreeAsync(root: string, options: TreeOptions 
       return;
     }
     if (stat.isFile()) {
-      digest.update(`F\0${normalized}\0${stat.size}\0${await hashFileContentAsync(absolute, slice, options)}\0`);
+      // guardCheck(absolute) above covers the open: only synchronous lstat and
+      // digest updates run in between.
+      digest.update(`F\0${normalized}\0${stat.size}\0${await hashFileContentAsync(absolute, stat.size, slice, readBuffer)}\0`);
       return;
     }
     digest.update(`O\0${normalized}\0${stat.mode}\0${stat.size}\0`);
@@ -153,6 +201,7 @@ export async function forEachTreeFileAsync(
   options: TreeOptions = {},
 ): Promise<void> {
   const slice = new TreeSlice(options.signal);
+  const readBuffer = lazyReadBuffer();
   const visit = async (absolute: string, relative: string): Promise<void> => {
     await slice.step();
     onEntry(relative, undefined);
@@ -164,15 +213,28 @@ export async function forEachTreeFileAsync(
         await visit(path.join(absolute, name), path.join(relative, name));
       }
     } else if (stat.isFile()) {
-      guardCheck(options, absolute);
-      const fd = fs.openSync(absolute, 'r');
+      // guardCheck(absolute) above covers the open: only the synchronous lstat
+      // runs in between (no await, no callback).
+      let fd: number | undefined = fs.openSync(absolute, 'r');
       let content: Buffer;
       try {
-        content = await new Promise<Buffer>((resolve, reject) => {
-          fs.readFile(fd, (error, data) => (error ? reject(error) : resolve(data)));
-        });
+        const chunks: Buffer[] = [];
+        const eof = stat.size <= FILE_COPY_SYNC_LIMIT_BYTES &&
+          readSmallFileSync(fd, readBuffer(), (chunk) => { chunks.push(Buffer.from(chunk)); });
+        if (eof) {
+          const openFd = fd;
+          fd = undefined;
+          fs.closeSync(openFd);
+          content = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+        } else {
+          const openFd = fd;
+          const rest = await new Promise<Buffer>((resolve, reject) => {
+            fs.readFile(openFd, (error, data) => (error ? reject(error) : resolve(data)));
+          });
+          content = chunks.length ? Buffer.concat([...chunks, rest]) : rest;
+        }
       } finally {
-        fs.closeSync(fd);
+        if (fd !== undefined) fs.closeSync(fd);
       }
       onEntry(relative, content);
     }
@@ -199,7 +261,12 @@ function isSubPath(parent: string, child: string): boolean {
   return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
-/** Copies one regular file; contents above the sync limit move through bound descriptors. */
+/**
+ * Copies one regular file; contents above the sync limit move through bound descriptors.
+ * `verified` means the caller ran guardCheck(from) and guardCheck(to) in the
+ * same synchronous turn with no await or callback since; otherwise both are
+ * checked again here before the first call on either path.
+ */
 async function copyFileBound(
   from: string,
   to: string,
@@ -207,22 +274,24 @@ async function copyFileBound(
   slice: TreeSlice,
   options: TreeOptions,
   sideEffect: () => void,
+  verified: boolean,
 ): Promise<void> {
-  if (fromStat.size <= FILE_COPY_SYNC_LIMIT_BYTES) {
+  if (!verified) {
     guardCheck(options, from);
     guardCheck(options, to);
+  }
+  if (fromStat.size <= FILE_COPY_SYNC_LIMIT_BYTES) {
     fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
     sideEffect();
     guardCheck(options, to);
     fs.chmodSync(to, fromStat.mode);
     return;
   }
-  guardCheck(options, from);
   const rfd = fs.openSync(from, 'r');
   let wfd: number | undefined;
   let createdIdentity: fs.Stats | undefined;
   try {
-    guardCheck(options, to);
+    // Only the synchronous open of `from` ran since `to` was checked.
     wfd = fs.openSync(to, 'wx');
     createdIdentity = fs.fstatSync(wfd);
     sideEffect();
@@ -352,7 +421,10 @@ export async function copyTreeAsync(
         fs.unlinkSync(to);
         sideEffect();
       }
-      await copyFileBound(from, to, fromStat, slice, options, sideEffect);
+      // Without a replacement, the checks of `from` and `to` above are the
+      // last ones and only synchronous lstat calls ran since; after the
+      // sideEffect callback both are checked again.
+      await copyFileBound(from, to, fromStat, slice, options, sideEffect, !toStat);
       return;
     }
     if (fromStat.isSocket()) throw cpError('ERR_FS_CP_SOCKET', `cannot copy a socket file: ${from}`);
@@ -379,7 +451,7 @@ export async function removeTreeAsync(
       guardCheck(options, absolute);
       fs.rmdirSync(absolute);
     } else {
-      guardCheck(options, absolute);
+      // lstatOrUndefined checked `absolute` and only its synchronous lstat ran since.
       fs.unlinkSync(absolute);
     }
     sideEffect();

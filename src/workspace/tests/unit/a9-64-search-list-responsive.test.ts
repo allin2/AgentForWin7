@@ -65,6 +65,10 @@ function writeRandomTree(root: string, caseIndex: number): number {
   return count;
 }
 
+// 10,000-20,301 real files are created per test; on Windows NTFS runners the
+// fixture writes alone approach Jest's 5 s default. Counts and assertions stay.
+const LARGE_FIXTURE_TIMEOUT_MS = 60_000;
+
 describe('A9-64 responsive list/search', () => {
   let tempDir: string;
 
@@ -287,7 +291,7 @@ describe('A9-64 responsive list/search', () => {
     setTimeout(() => controller.abort(), 0);
     await expect(pending).rejects.toThrow('目录读取已取消');
     expect(Date.now() - started).toBeLessThan(200);
-  });
+  }, LARGE_FIXTURE_TIMEOUT_MS);
 
   it('uses operation-specific cancellation text for repeated list and search cancellations', async () => {
     for (let i = 0; i < 2400; i += 1) {
@@ -381,7 +385,7 @@ describe('A9-64 responsive list/search', () => {
     expect(over.filesScanned).toBe(20000);
     expect(over.truncated).toBe(true);
     expect(over.truncationReasons).toEqual(['files']);
-  });
+  }, LARGE_FIXTURE_TIMEOUT_MS);
 
   it('stops reading queued directories after reaching the file or match limit', async () => {
     const firstDir = path.join(tempDir, 'a');
@@ -415,7 +419,7 @@ describe('A9-64 responsive list/search', () => {
     } finally {
       readdir.mockRestore();
     }
-  });
+  }, LARGE_FIXTURE_TIMEOUT_MS);
 
   it('reports search truncation reason and cancels during traversal', async () => {
     fs.writeFileSync(path.join(tempDir, 'hit.txt'), 'needle\n');
@@ -430,7 +434,7 @@ describe('A9-64 responsive list/search', () => {
     setTimeout(() => controller.abort(), 10);
     await expect(pending).rejects.toThrow('搜索已被用户取消');
     expect(Date.now() - started).toBeLessThan(200);
-  });
+  }, LARGE_FIXTURE_TIMEOUT_MS);
 
   it('throws a stable error when the search root cannot be read', async () => {
     const readdir = jest.spyOn(fs.promises, 'readdir').mockRejectedValue(Object.assign(new Error('root denied'), { code: 'EACCES' }));

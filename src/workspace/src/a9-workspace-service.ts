@@ -230,6 +230,20 @@ function verifyDirectoryScan(identity: DirectoryScanIdentity): void {
   throw new WorkspaceError('DIRECTORY_READ_FAILED', '目录身份已变化或无法确认，拒绝返回扫描结果。');
 }
 
+/**
+ * Win32 NTFS/FAT rejects any single path component longer than 255 UTF-16 code
+ * units with ERROR_INVALID_NAME, which libuv maps to ENOENT. Used only on
+ * win32 to classify an ENOENT lookup as PATH_TOO_LONG under the existing
+ * A9-67 F-022 contract; POSIX continues to use the OS ENAMETOOLONG errno.
+ */
+const WIN32_MAX_COMPONENT_UNITS = 255;
+
+function hasOverLongWin32Component(absolute: string): boolean {
+  if (process.platform !== 'win32') return false;
+  const parsed = path.win32.parse(absolute);
+  return absolute.slice(parsed.root.length).split(/[\\/]+/).some((part) => part.length > WIN32_MAX_COMPONENT_UNITS);
+}
+
 const MAX_BASELINE_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_BASELINE_TOTAL_BYTES = 40 * 1024 * 1024;
 
@@ -308,7 +322,9 @@ export class A9WorkspaceService {
     } catch (error) {
       canonicalRoot = path.resolve(workspaceRoot);
       const code = (error as NodeJS.ErrnoException)?.code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') {
+      if (code === 'ENOENT' && hasOverLongWin32Component(canonicalRoot)) {
+        this.rootIdentityError = new WorkspaceError('PATH_TOO_LONG', '工作区根路径超过当前系统允许的长度（ENAMETOOLONG）；请缩短路径后重试。');
+      } else if (code === 'ENOENT' || code === 'ENOTDIR') {
         // A9-55 default workspace: the directory is created lazily, so a root
         // that does not exist yet stays valid. Its nearest existing ancestor is
         // still canonicalized so later paths agree with resolvePath.
@@ -560,6 +576,9 @@ export class A9WorkspaceService {
         return true;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === 'ENOENT' && hasOverLongWin32Component(candidate)) {
+          throw identityError(Object.assign(new Error('over-long win32 path component'), { code: 'ENAMETOOLONG' }));
+        }
         if (code === 'ENOENT' || code === 'ENOTDIR') return false;
         throw identityError(error);
       }

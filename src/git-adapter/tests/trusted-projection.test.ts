@@ -9,6 +9,48 @@ import * as os from 'os';
 import * as path from 'path';
 import { projectTrustedGit } from '../src';
 
+// Fake Git sentinels: real files named git/git.exe that the unmocked
+// resolveTrustedGitExecutable must still accept by its own rules (git.exe
+// only on Windows). Only an exact sentinel path is run as `node <script>`;
+// every other execFile, including the real Git, is untouched.
+const fakeGitScripts = new Map<string, string>();
+jest.mock('child_process', () => {
+  const actual = jest.requireActual('child_process');
+  return {
+    ...actual,
+    execFile: (file: string, args: string[], ...rest: any[]) => {
+      const script = fakeGitScripts.get(file);
+      return script ? actual.execFile(process.execPath, [script, ...args], ...rest) : actual.execFile(file, args, ...rest);
+    },
+  };
+});
+
+const GIT_BIN = process.platform === 'win32' ? 'git.exe' : 'git';
+
+/**
+ * Installs `<dir>/git(.exe)` whose execution runs `script` with this Node binary.
+ * Returns how many times the script really ran, so a test cannot pass through
+ * any other execution path.
+ */
+function installFakeGit(dir: string, script: string): () => number {
+  const sentinel = path.join(dir, GIT_BIN);
+  fs.writeFileSync(sentinel, 'fake git sentinel; executed only through the test execFile wrapper\n');
+  fs.chmodSync(sentinel, 0o755);
+  const marker = path.join(dir, 'fake-git.calls');
+  const scriptPath = path.join(dir, 'fake-git.js');
+  fs.writeFileSync(scriptPath, `require('fs').appendFileSync(${JSON.stringify(marker)}, 'x');\n${script}`, 'utf8');
+  fakeGitScripts.set(sentinel, scriptPath);
+  return () => (fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8').length : 0);
+}
+
+/** Script tail that hands the remaining arguments to the real Git and keeps its exit code. */
+function delegateToRealGit(realGit: string): string {
+  return [
+    `const result = require('child_process').spawnSync(${JSON.stringify(realGit)}, args, { stdio: 'inherit' });`,
+    'process.exit(result.status === null ? 1 : result.status);',
+  ].join('\n');
+}
+
 function git(cwd: string, ...args: string[]): void {
   execFileSync('git', args, { cwd, stdio: 'pipe', env: cleanGitEnv() });
 }
@@ -24,7 +66,7 @@ function cleanGitEnv(): NodeJS.ProcessEnv {
 function findGitBinary(): string {
   for (const dir of (process.env.PATH || '').split(path.delimiter)) {
     if (!dir) continue;
-    const candidate = path.join(dir, 'git');
+    const candidate = path.join(dir, GIT_BIN);
     try {
       fs.accessSync(candidate, fs.constants.X_OK);
       return candidate;
@@ -59,6 +101,7 @@ describe('A9-05: trusted git projection on real temp repositories', () => {
   });
 
   afterEach(() => {
+    fakeGitScripts.clear();
     fs.rmSync(repo, { recursive: true, force: true });
     if (previousGitConfigGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
     else process.env.GIT_CONFIG_GLOBAL = previousGitConfigGlobal;
@@ -138,22 +181,22 @@ describe('A9-05: trusted git projection on real temp repositories', () => {
     const fakeRoot = makeTempDir('a9-63-git-no-commit-');
     try {
       const realGit = findGitBinary();
-      const fakeGit = path.join(fakeRoot, 'git');
-      fs.writeFileSync(fakeGit, [
-        '#!/bin/sh',
-        'while [ "$1" = "-c" ]; do shift 2; done',
-        'if [ "$1" = "rev-parse" ] && [ "$2" = "--verify" ]; then exit 1; fi',
-        'if [ "$1" = "rev-parse" ] && [ "$2" = "--abbrev-ref" ]; then exit 128; fi',
-        'if [ "$1" = "diff" ]; then',
-        `  exec ${JSON.stringify(process.execPath)} -e 'process.stdout.write("x".repeat(5 * 1024 * 1024))'`,
-        'fi',
-        `exec ${JSON.stringify(realGit)} "$@"`,
+      const fakeCalls = installFakeGit(fakeRoot, [
+        'let args = process.argv.slice(2);',
+        "while (args[0] === '-c') args = args.slice(2);",
+        "if (args[0] === 'rev-parse' && args[1] === '--verify') process.exit(1);",
+        "if (args[0] === 'rev-parse' && args[1] === '--abbrev-ref') process.exit(128);",
+        "if (args[0] === 'diff') {",
+        "  process.stdout.write('x'.repeat(5 * 1024 * 1024));",
+        '} else {',
+        delegateToRealGit(realGit),
+        '}',
         '',
-      ].join('\n'), 'utf8');
-      fs.chmodSync(fakeGit, 0o755);
+      ].join('\n'));
       process.env.PATH = `${fakeRoot}${path.delimiter}${oldPath || ''}`;
 
       const projection = await projectTrustedGit(repo);
+      expect(fakeCalls()).toBeGreaterThan(0);
       expect(projection.isGit).toBe(true);
       expect(projection.head).toBeUndefined();
       expect(projection.branch).toBeUndefined();
@@ -232,9 +275,9 @@ describe('A9-05: trusted git projection on real temp repositories', () => {
       process.env.PATH = fakeRoot;
       const missing = await projectTrustedGit(repo);
       expect(missing.diagnostics?.[0]).toMatchObject({ code: 'A9_GIT_SPAWN_FAILED' });
-      fs.writeFileSync(path.join(fakeRoot, 'git'), '#!/bin/sh\nexit 7\n');
-      fs.chmodSync(path.join(fakeRoot, 'git'), 0o755);
+      const fakeCalls = installFakeGit(fakeRoot, 'process.exit(7);\n');
       const failed = await projectTrustedGit(repo);
+      expect(fakeCalls()).toBeGreaterThan(0);
       expect(failed.diagnostics?.[0]).toMatchObject({ code: 'A9_GIT_EXIT_FAILED' });
     } finally {
       process.env.PATH = oldPath;
@@ -257,20 +300,19 @@ describe('A9-05: trusted git projection on real temp repositories', () => {
     const fakeRoot = makeTempDir('a9-git-config-fake-');
     try {
       const realGit = findGitBinary();
-      const fakeGit = path.join(fakeRoot, 'git');
-      fs.writeFileSync(fakeGit, [
-        '#!/bin/sh',
-        'if [ "$1" = "config" ]; then',
-        '  echo "synthetic config failure" >&2',
-        '  exit 9',
-        'fi',
-        `exec ${JSON.stringify(realGit)} "$@"`,
+      const fakeCalls = installFakeGit(fakeRoot, [
+        'const args = process.argv.slice(2);',
+        "if (args[0] === 'config') {",
+        "  process.stderr.write('synthetic config failure\\n');",
+        '  process.exit(9);',
+        '}',
+        delegateToRealGit(realGit),
         '',
       ].join('\n'));
-      fs.chmodSync(fakeGit, 0o755);
       process.env.PATH = `${fakeRoot}${path.delimiter}${oldPath || ''}`;
 
       const projection = await projectTrustedGit(repo);
+      expect(fakeCalls()).toBeGreaterThan(0);
       expect(projection.diagnostics).toEqual(expect.arrayContaining([
         expect.objectContaining({ code: 'A9_GIT_CONFIG_UNREADABLE' }),
       ]));

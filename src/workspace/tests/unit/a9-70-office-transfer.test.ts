@@ -5,6 +5,36 @@ import * as path from 'path';
 import type { RegisteredTransferWorkspace, TransferApprovalBinding } from '../../src/a9-office-transfer';
 const { OfficeTransferService, CheckpointManager } = require('../../dist');
 
+/** Short canonical fixture parent. Paired-transfer recovery candidates add about
+ * 150-180 characters below each workspace root, so a long CI TMPDIR (macOS
+ * /var/folders, verify run directories) must not push legitimate fixtures past
+ * the unchanged 240-character Win7 guard. realpathSync.native also expands
+ * Windows 8.3 components (RUNNER~1) the same way the product does. */
+function shortTempBase(): string {
+  const realTmp = fs.realpathSync.native(os.tmpdir());
+  if (realTmp.length <= 40) return realTmp;
+  if (process.platform !== 'win32') return fs.realpathSync.native('/tmp');
+  const runnerTemp = process.env.RUNNER_TEMP ? fs.realpathSync.native(process.env.RUNNER_TEMP) : '';
+  return runnerTemp && runnerTemp.length < realTmp.length ? runnerTemp : realTmp;
+}
+
+function withWin32Platform<T>(fn: () => T): T {
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+  try { return fn(); } finally { Object.defineProperty(process, 'platform', descriptor); }
+}
+const win83Tmp = (() => {
+  if (process.platform !== 'win32') return undefined;
+  for (const candidate of [os.tmpdir(), process.env.TEMP]) {
+    if (!candidate) continue;
+    try {
+      const lexical = fs.realpathSync(candidate), native = fs.realpathSync.native(candidate);
+      if (lexical.includes('~') && lexical.toLowerCase() !== native.toLowerCase()) return lexical;
+    } catch { /* ignore inaccessible temp var */ }
+  }
+  return undefined;
+})();
+
 describe('A9-70 paired transfer current dist', () => {
   let root: string, source: string, target: string;
   let registered: Map<string, RegisteredTransferWorkspace>;
@@ -28,7 +58,7 @@ describe('A9-70 paired transfer current dist', () => {
   };
   const move = async () => { const p = service.plan(input(), who); return service.execute(p.planId, who, approve(p)); };
   beforeEach(() => {
-    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'a970-transfer-')));
+    root = fs.realpathSync.native(fs.mkdtempSync(path.join(shortTempBase(), 'a970-')));
     source = path.join(root, '源 工作区'); target = path.join(root, '目标 工作区'); fs.mkdirSync(source); fs.mkdirSync(target);
     fs.writeFileSync(path.join(source, input().source.relativePath), bytes); approvals = new Map(); serial = 0; restart();
   });
@@ -91,6 +121,191 @@ describe('A9-70 paired transfer current dist', () => {
   });
   it.each(['../outside', '/absolute', 'C:\\outside', 'a\\b', '.agent_recovery/x', 'CON.txt', 'a/../b', 'trailing.', 'bad:ads', 'x'.repeat(241)])('rejects untrusted relative path %s', name => {
     const request = input(); request.target.relativePath = name; expect(() => service.plan(request, who)).toThrow(/A9_TRANSFER_/);
+  });
+  it('keeps the 240-character guard for full and recovery candidate paths of an accepted relative path', () => {
+    // Full target path exceeds 240 although the relative path itself passes relative().
+    const longRelative = 'd'.repeat(120) + '/' + 'e'.repeat(115);
+    expect(longRelative.length).toBeLessThanOrEqual(240);
+    expect(path.join(target, longRelative).length).toBeGreaterThan(240);
+    const full = input(); full.target.relativePath = longRelative;
+    expect(() => service.plan(full, who)).toThrow('A9_TRANSFER_PATH_TOO_LONG');
+    // Full target path is exactly 240, but its '.a9-transfer-<32 hex>' publication temp is longer.
+    const dirLength = 240 - target.length - 1 - '/x.bin'.length;
+    expect(dirLength).toBeGreaterThan(0); expect(dirLength).toBeLessThanOrEqual(255);
+    const candidate = input(); candidate.target.relativePath = 'c'.repeat(dirLength) + '/x.bin';
+    expect(candidate.target.relativePath.length).toBeLessThanOrEqual(240);
+    expect(path.join(target, candidate.target.relativePath).length).toBe(240);
+    expect(() => service.plan(candidate, who)).toThrow('A9_TRANSFER_PATH_TOO_LONG');
+    // Recovery snapshot candidate exceeds 240 even while endpoint paths fit well under 240.
+    const prefixLen = path.join(target, '.agent_recovery', 'snapshots', 'X', '0'.repeat(64), 'original.bin.tmp-9999999999-9999999999999').length - 1;
+    const longTurnId = 't'.repeat(Math.max(1, 241 - prefixLen));
+    expect(longTurnId.length).toBeLessThanOrEqual(128);
+    const recoveryOver = input(); recoveryOver.target.relativePath = 'x.bin'; recoveryOver.target.turnId = longTurnId;
+    expect(path.join(target, recoveryOver.target.relativePath).length).toBeLessThanOrEqual(240);
+    expect(() => service.plan(recoveryOver, who)).toThrow('A9_TRANSFER_PATH_TOO_LONG');
+    // Neither rejection created any directory or recovery state.
+    expect(fs.readdirSync(target)).toEqual([]);
+  });
+  it('rejects a non-link component that canonicalizes to another entry, alias-like or not', () => {
+    const sibling = path.join(root, 'other'); fs.mkdirSync(sibling);
+    const alias = path.join(root, 'TARGET~1'); fs.mkdirSync(alias);
+    const native = fs.realpathSync.native;
+    jest.spyOn(fs.realpathSync, 'native').mockImplementation(((p: fs.PathLike, o?: any) => {
+      const value = String(p);
+      if (value === target || value.startsWith(target + path.sep)) return sibling + value.slice(target.length);
+      if (value === alias || value.startsWith(alias + path.sep)) return sibling + value.slice(alias.length);
+      return native(p, o);
+    }) as typeof fs.realpathSync.native);
+    expect(() => service.plan(input(), who)).toThrow('A9_TRANSFER_REPARSE');
+    // A short-name-shaped component is only an alias when it is the same entry in the same parent.
+    registered.set('b', { workspaceId: 'b', workspaceRoot: alias, checkpoint: new CheckpointManager(alias) });
+    expect(() => service.plan(input(), who)).toThrow('A9_TRANSFER_REPARSE');
+    expect(fs.readdirSync(target)).toEqual([]); expect(fs.readdirSync(alias)).toEqual([]);
+  });
+  (win83Tmp ? it : it.skip)('accepts a real Windows 8.3 short-name workspace root end-to-end (move + reconcile + undo)', async () => {
+    // GitHub windows-2022 runners expose a RUNNER~1 short name in TEMP; skipped where no 8.3 alias exists.
+    const shortRoot = fs.mkdtempSync(path.join(win83Tmp!, 'a970-'));
+    try {
+      const shortSource = path.join(shortRoot, 's'), shortTarget = path.join(shortRoot, 't');
+      fs.mkdirSync(shortSource); fs.mkdirSync(shortTarget);
+      fs.writeFileSync(path.join(shortSource, input().source.relativePath), bytes);
+      expect(shortSource).toContain('~');
+      registered.set('a', { workspaceId: 'a', workspaceRoot: shortSource, checkpoint: new CheckpointManager(shortSource) });
+      registered.set('b', { workspaceId: 'b', workspaceRoot: shortTarget, checkpoint: new CheckpointManager(shortTarget) });
+      const result = await move();
+      expect(result.code).toBe('A9_TRANSFER_MOVED');
+      expect(fs.readFileSync(path.join(shortTarget, input().target.relativePath))).toEqual(bytes);
+      expect(service.reconcile(result.transferId, 'a', 'b').phase).toBe('moved');
+      const undo = service.planUndo(result.transferId, 'a', 'b', undoWho);
+      const undone = await service.executeUndo(undo.planId, undoWho, approve(undo, undoWho));
+      expect(undone.code).toBe('A9_TRANSFER_UNDONE');
+      expect(fs.readFileSync(path.join(shortSource, input().source.relativePath))).toEqual(bytes);
+    } finally {
+      fs.rmSync(shortRoot, { recursive: true, force: true }); expect(fs.existsSync(shortRoot)).toBe(false);
+    }
+  });
+  (process.platform === 'win32' ? it : it.skip)('rejects a real Windows NTFS junction as target segment or workspace root', () => {
+    const segJunction = path.join(target, 'junc'); fs.symlinkSync(source, segJunction, 'junction');
+    const reqSeg = input(); reqSeg.target.relativePath = 'junc/new.bin';
+    expect(() => service.plan(reqSeg, who)).toThrow('A9_TRANSFER_REPARSE');
+    const rootJunction = path.join(root, 'root-junc'); fs.symlinkSync(target, rootJunction, 'junction');
+    registered.set('b', { workspaceId: 'b', workspaceRoot: rootJunction, checkpoint: new CheckpointManager(rootJunction) });
+    expect(() => service.plan(input(), who)).toThrow('A9_TRANSFER_REPARSE');
+  });
+  it('never expands 8.3 short-name aliases inside model relativePath (protects .git/.agent_recovery)', () => {
+    const dotGit = path.join(target, '.git'); const longSub = path.join(target, 'longsubdir');
+    fs.mkdirSync(dotGit); fs.mkdirSync(longSub);
+    const rawFs: any = require('fs');
+    const native = rawFs.realpathSync.native, lstat = rawFs.lstatSync;
+    const aliasToGit = path.join(target, 'GIT~1'), aliasToSub = path.join(target, 'LONGSU~1');
+    jest.spyOn(rawFs.realpathSync, 'native').mockImplementation((p: any, o?: any) => {
+      const value = String(p);
+      if (value === aliasToGit || value.startsWith(aliasToGit + path.sep)) return dotGit + value.slice(aliasToGit.length);
+      if (value === aliasToSub || value.startsWith(aliasToSub + path.sep)) return longSub + value.slice(aliasToSub.length);
+      return native(p, o);
+    });
+    jest.spyOn(rawFs, 'lstatSync').mockImplementation((p: any, o?: any) => {
+      const value = String(p);
+      if (value === aliasToGit) return lstat(dotGit, o);
+      if (value === aliasToSub) return lstat(longSub, o);
+      return lstat(p, o);
+    });
+    withWin32Platform(() => {
+      const reqGit = input(); reqGit.target.relativePath = 'GIT~1/config';
+      expect(() => service.plan(reqGit, who)).toThrow('A9_TRANSFER_REPARSE');
+      const reqSub = input(); reqSub.target.relativePath = 'LONGSU~1/new.bin';
+      expect(() => service.plan(reqSub, who)).toThrow('A9_TRANSFER_REPARSE');
+    });
+  });
+  it('applies the 240-character guard to expanded canonical paths of an 8.3 workspace root', () => {
+    const longDir = path.join(root, 'e'.repeat(95)); fs.mkdirSync(longDir);
+    const longWs = path.join(longDir, 'ws'); fs.mkdirSync(longWs);
+    const shortDir = path.join(root, 'SHORT~1'); const shortWs = path.join(shortDir, 'ws');
+    const rawFs: any = require('fs');
+    const native = rawFs.realpathSync.native, lstat = rawFs.lstatSync, stat = rawFs.statSync;
+    jest.spyOn(rawFs.realpathSync, 'native').mockImplementation((p: any, o?: any) => {
+      const value = String(p);
+      if (value === shortDir || value.startsWith(shortDir + path.sep)) return longDir + value.slice(shortDir.length);
+      return native(p, o);
+    });
+    jest.spyOn(rawFs, 'lstatSync').mockImplementation((p: any, o?: any) => {
+      const value = String(p);
+      if (value === shortDir) return lstat(longDir, o);
+      if (value === shortWs) return lstat(longWs, o);
+      return lstat(p, o);
+    });
+    jest.spyOn(rawFs, 'statSync').mockImplementation((p: any, o?: any) => {
+      const value = String(p);
+      if (value === shortDir) return stat(longDir, o);
+      if (value === shortWs) return stat(longWs, o);
+      return stat(p, o);
+    });
+    withWin32Platform(() => {
+      // Case 1: only canonical endpoint (and publish temp) exceed 240; custom recovery root stays well under 240.
+      const shortRec = path.join(root, 'rec');
+      registered.set('b', { workspaceId: 'b', workspaceRoot: shortWs, checkpoint: new CheckpointManager(shortWs, shortRec) });
+      const longestShortRecCandidate = path.join(shortRec, 'snapshots', 'target-turn', '0'.repeat(64), 'original.bin.tmp-9999999999-9999999999999');
+      expect(longestShortRecCandidate.length).toBeLessThanOrEqual(240);
+      const pad = 245 - longWs.length - 1 - '.bin'.length;
+      const reqFile = input(); reqFile.target.relativePath = 'f'.repeat(pad) + '.bin';
+      expect(path.join(shortWs, reqFile.target.relativePath).length).toBeLessThanOrEqual(240);
+      expect(path.join(shortWs, '.a9-transfer-' + '0'.repeat(32)).length).toBeLessThanOrEqual(240);
+      expect(path.join(longWs, reqFile.target.relativePath).length).toBeGreaterThan(240);
+      expect(() => service.plan(reqFile, who)).toThrow('A9_TRANSFER_PATH_TOO_LONG');
+      // Case 2: canonical endpoint and canonical publish temp both <= 240, lexical recovery <= 240, canonical recovery > 240.
+      registered.set('b', { workspaceId: 'b', workspaceRoot: shortWs, checkpoint: new CheckpointManager(shortWs) });
+      const recPrefixLen = path.join(longWs, '.agent_recovery', 'snapshots', 'X', '0'.repeat(64), 'original.bin.tmp-9999999999-9999999999999').length - 1;
+      const reqRec = input(); reqRec.target.relativePath = 'ok.bin'; reqRec.target.turnId = 't'.repeat(Math.max(1, 241 - recPrefixLen));
+      const lexRec = path.join(shortWs, '.agent_recovery', 'snapshots', reqRec.target.turnId, '0'.repeat(64), 'original.bin.tmp-9999999999-9999999999999');
+      const canonRec = path.join(longWs, '.agent_recovery', 'snapshots', reqRec.target.turnId, '0'.repeat(64), 'original.bin.tmp-9999999999-9999999999999');
+      expect(path.join(longWs, reqRec.target.relativePath).length).toBeLessThanOrEqual(240);
+      expect(path.join(longWs, '.a9-transfer-' + '0'.repeat(32)).length).toBeLessThanOrEqual(240);
+      expect(lexRec.length).toBeLessThanOrEqual(240);
+      expect(canonRec.length).toBeGreaterThan(240);
+      expect(() => service.plan(reqRec, who)).toThrow('A9_TRANSFER_PATH_TOO_LONG');
+    });
+  });
+  (process.platform !== 'win32' ? it : it.skip)('accepts a POSIX workspace root ending in a literal backslash', () => {
+    const bsSource = path.join(root, 'src\\');
+    fs.mkdirSync(bsSource);
+    fs.writeFileSync(path.join(bsSource, input().source.relativePath), bytes);
+    registered.set('a', { workspaceId: 'a', workspaceRoot: bsSource, checkpoint: new CheckpointManager(bsSource) });
+    expect(service.plan(input(), who).sizeBytes).toBe(bytes.length);
+  });
+  it('rejects 8.3 root alias with 64-bit BigInt inode mismatch or when short name exists as an entry', () => {
+    const longDir = path.join(root, 'expanded-root'); fs.mkdirSync(longDir);
+    const presentShort = path.join(root, 'EXIST~1'); fs.mkdirSync(presentShort);
+    const absentShort = path.join(root, 'ROOT~1');
+    const rawFs: any = require('fs');
+    const native = rawFs.realpathSync.native, lstat = rawFs.lstatSync, stat = rawFs.statSync;
+    const realBig = lstat(longDir, { bigint: true });
+    const cloneBig = (ino: bigint) => Object.assign(Object.create(Object.getPrototypeOf(realBig)), realBig, { dev: 1n, ino });
+    jest.spyOn(rawFs.realpathSync, 'native').mockImplementation((p: any, o?: any) => {
+      const value = String(p);
+      if (value === absentShort || value.startsWith(absentShort + path.sep)) return longDir + value.slice(absentShort.length);
+      if (value === presentShort || value.startsWith(presentShort + path.sep)) return longDir + value.slice(presentShort.length);
+      return native(p, o);
+    });
+    jest.spyOn(rawFs, 'statSync').mockImplementation((p: any, o?: any) => {
+      const value = String(p);
+      if (value === absentShort) return stat(longDir, o);
+      return stat(p, o);
+    });
+    jest.spyOn(rawFs, 'lstatSync').mockImplementation((p: any, o?: any) => {
+      const value = String(p);
+      if (o?.bigint) {
+        if (value === longDir) return cloneBig(9007199254740992n);
+        if (value === absentShort) return cloneBig(9007199254740993n); // collides in Number, differs in BigInt
+        if (value === presentShort) return cloneBig(9007199254740992n); // identical BigInt dev/ino, but present in readdirSync
+      }
+      return lstat(p, o);
+    });
+    withWin32Platform(() => {
+      registered.set('b', { workspaceId: 'b', workspaceRoot: absentShort, checkpoint: new CheckpointManager(absentShort) });
+      expect(() => service.plan(input(), who)).toThrow('A9_TRANSFER_REPARSE');
+      registered.set('b', { workspaceId: 'b', workspaceRoot: presentShort, checkpoint: new CheckpointManager(presentShort) });
+      expect(() => service.plan(input(), who)).toThrow('A9_TRANSFER_REPARSE');
+    });
   });
   it('rejects extra confirmed flag and model-supplied roots', () => {
     expect(() => service.plan({ ...input(), confirmed: true }, who)).toThrow('A9_TRANSFER_INPUT_INVALID');

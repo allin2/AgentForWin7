@@ -24,8 +24,20 @@ async function until(check: () => boolean) {
   }
 }
 
+/** Short canonical fixture parent. Paired-transfer recovery candidates add about
+ * 150-180 characters below each workspace root (UUID Turn ids), so a long CI
+ * TMPDIR must not push legitimate fixtures past the unchanged 240-character Win7
+ * guard. realpathSync.native also expands Windows 8.3 components (RUNNER~1). */
+function shortTempBase(): string {
+  const realTmp = fs.realpathSync.native(os.tmpdir());
+  if (realTmp.length <= 40) return realTmp;
+  if (process.platform !== 'win32') return fs.realpathSync.native('/tmp');
+  const runnerTemp = process.env.RUNNER_TEMP ? fs.realpathSync.native(process.env.RUNNER_TEMP) : '';
+  return runnerTemp && runnerTemp.length < realTmp.length ? runnerTemp : realTmp;
+}
+
 async function fixture(options: { officeRoute?: (request: any) => any } = {}) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'win7-a9-52-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(shortTempBase(), 'a9-52-')));
   const a = path.join(root, 'A 中文'), b = path.join(root, 'B space');
   fs.mkdirSync(a); fs.mkdirSync(b);
   for (const workspace of [a, b]) fs.writeFileSync(path.join(workspace, 'note.txt'), 'preserved', 'utf8');
@@ -80,6 +92,7 @@ async function fixture(options: { officeRoute?: (request: any) => any } = {}) {
       await new Promise<void>(resolve => server.close(() => resolve()));
       for (const db of databases) if (db.open) db.close();
       fs.rmSync(root, { recursive: true, force: true });
+      expect(fs.existsSync(root)).toBe(false);
     }
   }
   try {

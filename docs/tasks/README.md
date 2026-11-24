@@ -7,6 +7,12 @@
 历史合同保留原状态与未关闭义务；不构成当前实施授权，也不改判原候选。
 任务书路径保持稳定，不通过移动文件表达生命周期。
 
+本轮私有 `staging` CI 修复（2026-11-24 UTC，负责人回复“同意”）：`APPROVED_FOR_IMPLEMENTATION`，实际分支 `box/staging-ci-fix`，基线 `d757b5dc…`。
+交付目标仅限私有远端 `staging`（`allin2/win7-coding-agent-staging`，绝不推送公开 `origin`）：向 `staging` 补推既有历史候选轻量标签 `backup/integrated-snapshot-20260731`（指向 `8b032772…`）、修复 Workspace/Shell/Gateway/Runner/Git Adapter 在 macOS/Windows/Linux CI 的失败用例及 `a9-office-transfer` 8.3 根目录边界与 `fs-denial` 安全约束，并补齐 `ADR-0361` 与 `WIN7_CONSTRAINTS.md` §6 `D-022`。
+保持 `docs/status/latest-validation.json`、`scripts/check_docs.mjs`、`.github/workflows/ci.yml` 及主工作树 `/data/workspace/AgentForWin7` 原样不变；不新增产品运行时依赖或系统权限；Win7 SP1 x64 实机、683 秒排查、正式门 A/B 与发版不在本轮范围内。
+必要验证为开发机（Node `20.17.0`）`npm run test:local`、80 字符 `TMPDIR` 定向验证、`npm run docs:check`、`git diff --check`、UTF-8 无 BOM / LF 检查，以及独立只读审查达到 `P0=0, P1=0`。
+发现新增 P0/P1、源码漂移、权限/安全边界变化或 GitHub PR API 认证缺失时，按实报告阻塞，不绕过安全检查或认证。
+
 本轮 A9-71 与收件箱提醒合入（负责人明确要求“尝试解决问题并合入”）为 `APPROVED_FOR_IMPLEMENTATION`。
 在 `integration/a9-71-inbox-main` 以 `8ec0174b…` 为基线合并 `76affa21…`，其包含 A9-71 交接 `8e8caa57…`。
 交付本地 `main` 同目录单写多只读、收件箱与提醒。保持 Phase C 的状态转移、锁处置及历史归属，沿用 IPC 9、SQLite Schema 4 与现有工具权限。

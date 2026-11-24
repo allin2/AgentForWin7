@@ -55,6 +55,14 @@ it('does not create a lazy workspace until the stable write is ready',async()=>{
 });
 it('preserves a directory symlink destination mode when it changes after the last child',async()=>{
  const f=fixture(),source=path.join(f.workspace,'source'),target=path.join(f.workspace,'target');fs.mkdirSync(source);fs.chmodSync(source,0o700);fs.chmodSync(f.outside,0o755);fs.writeFileSync(path.join(source,'one'),'virtual');let swapped=false;
- const operation=copyTreeAsync(source,target,{force:true,guard:new IoGuard([captureAnchor(f.workspace)]),onSideEffect:()=>{if(!swapped&&fs.existsSync(path.join(target,'one'))){swapped=true;queueMicrotask(()=>{fs.renameSync(target,path.join(f.workspace,'held'));fs.symlinkSync(f.outside,target,'dir');});}}});
- await expect(operation).rejects.toMatchObject({code:'DIRECTORY_IDENTITY_CHANGED'});expect(swapped).toBe(true);expect(fs.statSync(f.outside).mode&0o777).toBe(0o755);
+ // Windows reports only the read-only attribute (0o666 for a writable directory); POSIX keeps 0o755.
+ const expectedOutsideMode=fs.statSync(f.outside).mode&0o777;if(process.platform!=='win32')expect(expectedOutsideMode).toBe(0o755);
+ const chmodSpy=jest.spyOn(require('fs'),'chmodSync');
+ try{
+  const operation=copyTreeAsync(source,target,{force:true,guard:new IoGuard([captureAnchor(f.workspace)]),onSideEffect:()=>{if(!swapped&&fs.existsSync(path.join(target,'one'))){swapped=true;queueMicrotask(()=>{fs.renameSync(target,path.join(f.workspace,'held'));fs.symlinkSync(f.outside,target,'dir');});}}});
+  await expect(operation).rejects.toMatchObject({code:'DIRECTORY_IDENTITY_CHANGED'});expect(swapped).toBe(true);expect(fs.statSync(f.outside).mode&0o777).toBe(expectedOutsideMode);
+  // After the identity change neither the swapped target nor the outside directory was chmod-ed.
+  const touched=chmodSpy.mock.calls.map(call=>path.resolve(String(call[0])));
+  expect(touched).not.toContain(path.resolve(target));expect(touched).not.toContain(path.resolve(f.outside));
+ }finally{chmodSpy.mockRestore();}
 });

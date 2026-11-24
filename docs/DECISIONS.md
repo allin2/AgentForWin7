@@ -5849,3 +5849,12 @@ Claude P2-1、P2-3 已补测试，P2-4 已修复；P2-2 按裁决保留为 K7。
 - 边界：不改变 Schema、IPC 或安全语义，不引入第二个定时器。窄宽度与 125% DPI 下的状态文案外观为 `NOT_PERFORMED`，需真实渲染或 Win7 实机核对。
 
 主线接续沿用提交 76affa21… 的 ADR-0349 正文。正文中的旧 ADR 编号按该来源解读。主线映射为 ADR-0340 → ADR-0357、ADR-0347 → ADR-0358、ADR-0348 → ADR-0359、ADR-0349 → ADR-0360。
+
+## ADR-0361 A9-70 配对转移 Windows 8.3 根目录别名边界与 CI 权限夹具登记
+
+- 状态：Accepted（2026-11-24 UTC，负责人授权修复 staging CI 失败范围内，经独立复核补充；不修改 ADR-0335 正文）。
+- 决定（配对转移 8.3 根目录别名边界）：仅在宿主已登记的 `workspaceRoot` 与 `recoveryRoot` 验证阶段（`allowShortNames=true`）接受 Win32 8.3 短名目录别名；模型传入的 `relativePath` 绝不允许 8.3 短名或任何重解析偏转（`verifyRelative`）。接受条件须同时满足：`process.platform === 'win32'`、段含 `~` 且符合 8.3 形状、canonical 条目位于同级已核验 canonical 父目录且基准名与输入不同、两次 `fs.lstatSync(..., { bigint: true })` 均为非符号链接目录且 64 位 BigInt `dev`/`ino` 全等，以及 `fs.readdirSync(realParent)` 确认 canonical 长名存在且短名不作为独立目录条目出现。
+- 决定（真实路径边界、240 字符预检与复验）：工作区根重叠（`A9_TRANSFER_ROOT_OVERLAP`）、受保护目录段（`.git`/`.agent_recovery`）检查、双侧恢复区重叠检查（`A9_TRANSFER_RECOVERY_OVERLAP`）以及 240 字符长度预检（端点文件、发布临时文件 `.a9-transfer-*` 与恢复快照/检查点/转移回执候选路径）同时覆盖逐段核验后的 canonical 真实路径（含未创建后缀）与字面路径，并在批准消费异步边界后与每次文件系统调用前通过 `check()` 重验。既有 `TransferReceipt v1` 与 `TransferApprovalBinding v1` 格式及批准绑定语义不变。
+- 决定（Workspace Service 长路径分类边界）：`A9WorkspaceService` 的 >255 UTF-16 单元分段预检仅用于 `win32` 上将 `ERROR_INVALID_NAME` 经 libuv 映射出的 `ENOENT` 按既有 A9-67 F-022 合同归类为 `PATH_TOO_LONG`；POSIX 平台继续由操作系统 `ENAMETOOLONG` 决定，不新增统一 255 跨平台预检或 Win32 `\\?\` 扩展路径支持承诺。
+- 决定（CI 测试夹具 `icacls.exe` 登记与 C16 静态哈希豁免）：测试专用辅助模块 `src/workspace/tests/unit/fs-denial.ts` 在 `win32` 仅通过固定绝对路径 `%SystemRoot%\System32\icacls.exe`（语言无关 SID `*S-1-1-0`）模拟目录读写拒绝与 DACL 恢复。拒绝读取拆分为目标自身的 `(RD,X)` 与仅继承至子孙对象的 `(OI)(CI)(IO)(RD,RA,REA,X)`，使目标保留 `FILE_READ_ATTRIBUTES` 从而在恢复前无例外地通过 `lstatSync({ bigint: true })` 与 `realpathSync.native` 核验 canonical 链路及 64 位 BigInt `dev`/`ino` 身份；同步拒绝将符号链接直接作为 `fixtureRoot` 传入。在 `win32` 执行 `/deny` 前先以 `icacls /save` 导出语系无关 SDDL（随用随删临时文件）并拒绝恢复前已包含 Everyone (`WD`/`S-1-1-0`) DENY ACE 的目录，从而确保仅在身份验证通过后调用 `/remove:d *S-1-1-0` 还原初始 DACL；设置 10 秒超时、`deny` 前先登记、仅在 `lstatSync` + 父目录 `readdirSync` 双重确认已不存在时跳过、身份校验遇瞬态 I/O 错时保留登记以便关闭后统一 `afterEach` 重试，绝不进入产品安装包或 SBOM；按 C15/C16 登记为 `docs/WIN7_CONSTRAINTS.md` §6 `D-022`。因属未重新分发的 Windows 系统自带工具且随 OS 补丁与 GitHub `windows-2022` 镜像重建变化，沿用 `D-002`/`D-004`/`D-007`/`D-019` 惯例豁免仓库侧静态 SHA-256 锁定，仅在实际运行该宿主的验收窗口记录 OS Build 与文件版本。
+- 边界与证据：不新增产品运行时依赖、原生模块或系统权限，不改写 Accepted ADR-0335 与既有验证结论。本轮仅在 Linux 开发机（Node `20.17.0`）验证；Windows/macOS GitHub Actions 与 Win7 SP1 x64 实机均为 `NOT_PERFORMED`。

@@ -363,3 +363,4 @@
 | ADR-0358 | A9-72 收件箱分组、提醒持久化与通知边界 | Accepted |
 | ADR-0359 | A9-72 左栏摘要的读取范围修正 | Accepted |
 | ADR-0360 | A9-72 提醒分组优先级与调度分段补充 | Accepted |
+| ADR-0361 | A9-70 配对转移 Windows 8.3 根目录别名边界与 CI 权限夹具登记 | Accepted |

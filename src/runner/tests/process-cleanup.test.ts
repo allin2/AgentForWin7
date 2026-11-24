@@ -2,9 +2,11 @@ jest.mock('child_process', () => {
   const real = jest.requireActual('child_process');
   return {
     ...real,
-    execFile: (file: string, ...args: any[]) => {
-      const mapped = file === 'wmic' ? (globalThis as any).__a9Wmic : file === 'taskkill' ? (globalThis as any).__a9Taskkill : file;
-      return real.execFile(mapped, ...args);
+    // Only the product's bare 'wmic'/'taskkill' helper names are redirected, to
+    // fake helper scripts run by this Node binary (cross-platform, no /bin/sh).
+    execFile: (file: string, args: string[], ...rest: any[]) => {
+      const script = file === 'wmic' ? (globalThis as any).__a9Wmic : file === 'taskkill' ? (globalThis as any).__a9Taskkill : undefined;
+      return script ? real.execFile(process.execPath, [script, ...args], ...rest) : real.execFile(file, args, ...rest);
     },
   };
 });
@@ -19,6 +21,14 @@ import * as cleanup from '../src/process-cleanup';
 // The second argument shortens only internal helper deadlines in this harness.
 const runCleanup: (pid: number, timeoutMs?: number) => ReturnType<typeof killWindowsProcessTree> = killWindowsProcessTree;
 
+/** Fake helper that records its own PID and never exits. */
+const hangingHelper = (pidFile: string) =>
+  `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nsetInterval(() => {}, 1000);\n`;
+/** Fake taskkill: kills the /PID argument (TerminateProcess on Windows) and exits 0. */
+const killingTaskkill = `const args = process.argv.slice(2);\nconst at = args.indexOf('/PID');\nif (at >= 0) { try { process.kill(Number(args[at + 1]), 'SIGKILL'); } catch (_error) { /* already gone */ } }\n`;
+/** Long-lived target process that works on every platform. */
+const spawnTarget = () => spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+
 describe('A9-63 process cleanup deadlines', () => {
   it('defaults internal helper deadlines to ten seconds pending Win7 calibration', () => {
     expect((cleanup as any).DEFAULT_INTERNAL_CLEANUP_COMMAND_TIMEOUT_MS).toBe(10_000);
@@ -26,14 +36,12 @@ describe('A9-63 process cleanup deadlines', () => {
 
   it('times out a non-exiting WMIC helper and leaves no helper process', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-63-runner-'));
-    const wmic = path.join(root, 'wmic');
-    const taskkill = path.join(root, 'taskkill');
+    const wmic = path.join(root, 'wmic.js');
+    const taskkill = path.join(root, 'taskkill.js');
     const helperPidFile = path.join(root, 'wmic.pid');
-    fs.writeFileSync(wmic, `#!/bin/sh\necho $$ > ${JSON.stringify(helperPidFile)}\nexec sleep 20\n`);
-    fs.writeFileSync(taskkill, '#!/bin/sh\npid=""\nwhile [ "$#" -gt 0 ]; do if [ "$1" = "/PID" ]; then shift; pid="$1"; fi; shift; done\n[ -n "$pid" ] && kill -9 "$pid" 2>/dev/null || true\n');
-    fs.chmodSync(wmic, 0o755);
-    fs.chmodSync(taskkill, 0o755);
-    const target = spawn('sleep', ['20'], { stdio: 'ignore' });
+    fs.writeFileSync(wmic, hangingHelper(helperPidFile));
+    fs.writeFileSync(taskkill, killingTaskkill);
+    const target = spawnTarget();
     try {
       (globalThis as any).__a9Wmic = wmic;
       (globalThis as any).__a9Taskkill = taskkill;
@@ -56,14 +64,12 @@ describe('A9-63 process cleanup deadlines', () => {
 
   it('times out a non-exiting taskkill helper and leaves no helper process', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-63-runner-'));
-    const wmic = path.join(root, 'wmic');
-    const taskkill = path.join(root, 'taskkill');
+    const wmic = path.join(root, 'wmic.js');
+    const taskkill = path.join(root, 'taskkill.js');
     const helperPidFile = path.join(root, 'taskkill.pid');
-    fs.writeFileSync(wmic, '#!/bin/sh\nexit 0\n');
-    fs.writeFileSync(taskkill, `#!/bin/sh\necho $$ > ${JSON.stringify(helperPidFile)}\nexec sleep 20\n`);
-    fs.chmodSync(wmic, 0o755);
-    fs.chmodSync(taskkill, 0o755);
-    const target = spawn('sleep', ['20'], { stdio: 'ignore' });
+    fs.writeFileSync(wmic, 'process.exitCode = 0;\n');
+    fs.writeFileSync(taskkill, hangingHelper(helperPidFile));
+    const target = spawnTarget();
     try {
       (globalThis as any).__a9Wmic = wmic;
       (globalThis as any).__a9Taskkill = taskkill;

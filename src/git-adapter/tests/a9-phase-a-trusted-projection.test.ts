@@ -23,6 +23,8 @@ jest.mock('child_process', () => {
   return { ...actual, execFile: jest.fn((...args: unknown[]) => (actual.execFile as (...a: unknown[]) => unknown)(...args)) };
 });
 const execFileMock = childProcess.execFile as unknown as jest.Mock;
+// resolveTrustedGitExecutable only accepts git.exe on Windows (execFile cannot run .cmd/.bat).
+const gitBin = process.platform === 'win32' ? 'git.exe' : 'git';
 
 function cleanGitEnv(): NodeJS.ProcessEnv {
   return {
@@ -108,19 +110,19 @@ describe('Phase A2: absolute git executable resolution', () => {
     const sub = path.join(work, 'bin');
     fs.mkdirSync(sub);
     for (const dir of [work, sub]) {
-      fs.writeFileSync(path.join(dir, 'git'), '#!/bin/sh\nexit 0\n');
-      fs.chmodSync(path.join(dir, 'git'), 0o755);
+      fs.writeFileSync(path.join(dir, gitBin), '#!/bin/sh\nexit 0\n');
+      fs.chmodSync(path.join(dir, gitBin), 0o755);
     }
     const env = { PATH: [work, sub, '', '.', 'relative/bin', realDir].join(path.delimiter) };
     const resolved = resolveTrustedGitExecutable(work, { env });
-    expect(resolved).toBe(path.join(realDir, 'git'));
+    expect(resolved).toBe(path.join(realDir, gitBin));
     expect(path.isAbsolute(resolved as string)).toBe(true);
   });
 
   it('returns null when only workspace-local git candidates exist', () => {
     work = makeTempDir('a9-phase-a-work-');
-    fs.writeFileSync(path.join(work, 'git'), '#!/bin/sh\nexit 0\n');
-    fs.chmodSync(path.join(work, 'git'), 0o755);
+    fs.writeFileSync(path.join(work, gitBin), '#!/bin/sh\nexit 0\n');
+    fs.chmodSync(path.join(work, gitBin), 0o755);
     expect(resolveTrustedGitExecutable(work, { env: { PATH: work } })).toBeNull();
     expect(resolveTrustedGitExecutable(work, { env: {} })).toBeNull();
   });
@@ -129,8 +131,8 @@ describe('Phase A2: absolute git executable resolution', () => {
     work = makeTempDir('a9-phase-a-work-');
     const linkParent = makeTempDir('a9-phase-a-link-');
     try {
-      fs.writeFileSync(path.join(work, 'git'), '#!/bin/sh\nexit 0\n');
-      fs.chmodSync(path.join(work, 'git'), 0o755);
+      fs.writeFileSync(path.join(work, gitBin), '#!/bin/sh\nexit 0\n');
+      fs.chmodSync(path.join(work, gitBin), 0o755);
       const link = path.join(linkParent, 'bin');
       fs.symlinkSync(work, link, 'dir');
       expect(resolveTrustedGitExecutable(work, { env: { PATH: link } })).toBeNull();
@@ -145,8 +147,8 @@ describe('Phase A2: absolute git executable resolution', () => {
     git(work, 'init', '-q', '-b', 'main');
     const marker = path.join(os.tmpdir(), `a9-phase-a-decoy-${process.pid}.marker`);
     fs.rmSync(marker, { force: true });
-    fs.writeFileSync(path.join(work, 'git'), `#!/bin/sh\necho called > ${JSON.stringify(marker)}\nexit 3\n`);
-    fs.chmodSync(path.join(work, 'git'), 0o755);
+    fs.writeFileSync(path.join(work, gitBin), `#!/bin/sh\necho called > ${JSON.stringify(marker)}\nexit 3\n`);
+    fs.chmodSync(path.join(work, gitBin), 0o755);
 
     execFileMock.mockClear();
     const oldPath = process.env.PATH;
@@ -157,7 +159,7 @@ describe('Phase A2: absolute git executable resolution', () => {
       expect(fs.existsSync(marker)).toBe(false);
       expect(execFileMock).toHaveBeenCalled();
       for (const call of execFileMock.mock.calls) {
-        expect(call[0]).toBe(path.join(realDir, 'git'));
+        expect(call[0]).toBe(path.join(realDir, gitBin));
         expect(path.isAbsolute(String(call[0]))).toBe(true);
       }
     } finally {
@@ -168,8 +170,8 @@ describe('Phase A2: absolute git executable resolution', () => {
 
   it('reports A9_GIT_SPAWN_FAILED instead of running a bare git name when no trusted git exists', async () => {
     work = makeTempDir('a9-phase-a-work-');
-    fs.writeFileSync(path.join(work, 'git'), '#!/bin/sh\nexit 0\n');
-    fs.chmodSync(path.join(work, 'git'), 0o755);
+    fs.writeFileSync(path.join(work, gitBin), '#!/bin/sh\nexit 0\n');
+    fs.chmodSync(path.join(work, gitBin), 0o755);
     execFileMock.mockClear();
     const oldPath = process.env.PATH;
     process.env.PATH = work;

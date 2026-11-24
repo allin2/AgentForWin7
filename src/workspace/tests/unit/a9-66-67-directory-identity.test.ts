@@ -17,8 +17,11 @@ import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { A9WorkspaceService } from '../../src';
+import { denyWrites, restoreAllDenials } from './fs-denial';
 
 const FILES = 200;
+// Several concurrent 200-file snapshots on Windows NTFS exceed Jest's 5 s default.
+const CONCURRENT_TIMEOUT_MS = 30_000;
 const REJECT_CODES = ['DIRECTORY_IDENTITY_CHANGED', 'OPERATION_INCOMPLETE'];
 
 type Method = 'copy' | 'move' | 'delete';
@@ -50,23 +53,81 @@ function fingerprint(root: string): Record<string, string> {
   return out;
 }
 
-const pollers = new Set<() => void>();
+interface IdentityFixtureContext {
+  root: string;
+  closing: boolean;
+  stoppers: Set<() => void>;
+  controllers: Set<AbortController>;
+  inflight: Set<Promise<unknown>>;
+}
 
-/** Runs `swap` once from a real setImmediate poll as soon as `ready()` holds. */
+let currentIdentityFixture: IdentityFixtureContext | undefined;
+
+/** Records each copy/move/delete promise so no operation starts during closing or runs during rmSync. */
+function tracked(service: A9WorkspaceService, ctx: IdentityFixtureContext): A9WorkspaceService {
+  const wrap = (method: 'copy' | 'move' | 'delete', optIndex: number) => {
+    const original = (service[method] as (...args: any[]) => Promise<unknown>).bind(service);
+    (service as any)[method] = (...args: any[]) => {
+      if (ctx.closing) return Promise.reject(new Error('fixture is closing'));
+      const opts = { ...(args[optIndex] ?? {}) };
+      const controller = new AbortController();
+      const callerSignal: AbortSignal | undefined = opts.signal;
+      const forward = () => controller.abort();
+      if (callerSignal) {
+        if (callerSignal.aborted) controller.abort();
+        else callerSignal.addEventListener('abort', forward, { once: true });
+      }
+      opts.signal = controller.signal;
+      args[optIndex] = opts;
+      ctx.controllers.add(controller);
+      const operation = original(...args);
+      ctx.inflight.add(operation);
+      const forget = () => {
+        ctx.inflight.delete(operation);
+        ctx.controllers.delete(controller);
+        if (callerSignal) callerSignal.removeEventListener('abort', forward);
+      };
+      operation.then(forget, forget);
+      return operation;
+    };
+  };
+  wrap('copy', 2);
+  wrap('move', 2);
+  wrap('delete', 1);
+  return service;
+}
+
+/**
+ * Runs `swap` once from a real setImmediate poll as soon as `ready()` holds.
+ * A swap that throws is never retried (it may have half-happened); its error
+ * is reported by swapped() instead of escaping as an uncaught exception.
+ */
 function armSwap(ready: () => boolean, swap: () => void): { swapped: () => boolean; stop: () => void } {
+  const fixture = currentIdentityFixture;
   let done = false;
   let stopped = false;
-  const stop = () => { stopped = true; pollers.delete(stop); };
-  pollers.add(stop);
+  let failure: unknown;
+  const stop = () => { stopped = true; fixture?.stoppers.delete(stop); };
+  fixture?.stoppers.add(stop);
   const poll = () => {
-    if (stopped || done) return;
+    if (stopped || done || fixture?.closing) return;
     let go = false;
     try { go = ready(); } catch (_error) { go = false; }
-    if (go) { done = true; swap(); return; }
+    if (go) {
+      done = true;
+      try { swap(); } catch (error) { failure = error; }
+      return;
+    }
     setImmediate(poll);
   };
   setImmediate(poll);
-  return { swapped: () => done, stop };
+  return {
+    swapped: () => {
+      if (failure !== undefined) throw failure;
+      return done;
+    },
+    stop,
+  };
 }
 
 describe('A9-66/67 repair: directory identity of async copy/move/delete', () => {
@@ -77,15 +138,24 @@ describe('A9-66/67 repair: directory identity of async copy/move/delete', () => 
   let service: A9WorkspaceService;
 
   beforeEach(() => {
-    sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-66-67-identity-'));
-    work = path.join(sandbox, 'workspace');
-    outside = path.join(sandbox, 'outside');
-    held = path.join(sandbox, 'workspace-held');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-66-67-identity-'));
+    const fixture: IdentityFixtureContext = {
+      root,
+      closing: false,
+      stoppers: new Set(),
+      controllers: new Set(),
+      inflight: new Set(),
+    };
+    currentIdentityFixture = fixture;
+    sandbox = root;
+    work = path.join(root, 'workspace');
+    outside = path.join(root, 'outside');
+    held = path.join(root, 'workspace-held');
     fs.mkdirSync(work);
     fs.mkdirSync(outside);
     fill(work, 'workspace');
     fill(outside, 'outside');
-    service = new A9WorkspaceService(work);
+    service = tracked(new A9WorkspaceService(work), fixture);
   });
 
   /** Read-only fixtures (and their recovery copies, which keep modes) must not block cleanup. */
@@ -95,10 +165,22 @@ describe('A9-66/67 repair: directory identity of async copy/move/delete', () => 
     for (const entry of entries) if (entry.isDirectory()) makeWritable(path.join(dir, entry.name));
   }
 
-  afterEach(() => {
-    for (const stop of Array.from(pollers)) stop();
-    makeWritable(sandbox);
-    fs.rmSync(sandbox, { recursive: true, force: true });
+  afterEach(async () => {
+    const fixture = currentIdentityFixture;
+    currentIdentityFixture = undefined;
+    if (!fixture) return;
+    fixture.closing = true;
+    for (const stop of Array.from(fixture.stoppers)) stop();
+    for (const controller of Array.from(fixture.controllers)) controller.abort();
+    // A failed expectation can leave a concurrent operation running; reject new
+    // calls, cancel and drain every operation before restoring ACLs or removing.
+    while (fixture.inflight.size > 0) {
+      await Promise.allSettled(Array.from(fixture.inflight));
+    }
+    restoreAllDenials();
+    makeWritable(fixture.root);
+    fs.rmSync(fixture.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    expect(fs.existsSync(fixture.root)).toBe(false);
   });
 
   function swapFor(kind: Kind): () => void {
@@ -233,13 +315,15 @@ describe('A9-66/67 repair: directory identity of async copy/move/delete', () => 
       expect(REJECT_CODES).toContain((item as PromiseRejectedResult).reason?.code);
     }
     expect(fingerprint(outside)).toEqual(before);
-  });
+  }, CONCURRENT_TIMEOUT_MS);
 
   it('concurrent legitimate operations without any replacement both complete and stay undoable', async () => {
-    const [a, b] = await Promise.all([
+    const settled = await Promise.allSettled([
       service.copy('sp/source', 'dp/copy-a', { turnId: 'legit' }),
       service.copy('sp/source', 'dp/copy-b', { turnId: 'legit' }),
     ]);
+    expect(settled.map((item) => item.status)).toEqual(['fulfilled', 'fulfilled']);
+    const [a, b] = settled.map((item) => (item as PromiseFulfilledResult<{ copied: boolean }>).value);
     expect(a.copied && b.copied).toBe(true);
     expect(fs.readFileSync(path.join(work, 'dp/copy-a/f7.txt'), 'utf8')).toBe('workspace sp/source 7');
     expect(fs.readFileSync(path.join(work, 'dp/copy-b/f7.txt'), 'utf8')).toBe('workspace sp/source 7');
@@ -247,14 +331,13 @@ describe('A9-66/67 repair: directory identity of async copy/move/delete', () => 
     expect(fs.existsSync(path.join(work, 'dp/copy-a'))).toBe(false);
     expect(fs.existsSync(path.join(work, 'dp/copy-b'))).toBe(false);
     expect(undo).toBeDefined();
-  });
+  }, CONCURRENT_TIMEOUT_MS);
 
   describe('fact persistence failure after the side effect started is reported as NOT recorded', () => {
-    const lockManifests = () => fs.chmodSync(path.join(work, '.agent_recovery', 'checkpoints'), 0o555);
-    afterEach(() => {
-      try { fs.chmodSync(path.join(work, '.agent_recovery', 'checkpoints'), 0o755); } catch (_error) { /* removed */ }
-      try { fs.chmodSync(path.join(work, 'dp', 'dest', 'locked'), 0o755); } catch (_error) { /* removed */ }
-    });
+    // Windows-effective: an explicit DENY ACE, not chmod (see fs-denial.ts);
+    // teardown runs in outer afterEach only after active operations settle.
+    const lockManifests = () => { denyWrites(path.join(work, '.agent_recovery', 'checkpoints'), work); };
+    const lockDirectory = (dir: string) => { denyWrites(dir, work); };
 
     it('a completed copy whose post-state facts cannot be written does not claim they were recorded', async () => {
       const arm = armSwap(readyFor('copy', 'iteration'), lockManifests);
@@ -273,7 +356,7 @@ describe('A9-66/67 repair: directory identity of async copy/move/delete', () => 
     it('a delete that fails midway and cannot record its post-state says which facts are missing', async () => {
       fs.mkdirSync(path.join(work, 'dp/dest/locked'));
       fs.writeFileSync(path.join(work, 'dp/dest/locked/x.txt'), 'x');
-      fs.chmodSync(path.join(work, 'dp/dest/locked'), 0o555);
+      lockDirectory(path.join(work, 'dp/dest/locked'));
       const arm = armSwap(readyFor('delete', 'iteration'), lockManifests);
       let error: any;
       try { await service.delete('dp/dest', { recursive: true, turnId: 'persist-fail' }); } catch (e) { error = e; }
@@ -288,7 +371,7 @@ describe('A9-66/67 repair: directory identity of async copy/move/delete', () => 
     it('when the facts CAN be written, an interrupted delete says they were recorded', async () => {
       fs.mkdirSync(path.join(work, 'dp/dest/locked'));
       fs.writeFileSync(path.join(work, 'dp/dest/locked/x.txt'), 'x');
-      fs.chmodSync(path.join(work, 'dp/dest/locked'), 0o555);
+      lockDirectory(path.join(work, 'dp/dest/locked'));
       let error: any;
       try { await service.delete('dp/dest', { recursive: true, turnId: 'persist-ok' }); } catch (e) { error = e; }
       expect(error.code).toBe('OPERATION_INCOMPLETE');
