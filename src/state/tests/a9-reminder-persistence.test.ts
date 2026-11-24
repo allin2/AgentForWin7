@@ -29,7 +29,7 @@ describe('A9-72 persisted reminders (ADR-0347)', () => {
     const reminder = manager.setConversationReminder('s', root, at(15), now);
     expect(reminder).toMatchObject({ version: 1, status: 'pending', dueAt: at(15), createdAt: now, firedAt: null, notifiedAt: null });
     expect(reminder.id).toEqual(expect.any(String));
-    expect(metadata()).toEqual({ keep: 'yes', reminder });
+    expect(metadata()).toEqual({ keep: 'yes', reminder, _managedWorkspaceBinding: expect.any(Object) });
     expect(manager.listConversations(root)[0].updatedAt).toBe(at(-60));
     expect((manager.db.prepare('SELECT schema_version FROM a9_meta WHERE id = 1').get() as any).schema_version).toBe(A9_SCHEMA_VERSION);
   });
@@ -135,6 +135,50 @@ describe('A9-72 persisted reminders (ADR-0347)', () => {
     expect(manager.getConversationReminder('s')).toBeNull();
   });
 
+  describe('managed workspace binding survives every metadata writer', () => {
+    const binding = () => metadata()._managedWorkspaceBinding;
+    let original: unknown;
+    beforeEach(() => {
+      original = binding();
+      expect(original).toEqual(expect.any(Object));
+    });
+
+    it.each(['cancel', 'wake'] as const)('set reminder then %s', reason => {
+      const reminder = manager.setConversationReminder('s', root, at(5), now);
+      expect(binding()).toEqual(original);
+      manager.clearConversationReminder('s', root, reminder.id, reason, at(1));
+      expect(binding()).toEqual(original);
+    });
+
+    it('markDue, markNotified and ack', () => {
+      const reminder = manager.setConversationReminder('s', root, at(5), now);
+      manager.markConversationReminderDue('s', reminder.id, at(6));
+      expect(binding()).toEqual(original);
+      manager.markConversationReminderNotified('s', reminder.id, at(6));
+      expect(binding()).toEqual(original);
+      manager.clearConversationReminder('s', root, reminder.id, 'ack', at(8));
+      expect(binding()).toEqual(original);
+    });
+
+    it('mode override set and clear', () => {
+      manager.setConversationModeOverride('s', root, 'read_only');
+      expect(binding()).toEqual(original);
+      manager.setConversationModeOverride('s', root, null);
+      expect(binding()).toEqual(original);
+    });
+
+    it('archive drops the reminder but keeps the binding', () => {
+      manager.setConversationReminder('s', root, at(5), now);
+      manager.archiveConversation('s', 'fallback');
+      expect('reminder' in metadata()).toBe(false);
+      expect(binding()).toEqual(original);
+    });
+
+    it('does not expose the binding through getConversationMetadata', () => {
+      expect('_managedWorkspaceBinding' in manager.getConversationMetadata('s')).toBe(false);
+    });
+  });
+
   it('identifies the pending approval or question so a notice fires once per new item', () => {
     expect(manager.getConversationAttentionKey('s')).toBeNull();
     manager.db.prepare(`INSERT INTO a9_approvals (approval_id, session_id, turn_id, tool_name, binding_json, decision, created_at)
@@ -162,5 +206,92 @@ describe('A9-72 persisted reminders (ADR-0347)', () => {
     const reported = manager.getDiagnostics().filter(item => item.code === 'A9_REMINDER_LIST_TRUNCATED');
     expect(reported).toHaveLength(1);
     expect(reported[0].detail).toContain(String(A9_REMINDER_LIST_LIMIT));
+  });
+  describe('damaged payloads and metadata (audit P1-2 / P2-2)', () => {
+    const insertEvent = (sessionId: string, type: string, payload: string) => manager.db.prepare(
+      `INSERT INTO a9_events (session_id, turn_id, kind, event_type, payload_json, created_at) VALUES (?, 't1', 'tool', ?, ?, ?)`)
+      .run(sessionId, type, payload, now);
+
+    it('keeps listings, lookups and attention keys working when question payloads are truncated', () => {
+      manager.createConversation('ok', root);
+      insertEvent('s', 'question_pending', '{"questionId":"q1","revis');
+      insertEvent('s', 'question_resolved', '{"questionId":');
+      insertEvent('ok', 'question_pending', '{"questionId":"q2","revision":1}');
+      expect(() => manager.listConversations(root)).not.toThrow();
+      expect(() => (manager as any).requireConversation('s')).not.toThrow();
+      expect(() => manager.getConversationAttentionKey('s')).not.toThrow();
+      expect(() => manager.listPendingQuestionConversationIds()).not.toThrow();
+      expect(() => manager.listPendingQuestionConversationIds(root)).not.toThrow();
+      // Fail-closed per session: the damaged fact stays unresolved and reports a structured error only for that session.
+      expect(manager.listPendingQuestionConversationIds(root).sort()).toEqual(['ok', 's']);
+      expect(() => manager.getPendingQuestion(root, 's')).toThrow(expect.objectContaining({ code: 'A9_QUESTION_FACT_CORRUPT' }));
+    });
+
+    it('refuses a metadata write instead of wiping a damaged metadata_json', () => {
+      manager.setConversationModeOverride('s', root, 'read_only');
+      const damaged = '{"modeOverride":{"version":1,"mode":"read_only"},"_managedWorkspaceBinding":{';
+      manager.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?').run(damaged, 's');
+      expect(() => manager.setConversationModeOverride('s', root, null))
+        .toThrow(expect.objectContaining({ code: 'A9_CONVERSATION_METADATA_CORRUPT' }));
+      expect(() => manager.setConversationReminder('s', root, at(5), now))
+        .toThrow(expect.objectContaining({ code: 'A9_CONVERSATION_METADATA_CORRUPT' }));
+      expect(() => manager.mergeConversationMetadata('s', { a: 1 }))
+        .toThrow(expect.objectContaining({ code: 'A9_CONVERSATION_METADATA_CORRUPT' }));
+      expect((manager.db.prepare('SELECT metadata_json FROM a9_sessions WHERE session_id = ?').get('s') as any).metadata_json).toBe(damaged);
+    });
+  });
+
+  describe('reminder window and clock validation (audit P2-3 / P2-4)', () => {
+    it.each(['yesterday', '', '2026-13-45T00:00:00Z', 'NaN'])('rejects invalid now %j in every reminder writer', bad => {
+      const code = { code: 'A9_REMINDER_TIME_INVALID' };
+      expect(() => manager.setConversationReminder('s', root, at(5), bad)).toThrow(expect.objectContaining(code));
+      const reminder = manager.setConversationReminder('s', root, at(5), now);
+      expect(() => manager.markConversationReminderDue('s', reminder.id, bad)).toThrow(expect.objectContaining(code));
+      expect(() => manager.clearConversationReminder('s', root, reminder.id, 'wake', bad)).toThrow(expect.objectContaining(code));
+      manager.markConversationReminderDue('s', reminder.id, at(6));
+      expect(() => manager.markConversationReminderNotified('s', reminder.id, bad)).toThrow(expect.objectContaining(code));
+      expect(manager.getConversationReminder('s')).toMatchObject({ status: 'due', notifiedAt: null });
+    });
+
+    it('does not let a full window of due reminders starve a pending one', () => {
+      for (let i = 0; i < A9_REMINDER_LIST_LIMIT + 2; i += 1) {
+        const id = `due-${String(i).padStart(4, '0')}`;
+        const workspace = path.join(root, `w${i % 40}`);
+        manager.createConversation(id, workspace);
+        const reminder = manager.setConversationReminder(id, workspace, at(1), now);
+        manager.markConversationReminderDue(id, reminder.id, at(2));
+      }
+      manager.setConversationReminder('s', root, at(600), now);
+      const listed = manager.listConversationReminders();
+      expect(listed.some(item => item.sessionId === 's' && item.reminder.status === 'pending')).toBe(true);
+      expect(listed.filter(item => item.reminder.status === 'due')).toHaveLength(A9_REMINDER_LIST_LIMIT);
+    });
+  });
+
+  describe('workspace lock liveness (audit P1-3)', () => {
+    it('never displaces a holder proven alive, even after its heartbeat expired', () => {
+      expect(manager.acquireWorkspaceLock('/ws', 'main-1').acquired).toBe(true);
+      const later = new Date(Date.parse(now) + 24 * 60 * 60 * 1000);
+      const stale = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      expect(manager.acquireWorkspaceLock('/ws', 'main-2', { holderIsAlive: () => true, now: later }))
+        .toMatchObject({ acquired: false, holder: 'main-1' });
+      expect(manager.acquireWorkspaceLock('/ws', 'main-2', { holderIsAlive: () => true, now: stale }))
+        .toMatchObject({ acquired: false, holder: 'main-1' });
+      expect(manager.acquireWorkspaceLock('/ws', 'main-2', { holderIsAlive: () => undefined, now: stale }))
+        .toMatchObject({ acquired: true, holder: 'main-2' });
+    });
+
+    it('reports a second connection holding the write lock as not acquired instead of throwing BUSY', () => {
+      const other = open();
+      try {
+        manager.db.exec('PRAGMA busy_timeout = 1');
+        other.db.exec('BEGIN IMMEDIATE');
+        expect(manager.acquireWorkspaceLock('/ws', 'main-3')).toEqual({ acquired: false });
+      } finally {
+        try { other.db.exec('ROLLBACK'); } catch (_err) { /* already closed */ }
+        other.db.close();
+      }
+      expect(manager.acquireWorkspaceLock('/ws', 'main-3').acquired).toBe(true);
+    });
   });
 });

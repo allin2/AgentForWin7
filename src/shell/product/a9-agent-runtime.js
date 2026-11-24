@@ -3976,7 +3976,7 @@ function createA9AgentRuntime(options) {
     const managedFacts = persistence.listManagedProcesses(workspaceRoot);
     const managedReason = unresolvedManagedConversationReason(managedFacts);
     const blockReason = sessionBlockReason(session) || managedReason;
-    const conversations = persistence.listConversations(canonicalWorkspace);
+    const conversations = persistence.listConversations(canonicalWorkspace, { includeDraftPresence: true });
     const holder = workspaceWriteSlotHolder(null, managedFacts);
     const holderConversation = conversations.find(item => item.sessionId === holder?.sessionId && item.state === 'active');
     const holderId = holderConversation?.sessionId || null;

@@ -73,11 +73,16 @@ export interface A9PersistenceDiagnostic {
 
 const MAX_PERSISTENCE_DIAGNOSTICS = 32;
 
+/** json_extract that yields NULL (never throws "malformed JSON") when the stored payload is damaged. */
+function safeJsonExtract(column: string, path: string): string {
+  return `(CASE WHEN json_valid(${column}) THEN json_extract(${column}, '${path}') END)`;
+}
+
 const UNRESOLVED_QUESTION_EVENT = `e.event_type = 'question_pending'
   AND NOT EXISTS (SELECT 1 FROM a9_events r WHERE r.session_id = e.session_id
     AND r.event_type = 'question_resolved'
-    AND json_extract(r.payload_json, '$.questionId') = json_extract(e.payload_json, '$.questionId')
-    AND json_extract(r.payload_json, '$.revision') = json_extract(e.payload_json, '$.revision'))`;
+    AND ${safeJsonExtract('r.payload_json', '$.questionId')} = ${safeJsonExtract('e.payload_json', '$.questionId')}
+    AND ${safeJsonExtract('r.payload_json', '$.revision')} = ${safeJsonExtract('e.payload_json', '$.revision')})`;
 
 class PersistenceDiagnosticBuffer {
   private readonly entries: A9PersistenceDiagnostic[] = [];
@@ -965,7 +970,7 @@ export class A9PersistenceManager {
 
       const legacy = this.db.prepare('SELECT workspace_path, state FROM a9_sessions WHERE session_id = ?')
         .get(legacySessionId) as { workspace_path: string; state: string } | undefined;
-      if ((!legacy || (legacy.workspace_path === workspacePath && legacy.state === 'active')) && this.sessionHasFacts(legacySessionId)) {
+      if ((!legacy || (sameWorkspacePath(legacy.workspace_path, workspacePath) && legacy.state === 'active')) && this.sessionHasFacts(legacySessionId)) {
         this.saveSession(legacySessionId, workspacePath, { migratedFromWorkspaceSession: true });
         this.db.prepare(`
           UPDATE a9_sessions
@@ -1011,7 +1016,7 @@ export class A9PersistenceManager {
 
   activateConversation(workspacePath: string, sessionId: string): A9ConversationRecord {
     const row = this.requireConversation(sessionId);
-    if (row.workspacePath !== workspacePath || row.state !== 'active') {
+    if (!sameWorkspacePath(row.workspacePath, workspacePath) || row.state !== 'active') {
       throw a9PersistenceError('A9_CONVERSATION_NOT_ACTIVE', '对话不属于当前工作区或已归档。');
     }
     const now = new Date().toISOString();
@@ -1187,7 +1192,7 @@ export class A9PersistenceManager {
           session_id: string; workspace_path: string }>;
         const metadataUpdates = new Map<string, Record<string, unknown>>();
         for (const session of sessions) {
-          const moved = session.workspace_path === source;
+          const moved = sameWorkspacePath(session.workspace_path, source);
           const metadata = this.readConversationMetadata(session.session_id);
           const workdir = (metadata.workdir ?? {}) as Record<string, unknown>;
           // A damaged history of a conversation outside `source` stays as it is (readers treat it
@@ -1288,12 +1293,29 @@ export class A9PersistenceManager {
     return safeParse(typeof row.metadata_json === 'string' ? row.metadata_json : '{}', { buffer: this.diagnosticBuffer, table: 'a9_sessions', rowId: sessionId });
   }
 
+  /**
+   * Read for a read-modify-write. Damaged metadata is never silently replaced by `{}` (that would erase
+   * modeOverride, inbox, reminder and the managed binding): the write is refused with a structured error.
+   */
+  private readConversationMetadataForWrite(sessionId: string): Record<string, unknown> {
+    const row = this.db.prepare('SELECT metadata_json FROM a9_sessions WHERE session_id = ?').get(sessionId) as any;
+    if (!row) throw a9PersistenceError('A9_CONVERSATION_NOT_FOUND', '未找到对话。');
+    let parsed: unknown;
+    try { parsed = JSON.parse(typeof row.metadata_json === 'string' ? row.metadata_json : '{}'); } catch (_err) { parsed = undefined; }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      this.diagnosticBuffer.add({ code: 'A9_PERSISTED_JSON_INVALID', detail: 'Session metadata is damaged; metadata write refused.',
+        count: 1, table: 'a9_sessions', rowId: sessionId });
+      throw a9PersistenceError('A9_CONVERSATION_METADATA_CORRUPT', '对话元数据已损坏，已拒绝写入以免覆盖原有设置。');
+    }
+    return parsed as Record<string, unknown>;
+  }
+
   mergeConversationMetadata(sessionId: string, patch: Record<string, unknown>): void {
     this.withImmediateTransaction(() => this.updateConversationMetadata(sessionId, patch));
   }
 
   private updateConversationMetadata(sessionId: string, patch: Record<string, unknown>): void {
-    const stored = this.readConversationMetadata(sessionId);
+    const stored = this.readConversationMetadataForWrite(sessionId);
     const metadata: Record<string, unknown> = { ...stored, ...patch, [MANAGED_BINDING_KEY]: stored[MANAGED_BINDING_KEY] };
     if (Object.prototype.hasOwnProperty.call(patch, 'workdir')) {
       const workdir = stored.workdir;
@@ -1335,11 +1357,14 @@ export class A9PersistenceManager {
     if (mode !== null && mode !== 'full_access' && mode !== 'read_only') {
       throw a9PersistenceError('A9_CONVERSATION_MODE_INVALID', '对话权限模式必须是 full_access、read_only 或 null。');
     }
-    const metadata = { ...this.getConversationMetadata(sessionId) };
-    if (mode === null) delete metadata.modeOverride;
-    else metadata.modeOverride = { version: 1, mode };
-    this.db.prepare('UPDATE a9_sessions SET metadata_json = ?, updated_at = ? WHERE session_id = ?')
-      .run(JSON.stringify(metadata), new Date().toISOString(), sessionId);
+    // Raw metadata keeps the managed binding; the read-modify-write is atomic.
+    this.withImmediateTransaction(() => {
+      const metadata = { ...this.readConversationMetadataForWrite(sessionId) };
+      if (mode === null) delete metadata.modeOverride;
+      else metadata.modeOverride = { version: 1, mode };
+      this.db.prepare('UPDATE a9_sessions SET metadata_json = ?, updated_at = ? WHERE session_id = ?')
+        .run(JSON.stringify(metadata), new Date().toISOString(), sessionId);
+    });
     return mode;
   }
 
@@ -1358,7 +1383,7 @@ export class A9PersistenceManager {
       if (conversation.state === 'archived') {
         throw a9PersistenceError('A9_CONVERSATION_ARCHIVED', '已归档对话不能修改收件箱状态。');
       }
-      const metadata = this.readConversationMetadata(sessionId);
+      const metadata = this.readConversationMetadataForWrite(sessionId);
       const previous = metadata.inbox;
       const inbox = { ...(previous && typeof previous === 'object' && !Array.isArray(previous) ? previous : {}),
         ...parseConversationInbox(previous), ...patch, version: 1 };
@@ -1403,6 +1428,7 @@ export class A9PersistenceManager {
   setConversationReminder(sessionId: string, workspacePath: string, dueAt: string,
     now: string = new Date().toISOString()): A9ConversationReminder {
     const conversation = this.requireReminderTarget(sessionId, workspacePath);
+    requireReminderNow(now);
     if (typeof dueAt !== 'string' || !isIsoTimestamp(dueAt)) {
       throw a9PersistenceError('A9_REMINDER_TIME_INVALID', '提醒时间格式无效。');
     }
@@ -1418,23 +1444,26 @@ export class A9PersistenceManager {
   /** Cancel, wake and acknowledge all drop the record; a stale id never touches a newer reminder. */
   clearConversationReminder(sessionId: string, workspacePath: string, reminderId: string,
     reason: 'cancel' | 'wake' | 'ack', now: string = new Date().toISOString()): A9ConversationReminder {
-    this.requireReminderTarget(sessionId, workspacePath);
-    const current = this.getConversationReminder(sessionId);
-    if (!current || current.id !== reminderId) {
-      throw a9PersistenceError('A9_REMINDER_STALE', '提醒已变化或已失效，请刷新后重试。');
-    }
-    if (reason === 'ack' && current.status !== 'due') {
-      throw a9PersistenceError('A9_REMINDER_NOT_DUE', '提醒尚未到期。');
-    }
-    const metadata = { ...this.getConversationMetadata(sessionId) };
-    delete metadata.reminder;
-    if (reason === 'wake') {
-      const previous = metadata.inbox;
-      metadata.inbox = { ...(previous && typeof previous === 'object' && !Array.isArray(previous) ? previous : {}),
-        ...parseConversationInbox(previous), settledAt: null, activeSince: now, version: 1 };
-    }
-    this.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?').run(JSON.stringify(metadata), sessionId);
-    return current;
+    requireReminderNow(now);
+    return this.withImmediateTransaction(() => {
+      this.requireReminderTarget(sessionId, workspacePath);
+      const current = this.getConversationReminder(sessionId);
+      if (!current || current.id !== reminderId) {
+        throw a9PersistenceError('A9_REMINDER_STALE', '提醒已变化或已失效，请刷新后重试。');
+      }
+      if (reason === 'ack' && current.status !== 'due') {
+        throw a9PersistenceError('A9_REMINDER_NOT_DUE', '提醒尚未到期。');
+      }
+      const metadata = { ...this.readConversationMetadataForWrite(sessionId) };
+      delete metadata.reminder;
+      if (reason === 'wake') {
+        const previous = metadata.inbox;
+        metadata.inbox = { ...(previous && typeof previous === 'object' && !Array.isArray(previous) ? previous : {}),
+          ...parseConversationInbox(previous), settledAt: null, activeSince: now, version: 1 };
+      }
+      this.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?').run(JSON.stringify(metadata), sessionId);
+      return current;
+    });
   }
 
   /**
@@ -1443,26 +1472,32 @@ export class A9PersistenceManager {
    */
   markConversationReminderDue(sessionId: string, reminderId: string,
     now: string = new Date().toISOString()): A9ConversationReminder | null {
-    const current = this.getConversationReminder(sessionId);
-    if (!current || current.id !== reminderId || current.status !== 'pending' || Date.parse(current.dueAt) > Date.parse(now)) return null;
-    const metadata = { ...this.getConversationMetadata(sessionId) };
-    const due: A9ConversationReminder = { ...current, status: 'due', firedAt: now };
-    const previous = metadata.inbox;
-    // A due conversation leaves the 稍后提醒 folder, is no longer manually settled and counts as fresh activity.
-    this.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?').run(JSON.stringify({ ...metadata, reminder: due,
-      inbox: { ...(previous && typeof previous === 'object' && !Array.isArray(previous) ? previous : {}),
-        ...parseConversationInbox(previous), settledAt: null, activeSince: now, version: 1 } }), sessionId);
-    return due;
+    requireReminderNow(now);
+    return this.withImmediateTransaction(() => {
+      const current = this.getConversationReminder(sessionId);
+      if (!current || current.id !== reminderId || current.status !== 'pending' || Date.parse(current.dueAt) > Date.parse(now)) return null;
+      const metadata = { ...this.readConversationMetadataForWrite(sessionId) };
+      const due: A9ConversationReminder = { ...current, status: 'due', firedAt: now };
+      const previous = metadata.inbox;
+      // A due conversation leaves the 稍后提醒 folder, is no longer manually settled and counts as fresh activity.
+      this.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?').run(JSON.stringify({ ...metadata, reminder: due,
+        inbox: { ...(previous && typeof previous === 'object' && !Array.isArray(previous) ? previous : {}),
+          ...parseConversationInbox(previous), settledAt: null, activeSince: now, version: 1 } }), sessionId);
+      return due;
+    });
   }
 
   markConversationReminderNotified(sessionId: string, reminderId: string,
     now: string = new Date().toISOString()): boolean {
-    const current = this.getConversationReminder(sessionId);
-    if (!current || current.id !== reminderId || current.status !== 'due' || current.notifiedAt) return false;
-    const metadata = this.getConversationMetadata(sessionId);
-    this.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?')
-      .run(JSON.stringify({ ...metadata, reminder: { ...current, notifiedAt: now } }), sessionId);
-    return true;
+    requireReminderNow(now);
+    return this.withImmediateTransaction(() => {
+      const current = this.getConversationReminder(sessionId);
+      if (!current || current.id !== reminderId || current.status !== 'due' || current.notifiedAt) return false;
+      const metadata = this.readConversationMetadataForWrite(sessionId);
+      this.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?')
+        .run(JSON.stringify({ ...metadata, reminder: { ...current, notifiedAt: now } }), sessionId);
+      return true;
+    });
   }
 
   /**
@@ -1471,17 +1506,33 @@ export class A9PersistenceManager {
    * a structured diagnostic (A9_REMINDER_LIST_TRUNCATED) is added to the persistence diagnostics shown in the UI.
    */
   listConversationReminders(): A9ReminderRecord[] {
-    const rows = this.db.prepare(`
-      SELECT session_id, workspace_path, title, metadata_json FROM a9_sessions
-      WHERE state = 'active'
-        AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.reminder.version') END = 1
-      ORDER BY json_extract(metadata_json, '$.reminder.dueAt'), session_id LIMIT ?
-    `).all(A9_REMINDER_LIST_LIMIT + 1) as any[];
-    if (rows.length > A9_REMINDER_LIST_LIMIT) {
-      rows.length = A9_REMINDER_LIST_LIMIT;
-      this.diagnosticBuffer.add({ code: 'A9_REMINDER_LIST_TRUNCATED',
-        detail: `More than ${A9_REMINDER_LIST_LIMIT} reminders exist; only the earliest ${A9_REMINDER_LIST_LIMIT} are scheduled.`,
-        count: 1, table: 'a9_sessions', rowId: '' });
+    // Separate windows per status: due/unacknowledged or malformed v1 records must not fill the window and
+    // starve pending reminders that are about to fire (and vice versa).
+    const reminderStatus = "CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.reminder.status') END";
+    const reminderDueAt = "CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.reminder.dueAt') END";
+    const windows: Array<{ where: string; limit: number }> = [
+      { where: `${reminderStatus} = 'pending' AND typeof(${reminderDueAt}) = 'text'`, limit: A9_REMINDER_LIST_LIMIT },
+      { where: `${reminderStatus} = 'due'`, limit: A9_REMINDER_LIST_LIMIT },
+      // Anything else still gets diagnosed by parseReminderOf, but only a small bounded sample.
+      { where: `(${reminderStatus} IS NOT 'pending' AND ${reminderStatus} IS NOT 'due')`
+        + ` OR (${reminderStatus} = 'pending' AND typeof(${reminderDueAt}) != 'text')`, limit: 32 },
+    ];
+    const rows: any[] = [];
+    for (const window of windows) {
+      const found = this.db.prepare(`
+        SELECT session_id, workspace_path, title, metadata_json FROM a9_sessions
+        WHERE state = 'active'
+          AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.reminder.version') END = 1
+          AND ${window.where}
+        ORDER BY ${reminderDueAt}, session_id LIMIT ?
+      `).all(window.limit + 1) as any[];
+      if (found.length > window.limit) {
+        found.length = window.limit;
+        this.diagnosticBuffer.add({ code: 'A9_REMINDER_LIST_TRUNCATED',
+          detail: `More than ${window.limit} reminders of one kind exist; only the earliest ${window.limit} are scheduled.`,
+          count: 1, table: 'a9_sessions', rowId: '' });
+      }
+      rows.push(...found);
     }
     const out: A9ReminderRecord[] = [];
     for (const row of rows) {
@@ -1514,16 +1565,20 @@ export class A9PersistenceManager {
   }
 
   private writeReminder(sessionId: string, reminder: A9ConversationReminder): void {
-    const metadata = this.getConversationMetadata(sessionId);
-    this.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?')
-      .run(JSON.stringify({ ...metadata, reminder }), sessionId);
+    this.withImmediateTransaction(() => {
+      const metadata = this.readConversationMetadataForWrite(sessionId);
+      this.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?')
+        .run(JSON.stringify({ ...metadata, reminder }), sessionId);
+    });
   }
 
   private dropConversationReminderKey(sessionId: string): void {
-    const metadata = { ...this.getConversationMetadata(sessionId) };
-    if (!('reminder' in metadata)) return;
-    delete metadata.reminder;
-    this.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?').run(JSON.stringify(metadata), sessionId);
+    this.withImmediateTransaction(() => {
+      const metadata = { ...this.readConversationMetadataForWrite(sessionId) };
+      if (!('reminder' in metadata)) return;
+      delete metadata.reminder;
+      this.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?').run(JSON.stringify(metadata), sessionId);
+    });
   }
 
   private parseReminderOf(sessionId: string, value: unknown): A9ConversationReminder | null {
@@ -1713,7 +1768,7 @@ export class A9PersistenceManager {
   getTaskRecovery(workspacePath: string, sessionId: string, taskId: string): A9TaskRecovery | null {
     const conversation = this.requireConversation(sessionId);
     const active = this.db.prepare('SELECT active_session_id FROM a9_workspace_conversation_state WHERE workspace_path = ?').get(workspacePath) as any;
-    if (conversation.workspacePath !== workspacePath || conversation.state !== 'active' || active?.active_session_id !== sessionId) {
+    if (!sameWorkspacePath(conversation.workspacePath, workspacePath) || conversation.state !== 'active' || active?.active_session_id !== sessionId) {
       throw a9PersistenceError('A9_CONTINUE_IDENTITY_MISMATCH', '继续仅允许当前工作区的活动对话。');
     }
     const task = this.db.prepare('SELECT * FROM a9_tasks WHERE task_id = ? AND session_id = ?').get(taskId, sessionId) as any;
@@ -1745,7 +1800,7 @@ export class A9PersistenceManager {
       toolName: String(data.toolName), callId: String(data.callId), status: 'result_unknown' as const,
       paths: ['path','source','destination'].map((key) => data.args?.[key]).filter((value) => typeof value === 'string').map((value: string) => value.slice(0, 512)),
     }));
-    const request = this.db.prepare("SELECT id, payload_json FROM a9_events WHERE session_id = ? AND event_type = 'conversation.request' AND json_extract(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END, '$.interruptedTurnId') IS NULL AND json_extract(payload_json, '$.taskId') = ? ORDER BY id LIMIT 1").get(sessionId, taskId) as any;
+    const request = this.db.prepare(`SELECT id, payload_json FROM a9_events WHERE session_id = ? AND event_type = 'conversation.request' AND json_extract(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END, '$.interruptedTurnId') IS NULL AND ${safeJsonExtract('payload_json', '$.taskId')} = ? ORDER BY id LIMIT 1`).get(sessionId, taskId) as any;
     const checkpoint = this.db.prepare('SELECT payload_json FROM a9_checkpoints WHERE session_id = ? AND turn_id = ?').get(sessionId, turn.turn_id) as any;
     const checkpointPayload = checkpoint ? safeParse(checkpoint.payload_json, { buffer: this.diagnosticBuffer, table: 'a9_checkpoints', rowId: turn.turn_id }) as any : {};
     if (Array.isArray(checkpointPayload.externalChanges)) {
@@ -1758,16 +1813,16 @@ export class A9PersistenceManager {
       AND e.event_type = 'question_pending'
       AND EXISTS (SELECT 1 FROM a9_events r WHERE r.session_id = e.session_id
         AND r.event_type = 'question_resolved'
-        AND json_extract(r.payload_json, '$.questionId') = json_extract(e.payload_json, '$.questionId')
-        AND json_extract(r.payload_json, '$.revision') = json_extract(e.payload_json, '$.revision')
-        AND json_extract(r.payload_json, '$.decision') = 'answered')
+        AND ${safeJsonExtract('r.payload_json', '$.questionId')} = ${safeJsonExtract('e.payload_json', '$.questionId')}
+        AND ${safeJsonExtract('r.payload_json', '$.revision')} = ${safeJsonExtract('e.payload_json', '$.revision')}
+        AND ${safeJsonExtract('r.payload_json', '$.decision')} = 'answered')
       ORDER BY e.id DESC LIMIT 1`).get(sessionId) as any;
     const answeredQuestionPayload = answeredQuestionRow ? safeParse(answeredQuestionRow.payload_json, { buffer: this.diagnosticBuffer, table: 'a9_events', rowId: answeredQuestionRow.id }) as any : null;
     const answerRow = answeredQuestionPayload ? this.db.prepare(`SELECT id, payload_json FROM a9_events WHERE session_id = ?
       AND event_type = 'question_resolved'
-      AND json_extract(payload_json, '$.questionId') = ?
-      AND json_extract(payload_json, '$.revision') = ?
-      AND json_extract(payload_json, '$.decision') = 'answered'
+      AND ${safeJsonExtract('payload_json', '$.questionId')} = ?
+      AND ${safeJsonExtract('payload_json', '$.revision')} = ?
+      AND ${safeJsonExtract('payload_json', '$.decision')} = 'answered'
       ORDER BY id DESC LIMIT 1`).get(sessionId, answeredQuestionPayload.questionId, answeredQuestionPayload.revision) as any : null;
     const answerPayload = answerRow ? safeParse(answerRow.payload_json, { buffer: this.diagnosticBuffer, table: 'a9_events', rowId: answerRow.id }) as any : null;
     const recoveryRevision = crypto.createHash('sha256').update(JSON.stringify({ workspacePath, sessionId, task, turn, rows, checkpoint }), 'utf8').digest('hex');
@@ -1793,17 +1848,17 @@ export class A9PersistenceManager {
     const owner = this.db.prepare('SELECT s.workspace_path, t.session_id FROM a9_tasks t JOIN a9_sessions s ON s.session_id = t.session_id WHERE t.task_id = ?').get(input.taskId) as any;
     const conversation = this.requireConversation(input.conversationId);
     const active = this.db.prepare('SELECT active_session_id FROM a9_workspace_conversation_state WHERE workspace_path = ?').get(workspacePath) as any;
-    if (!owner || owner.workspace_path !== workspacePath || owner.session_id !== input.conversationId || conversation.state !== 'active' || active?.active_session_id !== input.conversationId) {
+    if (!owner || !sameWorkspacePath(owner.workspace_path, workspacePath) || owner.session_id !== input.conversationId || conversation.state !== 'active' || active?.active_session_id !== input.conversationId) {
       throw a9PersistenceError('A9_CONTINUE_IDENTITY_MISMATCH', '继续身份不匹配。');
     }
     const row = this.db.prepare(`SELECT turn_id FROM a9_events WHERE session_id = ? AND event_type = 'task_continue_requested'
-      AND json_extract(payload_json, '$.schemaVersion') = 1 AND json_extract(payload_json, '$.taskId') = ?
-      AND json_extract(payload_json, '$.interruptedTurnId') = ? AND json_extract(payload_json, '$.recoveryRevision') = ? LIMIT 1`)
+      AND ${safeJsonExtract('payload_json', '$.schemaVersion')} = 1 AND ${safeJsonExtract('payload_json', '$.taskId')} = ?
+      AND ${safeJsonExtract('payload_json', '$.interruptedTurnId')} = ? AND ${safeJsonExtract('payload_json', '$.recoveryRevision')} = ? LIMIT 1`)
       .get(input.conversationId, input.taskId, input.interruptedTurnId, input.recoveryRevision) as any;
     // Event retention must not erase a committed key while its Turn still exists.
     const durable = row || this.db.prepare(`SELECT turn_id FROM a9_turns WHERE session_id = ? AND task_id = ?
-      AND ((json_extract(outcome_json, '$.interruptedTurnId') = ? AND json_extract(outcome_json, '$.recoveryRevision') = ?)
-        OR (json_extract(outcome_json, '$.continuation.interruptedTurnId') = ? AND json_extract(outcome_json, '$.continuation.recoveryRevision') = ?))
+      AND ((${safeJsonExtract('outcome_json', '$.interruptedTurnId')} = ? AND ${safeJsonExtract('outcome_json', '$.recoveryRevision')} = ?)
+        OR (${safeJsonExtract('outcome_json', '$.continuation.interruptedTurnId')} = ? AND ${safeJsonExtract('outcome_json', '$.continuation.recoveryRevision')} = ?))
       ORDER BY created_at LIMIT 1`).get(input.conversationId, input.taskId, input.interruptedTurnId, input.recoveryRevision, input.interruptedTurnId, input.recoveryRevision) as any;
     return durable ? { turnId: durable.turn_id, taskId: input.taskId, duplicate: true } : null;
   }
@@ -2580,14 +2635,14 @@ export class A9PersistenceManager {
       || !question.taskId || question.taskId.length > 256
       || !question.turnId || question.turnId.length > 256
       || !question.callId || question.callId.length > 256
-      || question.workspace !== workspacePath) {
+      || typeof question.workspace !== 'string' || !sameWorkspacePath(question.workspace, workspacePath)) {
       throw a9PersistenceError('A9_QUESTION_FACT_INVALID', '问询事实身份或边界无效。');
     }
     return this.db.transaction(() => {
       const duplicate = this.db.prepare(`SELECT id FROM a9_events WHERE session_id = ?
         AND event_type = 'question_pending'
-        AND json_extract(payload_json, '$.questionId') = ?
-        AND json_extract(payload_json, '$.revision') = ? LIMIT 1`)
+        AND ${safeJsonExtract('payload_json', '$.questionId')} = ?
+        AND ${safeJsonExtract('payload_json', '$.revision')} = ? LIMIT 1`)
         .get(question.conversationId, question.questionId, question.revision) as any;
       if (duplicate) {
         const stored = safeParse((this.db.prepare('SELECT id, payload_json FROM a9_events WHERE id = ?').get(duplicate.id) as any)?.payload_json, { buffer: this.diagnosticBuffer, table: 'a9_events', rowId: duplicate.id });
@@ -2600,8 +2655,8 @@ export class A9PersistenceManager {
         AND event_type = 'question_pending'
         AND NOT EXISTS (SELECT 1 FROM a9_events r WHERE r.session_id = a9_events.session_id
           AND r.event_type = 'question_resolved'
-          AND json_extract(r.payload_json, '$.questionId') = json_extract(a9_events.payload_json, '$.questionId')
-          AND json_extract(r.payload_json, '$.revision') = json_extract(a9_events.payload_json, '$.revision'))
+          AND ${safeJsonExtract('r.payload_json', '$.questionId')} = ${safeJsonExtract('a9_events.payload_json', '$.questionId')}
+          AND ${safeJsonExtract('r.payload_json', '$.revision')} = ${safeJsonExtract('a9_events.payload_json', '$.revision')})
         LIMIT 1`).get(question.conversationId);
       if (pending) throw a9PersistenceError('A9_QUESTION_ALREADY_PENDING', '当前对话已有未解决问询。');
       return this.insertEvent(question.conversationId, question.turnId, 'tool', 'question_pending', {
@@ -2669,18 +2724,18 @@ export class A9PersistenceManager {
     return this.db.transaction(() => {
       const pendingRow = this.db.prepare(`SELECT id, payload_json FROM a9_events e WHERE e.session_id = ?
         AND e.event_type = 'question_pending'
-        AND json_extract(e.payload_json, '$.questionId') = ?
-        AND json_extract(e.payload_json, '$.revision') = ?
+        AND ${safeJsonExtract('e.payload_json', '$.questionId')} = ?
+        AND ${safeJsonExtract('e.payload_json', '$.revision')} = ?
         AND NOT EXISTS (SELECT 1 FROM a9_events r WHERE r.session_id = e.session_id
           AND r.event_type = 'question_resolved'
-          AND json_extract(r.payload_json, '$.questionId') = json_extract(e.payload_json, '$.questionId')
-          AND json_extract(r.payload_json, '$.revision') = json_extract(e.payload_json, '$.revision'))
+          AND ${safeJsonExtract('r.payload_json', '$.questionId')} = ${safeJsonExtract('e.payload_json', '$.questionId')}
+          AND ${safeJsonExtract('r.payload_json', '$.revision')} = ${safeJsonExtract('e.payload_json', '$.revision')})
         ORDER BY e.id DESC LIMIT 1`).get(input.conversationId, input.questionId, input.revision) as any;
       if (!pendingRow) {
         const existingRow = this.db.prepare(`SELECT id, payload_json FROM a9_events WHERE session_id = ?
           AND event_type = 'question_resolved'
-          AND json_extract(payload_json, '$.questionId') = ?
-          AND json_extract(payload_json, '$.revision') = ?
+          AND ${safeJsonExtract('payload_json', '$.questionId')} = ?
+          AND ${safeJsonExtract('payload_json', '$.revision')} = ?
           ORDER BY id DESC LIMIT 1`).get(input.conversationId, input.questionId, input.revision) as any;
         if (!existingRow) throw a9PersistenceError('A9_QUESTION_STALE', '问询不存在、已变化或不属于当前对话。');
         const existing = safeParse(existingRow.payload_json, { buffer: this.diagnosticBuffer, table: 'a9_events', rowId: existingRow.id }) as any;
@@ -2690,7 +2745,7 @@ export class A9PersistenceManager {
         return { ...existing, duplicate: true } as A9QuestionResolution;
       }
       const pending = safeParse(pendingRow.payload_json, { buffer: this.diagnosticBuffer, table: 'a9_events', rowId: pendingRow.id }) as any;
-      if (pending.conversationId !== input.conversationId || pending.workspace !== workspacePath) {
+      if (pending.conversationId !== input.conversationId || typeof pending.workspace !== 'string' || !sameWorkspacePath(pending.workspace, workspacePath)) {
         throw a9PersistenceError('A9_QUESTION_IDENTITY_MISMATCH', '问询不属于当前工作区或对话。');
       }
       const resolvedAt = new Date().toISOString();
@@ -2739,7 +2794,7 @@ export class A9PersistenceManager {
     } | undefined;
     if (
       existing
-      && existing.workspace_path === fact.workspacePath
+      && sameWorkspacePath(existing.workspace_path, fact.workspacePath)
       && (existing.pid ?? null) === normalizedPid
       && existing.command === fact.command
       && existing.cwd === fact.cwd
@@ -3439,7 +3494,7 @@ export class A9PersistenceManager {
       const lock = this.db.prepare('SELECT owner_id FROM a9_workspace_locks WHERE workspace_path=?').get(input.workspace) as any;
       if (lock?.owner_id !== input.lockOwnerId) throw a9PersistenceError('A9_WORKSPACE_LOCKED', '当前窗口未持有工作区锁');
       const current = this.getManagedProcessRecoveryIdentity(input.handleId, input.workspace);
-      if (current.owner.workspace !== input.workspace || current.owner.conversationId !== input.conversationId) throw a9PersistenceError('A9_MANAGED_HANDLE_WRONG_OWNER', '仅允许当前工作区及对话');
+      if (typeof current.owner.workspace !== 'string' || !sameWorkspacePath(current.owner.workspace, input.workspace) || current.owner.conversationId !== input.conversationId) throw a9PersistenceError('A9_MANAGED_HANDLE_WRONG_OWNER', '仅允许当前工作区及对话');
       const previous = this.getManagedProcessDisposition(input.handleId);
       if (previous) {
         // Idempotent retry: the same original revision, and the stored record must
@@ -3625,7 +3680,7 @@ export class A9PersistenceManager {
       }
       // The runtime is the unique writer; transaction binds sequence checks and insertion.
       return this.db.transaction(() => {
-        const row = this.db.prepare("SELECT id, payload_json FROM a9_events WHERE session_id = ? AND turn_id = ? AND event_type = 'tool_output' AND json_extract(payload_json, '$.data.toolCallId') = ? ORDER BY id DESC LIMIT 1").get(sessionId, turnId, d.toolCallId) as { id: number; payload_json: string } | undefined;
+        const row = this.db.prepare(`SELECT id, payload_json FROM a9_events WHERE session_id = ? AND turn_id = ? AND event_type = 'tool_output' AND ${safeJsonExtract('payload_json', '$.data.toolCallId')} = ? ORDER BY id DESC LIMIT 1`).get(sessionId, turnId, d.toolCallId) as { id: number; payload_json: string } | undefined;
         const previous = row ? (safeParse(row.payload_json, { buffer: this.diagnosticBuffer, table: 'a9_events', rowId: row.id }) as any)?.data : undefined;
         if (Number(d.outputSeq) !== Number(previous?.outputSeq ?? 0) + 1 || (previous && (previous.requestId !== d.requestId || previous.taskId !== d.taskId))) throw new Error('A9_OUTPUT_EVENT_SEQUENCE');
         return this.insertEvent(sessionId, turnId, 'tool', eventType, payload);
@@ -3722,7 +3777,8 @@ export class A9PersistenceManager {
   ): { acquired: boolean; holder?: string; acquiredAt?: string } {
     const now = options.now ?? new Date();
     const nowIso = now.toISOString();
-    const acquire = this.db.transaction(() => {
+    // IMMEDIATE: the read-decide-write below must not interleave with another connection's takeover.
+    const acquire = () => this.withImmediateTransaction(() => {
       const row = this.db.prepare('SELECT owner_id, heartbeat_at FROM a9_workspace_locks WHERE workspace_path = ?').get(workspacePath) as any;
       if (!row) {
         this.db.prepare(`
@@ -3743,10 +3799,13 @@ export class A9PersistenceManager {
       // Immediate takeover is allowed only when the caller can positively prove
       // the exact recorded owner is dead. Unknown/permission-denied results are
       // represented by undefined and remain fail-closed until normal expiry.
+      // A holder proven alive is never displaced, even after its heartbeat expired:
+      // the heartbeat is only refreshed by that owner's own acquire, so expiry alone
+      // is not evidence that the writer is gone.
       const holderAlive = typeof options.holderIsAlive === 'function'
         ? options.holderIsAlive(String(row.owner_id))
         : undefined;
-      if (!expired && holderAlive !== false) {
+      if (holderAlive === true || (!expired && holderAlive !== false)) {
         return { acquired: false, holder: row.owner_id as string, acquiredAt: row.heartbeat_at as string };
       }
 
@@ -3764,7 +3823,14 @@ export class A9PersistenceManager {
         ...(current ? { holder: current.owner_id as string, acquiredAt: current.heartbeat_at as string } : {}),
       };
     });
-    return acquire();
+    try {
+      return acquire();
+    } catch (error) {
+      // Another connection holds the write lock past busy_timeout: report "not acquired" (retryable), not a raw SQLite error.
+      const code = String((error as { code?: unknown })?.code ?? '');
+      if (code.startsWith('SQLITE_BUSY') || code.startsWith('SQLITE_LOCKED')) return { acquired: false };
+      throw error;
+    }
   }
 
   /** Returns released=false when this owner's row is still present after the DELETE. */
@@ -4549,6 +4615,11 @@ export function normalizeConversationTitle(value: string, maxLength: number): st
 }
 
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+/** Reminder writes persist `now` (createdAt/firedAt/notifiedAt/activeSince): an invalid clock value is refused, never stored. */
+function requireReminderNow(now: unknown): void {
+  if (!isIsoTimestamp(now)) throw a9PersistenceError('A9_REMINDER_TIME_INVALID', '提醒时间格式无效。');
+}
+
 function isIsoTimestamp(value: unknown): value is string {
   return typeof value === 'string' && ISO_TIMESTAMP.test(value) && Number.isFinite(Date.parse(value));
 }
