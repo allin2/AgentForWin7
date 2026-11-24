@@ -20,6 +20,45 @@ describe('A9 workspace lock lifecycle', () => {
     expect(p.acquire).toHaveBeenCalledTimes(1);
   });
 
+  test('acquired lock provides renew(); returns false transitions to unlocked with new holder', () => {
+    const renew = jest.fn()
+      .mockReturnValueOnce(true)
+      .mockReturnValueOnce(false);
+    const p = {
+      acquire: jest.fn()
+        .mockReturnValueOnce({ acquired: true, holder: 'me' })
+        .mockReturnValueOnce({ acquired: false, holder: 'other' }),
+      renew,
+      release: jest.fn(),
+    };
+    const lock = createWorkspaceLock(p);
+    expect(lock.state).toBe(LOCK_STATE.ACQUIRED);
+    expect(p.acquire).toHaveBeenCalledTimes(1);
+
+    // retry contractually does no writes or acquisitions when acquired
+    expect(lock.retry()).toBe(true);
+    expect(renew).not.toHaveBeenCalled();
+    expect(p.acquire).toHaveBeenCalledTimes(1);
+    expect(lock.state).toBe(LOCK_STATE.ACQUIRED);
+    expect(lock.holder).toBe('me');
+
+    // First renew returns true -> stays acquired, acquire not called
+    expect(lock.renew()).toBe(true);
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(p.acquire).toHaveBeenCalledTimes(1);
+    expect(lock.state).toBe(LOCK_STATE.ACQUIRED);
+    expect(lock.holder).toBe('me');
+
+    // Second renew returns false -> attempt runs acquire, holder updated to 'other'
+    expect(lock.renew()).toBe(false);
+    expect(renew).toHaveBeenCalledTimes(2);
+    expect(p.acquire).toHaveBeenCalledTimes(2);
+    expect(lock.state).toBe(LOCK_STATE.UNLOCKED);
+    expect(lock.holder).toBe('other');
+
+    lock.release();
+  });
+
   test('unlocked retries until another holder lets go, then holds', () => {
     const p = port([{ acquired: false, holder: 'other' }, { acquired: false, holder: 'other' }, { acquired: true, holder: 'me' }]);
     const lock = createWorkspaceLock(p);

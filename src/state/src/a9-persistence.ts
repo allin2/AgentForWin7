@@ -1193,7 +1193,9 @@ export class A9PersistenceManager {
         const metadataUpdates = new Map<string, Record<string, unknown>>();
         for (const session of sessions) {
           const moved = sameWorkspacePath(session.workspace_path, source);
-          const metadata = this.readConversationMetadata(session.session_id);
+          const metadata = moved
+            ? this.readConversationMetadataForWrite(session.session_id)
+            : this.readConversationMetadata(session.session_id);
           const workdir = (metadata.workdir ?? {}) as Record<string, unknown>;
           // A damaged history of a conversation outside `source` stays as it is (readers treat it
           // as ambiguous, fail-closed); a moved conversation's damaged history refuses the rename.
@@ -1523,7 +1525,7 @@ export class A9PersistenceManager {
         SELECT session_id, workspace_path, title, metadata_json FROM a9_sessions
         WHERE state = 'active'
           AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.reminder.version') END = 1
-          AND ${window.where}
+          AND (${window.where})
         ORDER BY ${reminderDueAt}, session_id LIMIT ?
       `).all(window.limit + 1) as any[];
       if (found.length > window.limit) {
@@ -1574,8 +1576,14 @@ export class A9PersistenceManager {
 
   private dropConversationReminderKey(sessionId: string): void {
     this.withImmediateTransaction(() => {
-      const metadata = { ...this.readConversationMetadataForWrite(sessionId) };
-      if (!('reminder' in metadata)) return;
+      // Lenient read: if metadata is corrupt, there is no valid reminder to drop.
+      // Leave corrupt text untouched without throwing so archiveConversation can succeed.
+      const row = this.db.prepare('SELECT metadata_json FROM a9_sessions WHERE session_id = ?').get(sessionId) as any;
+      if (!row || typeof row.metadata_json !== 'string') return;
+      let parsed: unknown;
+      try { parsed = JSON.parse(row.metadata_json); } catch (_err) { return; }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !('reminder' in parsed)) return;
+      const metadata = { ...(parsed as Record<string, unknown>) };
       delete metadata.reminder;
       this.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?').run(JSON.stringify(metadata), sessionId);
     });
@@ -3800,8 +3808,8 @@ export class A9PersistenceManager {
       // the exact recorded owner is dead. Unknown/permission-denied results are
       // represented by undefined and remain fail-closed until normal expiry.
       // A holder proven alive is never displaced, even after its heartbeat expired:
-      // the heartbeat is only refreshed by that owner's own acquire, so expiry alone
-      // is not evidence that the writer is gone.
+      // the heartbeat is refreshed periodically by the live owner and by re-acquire,
+      // so a live process is protected even if renewal was delayed.
       const holderAlive = typeof options.holderIsAlive === 'function'
         ? options.holderIsAlive(String(row.owner_id))
         : undefined;
@@ -3828,7 +3836,30 @@ export class A9PersistenceManager {
     } catch (error) {
       // Another connection holds the write lock past busy_timeout: report "not acquired" (retryable), not a raw SQLite error.
       const code = String((error as { code?: unknown })?.code ?? '');
-      if (code.startsWith('SQLITE_BUSY') || code.startsWith('SQLITE_LOCKED')) return { acquired: false };
+      if (code.startsWith('SQLITE_BUSY') || code.startsWith('SQLITE_LOCKED')) {
+        let current: any;
+        try { current = this.db.prepare('SELECT owner_id, heartbeat_at FROM a9_workspace_locks WHERE workspace_path = ?').get(workspacePath); } catch (_e) {}
+        return {
+          acquired: false,
+          ...(current ? { holder: current.owner_id as string, acquiredAt: current.heartbeat_at as string } : {}),
+        };
+      }
+      throw error;
+    }
+  }
+
+  /** Updates the heartbeat timestamp for an owned workspace lock to prevent expiration while held. */
+  renewWorkspaceLock(workspacePath: string, ownerId: string, now: Date = new Date()): boolean {
+    try {
+      const result = this.db.prepare('UPDATE a9_workspace_locks SET heartbeat_at = ? WHERE workspace_path = ? AND owner_id = ?')
+        .run(now.toISOString(), workspacePath, ownerId);
+      return Number(result.changes ?? 0) > 0;
+    } catch (error) {
+      const code = String((error as { code?: unknown })?.code ?? '');
+      // When another connection holds the write lock past busy_timeout, keep the lock held (do not throw or downgrade).
+      if (code.startsWith('SQLITE_BUSY') || code.startsWith('SQLITE_LOCKED')) {
+        return true;
+      }
       throw error;
     }
   }

@@ -239,6 +239,23 @@ describe('A9-72 persisted reminders (ADR-0347)', () => {
         .toThrow(expect.objectContaining({ code: 'A9_CONVERSATION_METADATA_CORRUPT' }));
       expect((manager.db.prepare('SELECT metadata_json FROM a9_sessions WHERE session_id = ?').get('s') as any).metadata_json).toBe(damaged);
     });
+
+    it('allows archiveConversation when metadata is corrupt and leaves corrupt text untouched', () => {
+      const damaged = '{"modeOverride": "bad json';
+      manager.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?').run(damaged, 's');
+      expect(() => manager.archiveConversation('s', 'fallback')).not.toThrow();
+      expect((manager.db.prepare('SELECT state, metadata_json FROM a9_sessions WHERE session_id = ?').get('s') as any))
+        .toMatchObject({ state: 'archived', metadata_json: damaged });
+    });
+
+    it('refuses changeWorkdir when moved conversation has corrupt metadata and leaves text untouched', () => {
+      const damaged = '{"workdir": "broken';
+      manager.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?').run(damaged, 's');
+      expect(() => manager.changeWorkdir('s', root, path.join(root, 'renamed'), true))
+        .toThrow(expect.objectContaining({ code: 'A9_CONVERSATION_METADATA_CORRUPT' }));
+      expect((manager.db.prepare('SELECT metadata_json FROM a9_sessions WHERE session_id = ?').get('s') as any).metadata_json)
+        .toBe(damaged);
+    });
   });
 
   describe('reminder window and clock validation (audit P2-3 / P2-4)', () => {
@@ -266,6 +283,25 @@ describe('A9-72 persisted reminders (ADR-0347)', () => {
       expect(listed.some(item => item.sessionId === 's' && item.reminder.status === 'pending')).toBe(true);
       expect(listed.filter(item => item.reminder.status === 'due')).toHaveLength(A9_REMINDER_LIST_LIMIT);
     });
+
+    it('excludes archived and non-v1 malformed reminders from all reminder windows', () => {
+      // Archived row with malformed reminder
+      manager.createConversation('archived-bad', root);
+      manager.db.prepare(`UPDATE a9_sessions SET state = 'archived',
+        metadata_json = '{"reminder":{"version":1,"status":"pending","dueAt":123}}' WHERE session_id = 'archived-bad'`).run();
+      // Version 2 row with malformed reminder
+      manager.createConversation('v2-bad', root);
+      manager.db.prepare(`UPDATE a9_sessions SET
+        metadata_json = '{"reminder":{"version":2,"status":"pending","dueAt":123}}' WHERE session_id = 'v2-bad'`).run();
+
+      const reminders = manager.listConversationReminders();
+      expect(reminders.some(r => r.sessionId === 'archived-bad')).toBe(false);
+      expect(reminders.some(r => r.sessionId === 'v2-bad')).toBe(false);
+
+      // Verifies SQL window filtering: rows are excluded before parseReminderOf, so no diagnostic is logged
+      const badDiagnostics = manager.getDiagnostics().filter(d => d.code === 'A9_REMINDER_INVALID' && (d.rowId === 'archived-bad' || d.rowId === 'v2-bad'));
+      expect(badDiagnostics).toHaveLength(0);
+    });
   });
 
   describe('workspace lock liveness (audit P1-3)', () => {
@@ -278,6 +314,21 @@ describe('A9-72 persisted reminders (ADR-0347)', () => {
       expect(manager.acquireWorkspaceLock('/ws', 'main-2', { holderIsAlive: () => true, now: stale }))
         .toMatchObject({ acquired: false, holder: 'main-1' });
       expect(manager.acquireWorkspaceLock('/ws', 'main-2', { holderIsAlive: () => undefined, now: stale }))
+        .toMatchObject({ acquired: true, holder: 'main-2' });
+    });
+
+    it('renews lock heartbeat and allows takeover when holder is proven dead', () => {
+      expect(manager.acquireWorkspaceLock('/ws-renew', 'main-1').acquired).toBe(true);
+      const row1 = manager.db.prepare('SELECT heartbeat_at FROM a9_workspace_locks WHERE workspace_path = ?').get('/ws-renew') as any;
+      const t1 = row1.heartbeat_at;
+
+      const later = new Date(Date.parse(t1) + 60 * 1000);
+      expect(manager.renewWorkspaceLock('/ws-renew', 'main-1', later)).toBe(true);
+      const row2 = manager.db.prepare('SELECT heartbeat_at FROM a9_workspace_locks WHERE workspace_path = ?').get('/ws-renew') as any;
+      expect(row2.heartbeat_at).toBe(later.toISOString());
+
+      // If holderAlive === false, takeover is allowed even before expiry
+      expect(manager.acquireWorkspaceLock('/ws-renew', 'main-2', { holderIsAlive: () => false, now: later }))
         .toMatchObject({ acquired: true, holder: 'main-2' });
     });
 

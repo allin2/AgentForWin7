@@ -309,6 +309,9 @@ function createA9AgentRuntime(options) {
   // States and transitions live in a9-workspace-lock.js (unlocked → acquired → released).
   const workspaceLock = createWorkspaceLock({
     acquire: () => persistence.acquireWorkspaceLock(canonicalWorkspace, ownerId, { holderIsAlive: workspaceLockHolderIsAlive }),
+    renew: () => typeof persistence.renewWorkspaceLock === 'function'
+      ? persistence.renewWorkspaceLock(canonicalWorkspace, ownerId)
+      : undefined,
     // The final managed-fact check and lock deletion share one State transaction.
     release: (options) => typeof persistence.releaseWorkspaceLockIfManagedSettled === 'function'
       ? persistence.releaseWorkspaceLockIfManagedSettled(canonicalWorkspace, ownerId, workspaceRoot, options || {})
@@ -460,8 +463,8 @@ function createA9AgentRuntime(options) {
       const record = recordHint || persistence.listConversations(canonicalWorkspace).find((item) => item.sessionId === sessionId);
       if (!record) throw Object.assign(new Error('A9_CONVERSATION_NOT_FOUND'), { code: 'A9_CONVERSATION_NOT_FOUND' });
       session = createSessionState(record);
-      sessions.set(sessionId, session);
       if (typeof providerConfig !== 'undefined' && providerConfig) alignConversationProviderBoundary(session);
+      sessions.set(sessionId, session);
     } else if (recordHint) {
       session.record = recordHint;
       session.modeOverride = recordHint.modeOverride || null;
@@ -2839,15 +2842,29 @@ function createA9AgentRuntime(options) {
     if (baseUrlChanged) {
       // 为本工作区所有（含归档）对话持久化 endpoint 边界；之后切换或
       // 恢复任一对话都不得把旧 Base URL 的上下文发送到新目标。
+      const corruptSessionIds = new Set();
       for (const conversation of persistence.listConversations(canonicalWorkspace)) {
-        const metadata = persistence.getConversationMetadata(conversation.sessionId);
-        const generation = Number.isSafeInteger(metadata.providerContextGeneration)
-          ? metadata.providerContextGeneration
-          : metadata.providerContextBoundaryAt ? 1 : 0;
-        persistence.mergeConversationMetadata(conversation.sessionId, {
-          providerContextGeneration: generation + 1,
-          providerContextBaseUrl: validatedBaseUrl,
-        });
+        try {
+          const metadata = persistence.getConversationMetadata(conversation.sessionId);
+          const generation = Number.isSafeInteger(metadata.providerContextGeneration)
+            ? metadata.providerContextGeneration
+            : metadata.providerContextBoundaryAt ? 1 : 0;
+          persistence.mergeConversationMetadata(conversation.sessionId, {
+            providerContextGeneration: generation + 1,
+            providerContextBaseUrl: validatedBaseUrl,
+          });
+        } catch (error) {
+          if (error && error.code === 'A9_CONVERSATION_METADATA_CORRUPT') {
+            // Damaged conversation metadata cannot record new boundary. Evict from memory
+            // so an already-loaded session cannot send generation-0 facts to the new endpoint.
+            corruptSessionIds.add(conversation.sessionId);
+            continue;
+          }
+          throw error;
+        }
+      }
+      for (const sid of corruptSessionIds) {
+        sessions.delete(sid);
       }
       for (const loaded of sessions.values()) {
         loaded.providerContextGeneration = providerContextGenerationOf(loaded.sessionId);
