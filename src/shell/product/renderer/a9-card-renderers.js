@@ -11,6 +11,8 @@
     failed: '失败',
     cancelled: '已停止',
     interrupted: '已中断',
+    stuck: '无进展，已暂停',
+    budget_exceeded: '已达本轮上限',
     needs_approval: '等待批准',
     needs_input: '等待回答',
     running: '运行中',
@@ -21,21 +23,55 @@
     if (content.length <= limit) return content;
     return `${content.slice(0, limit)}\n[已截断；完整内容见持久化事件与日志]`;
   }
+  const OFFICE_TOOL_LABELS = Object.freeze({
+    office_workflow_help: '查看办公能力说明',
+    workspace_scan_metadata: '扫描工作区文件信息',
+    batch_organize_plan: '生成文件整理计划',
+    batch_organize: '执行文件整理',
+    transfer_plan: '生成跨工作区移动计划',
+    transfer_reconcile: '核对跨工作区移动记录',
+    transfer_undo_plan: '生成跨工作区移动撤销计划',
+    transfer_execute: '执行跨工作区移动',
+    transfer_undo: '撤销跨工作区移动',
+    archive_plan: '生成 ZIP 归档计划',
+    archive_create_zip: '生成 ZIP 归档',
+    template_inspect: '检查模板字段',
+    template_render_sample: '生成模板样张',
+    batch_render_templates: '批量套打模板',
+    presentation_create: '生成 PPTX 汇报',
+    html_report_create: '生成离线 HTML 看板',
+    mail_source_list: '列出邮件',
+    mail_source_read: '读取邮件',
+    mail_extract_plan: '预览附件提取清单',
+    mail_extract_attachments: '提取邮件附件',
+    office_install_skills: '安装内置办公技能',
+  });
+
   function toolHeadline(data) {
     const name = data && data.toolName ? String(data.toolName) : 'tool';
     const args = (data && data.args) || {};
+    const subject = (label, value) => `${label} ${String(value || '')}`.trim();
+    const pair = (label) => (args.source || args.destination ? `${label} ${args.source || ''} → ${args.destination || ''}`.trim() : label);
     switch (name) {
-      case 'read': return `读取 ${args.path || ''}`.trim();
+      case 'read': return subject('读取', args.path);
       case 'list': return `列出 ${args.path || '.'}`;
-      case 'search': return `搜索 ${args.pattern || ''}`.trim();
-      case 'write': return `写入 ${args.path || ''}`.trim();
-      case 'edit': return `编辑 ${args.path || ''}`.trim();
-      case 'copy': return `复制 ${args.source || ''} → ${args.destination || ''}`;
-      case 'move': return `移动 ${args.source || ''} → ${args.destination || ''}`;
-      case 'delete': return `删除 ${args.path || ''}`.trim();
+      case 'search': return subject('搜索', args.pattern);
+      case 'write': return subject('写入', args.path);
+      case 'edit': return subject('编辑', args.path);
+      case 'copy': return pair('复制');
+      case 'move': return pair('移动');
+      case 'delete': return subject('删除', args.path);
       case 'shell': return `运行命令 ${String(args.command || '').slice(0, 80)}`;
+      case 'start_process': return subject('启动后台进程', String(args.command || '').slice(0, 80));
+      case 'stop_process': return subject('停止后台进程', args.handleId);
+      case 'read_process_output': return subject('读取后台输出', args.handleId);
       case 'update_plan': return '更新计划';
-      default: return name;
+      case 'ask_user': return '向你提问';
+      case 'read_image': return subject('查看图片', args.path);
+      case 'document_inspect': return subject('检查文档', args.path);
+      case 'document_read': return subject('读取文档', args.path);
+      case 'document_write_copy': return subject('生成文档副本', args.path);
+      default: return OFFICE_TOOL_LABELS[name] || name;
     }
   }
 
@@ -90,9 +126,9 @@
       case 'model_note': return '模型说明';
       case 'model_chunk': return '模型输出（汇总）';
       case 'plan_updated': return '更新计划';
-      case 'approval_required': return `准备执行 · 等待批准 · ${data.toolName || '-'}`;
-      case 'approval_resolved': return `审批${data.decision === 'approved' ? '已批准' : '已拒绝'} · ${data.toolName || '-'}`;
-      case 'approval_invalidated': return `审批已失效，未执行 · ${data.toolName || '-'}`;
+      case 'approval_required': return `准备执行 · 等待批准 · ${data.toolName ? toolHeadline(data).trim() : '-'}`;
+      case 'approval_resolved': return `审批${data.decision === 'approved' ? '已批准' : '已拒绝'} · ${data.toolName ? toolHeadline(data).trim() : '-'}`;
+      case 'approval_invalidated': return `审批已失效，未执行 · ${data.toolName ? toolHeadline(data).trim() : '-'}`;
       case 'tool_start': return `正在${toolHeadline(data)}`;
       case 'tool_end':
         return `${toolHeadline(data)} · ${toolEndStatus(data)[1]}${shell && shell.exitCode !== undefined ? ` · exit=${shell.exitCode}` : ''}`;

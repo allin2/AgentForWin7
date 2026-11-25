@@ -1243,22 +1243,25 @@
       }
       case 'approval_required': {
         closeActivityGroup(block);
-        block.progressEl.appendChild(buildApprovalRecord('pending', `需要批准：${data.toolName || 'operation'}`,
+        const actionLabel = data.toolName ? toolHeadline(data).trim() : '操作';
+        block.progressEl.appendChild(buildApprovalRecord('pending', `需要批准：${actionLabel}`,
           `准备执行，等待批准。${data.summary || data.reason || ''}`));
         break;
       }
       case 'approval_resolved': {
         closeActivityGroup(block);
         const approved = data.decision === 'approved';
+        const actionLabel = data.toolName ? toolHeadline(data).trim() : '操作';
         block.progressEl.appendChild(buildApprovalRecord(approved ? 'approved' : 'denied',
-          `${approved ? '已批准' : '已拒绝'}：${data.toolName || 'operation'}`,
+          `${approved ? '已批准' : '已拒绝'}：${actionLabel}`,
           data.decidedAt ? new Date(data.decidedAt).toLocaleString() : ''));
         break;
       }
       case 'approval_invalidated': {
         closeActivityGroup(block);
+        const actionLabel = data.toolName ? toolHeadline(data).trim() : '操作';
         block.progressEl.appendChild(buildApprovalRecord('denied',
-          `审批已失效：${data.toolName || 'operation'}`,
+          `审批已失效：${actionLabel}`,
           `目标或参数已变化，本次回复未生效、未执行。${data.invalidatedAt ? new Date(data.invalidatedAt).toLocaleString() : ''}`));
         break;
       }
@@ -5181,7 +5184,8 @@
     card.dataset.conversationId = pending.conversationId;
     card.dataset.taskId = pending.taskId;
     card.dataset.turnId = pending.turnId;
-    text('a9-approval-tool', pending.toolName || 'operation');
+    text('a9-approval-tool', pending.toolName ? toolHeadline({ toolName: pending.toolName }).trim() : '高影响操作');
+    if (el('a9-approval-tool')) el('a9-approval-tool').title = pending.toolName ? String(pending.toolName) : '';
     text('a9-approval-summary', pending.summary || '高影响操作需要确认。');
     if (surrogateEl) {
       const isSurrogate = /"evidenceClass"\s*:\s*"SURROGATE"|\bSURROGATE\b/.test(String(pending.summary || ''));
@@ -6613,16 +6617,18 @@
       return item;
     }
     if (event.type === 'approval_invalidated') {
-      item.appendChild(buildApprovalRecord('denied', `审批已失效：${String(data.toolName || 'operation').slice(0, 80)}`,
+      const actionLabel = data.toolName ? toolHeadline(data).trim() : '操作';
+      item.appendChild(buildApprovalRecord('denied', `审批已失效：${String(actionLabel).slice(0, 80)}`,
         data.invalidatedAt ? new Date(data.invalidatedAt).toLocaleString() : ''));
       return item;
     }
     if (event.type === 'approval_required' || event.type === 'approval_resolved') {
       const approved = data.decision === 'approved';
+      const actionLabel = data.toolName ? toolHeadline(data).trim() : '操作';
       item.appendChild(event.type === 'approval_required'
-        ? buildApprovalRecord('pending', `当时请求批准：${String(data.toolName || 'operation').slice(0, 80)}`,
+        ? buildApprovalRecord('pending', `当时请求批准：${String(actionLabel).slice(0, 80)}`,
           clampText(data.summary || data.reason || '', 2000))
-        : buildApprovalRecord(approved ? 'approved' : 'denied', `${approved ? '已批准' : '已拒绝'}：${String(data.toolName || 'operation').slice(0, 80)}`,
+        : buildApprovalRecord(approved ? 'approved' : 'denied', `${approved ? '已批准' : '已拒绝'}：${String(actionLabel).slice(0, 80)}`,
           data.decidedAt ? new Date(data.decidedAt).toLocaleString() : ''));
       return item;
     }

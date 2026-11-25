@@ -294,4 +294,28 @@ describe('ADR-0362 UX overhaul behaviours', () => {
     expect(view.node('viewer-note').hidden).toBe(false);
     expect(view.node('viewer-note').textContent).toContain('无法自动识别为文本');
   });
+
+  it('translates outcome codes, office/process tools and approval actions into human-readable Chinese', async () => {
+    const cards = require('../../product/renderer/a9-card-renderers');
+    expect(cards.OUTCOME_LABELS.stuck).toBe('无进展，已暂停');
+    expect(cards.OUTCOME_LABELS.budget_exceeded).toBe('已达本轮上限');
+    expect(cards.toolHeadline({ toolName: 'copy' })).toBe('复制');
+    expect(cards.toolHeadline({ toolName: 'batch_organize' })).toBe('执行文件整理');
+    expect(cards.timelineEntryLabel({ type: 'approval_required', data: { toolName: 'batch_organize' } })).toBe('准备执行 · 等待批准 · 执行文件整理');
+
+    const view = workbench(snapshot({
+      pendingApproval: {
+        approvalId: 'ap-1',
+        bindingDigest: 'd'.repeat(64),
+        conversationId: 'conversation',
+        taskId: 'task-1',
+        turnId: 'turn-1',
+        toolName: 'batch_organize',
+        summary: '整理 3 个文件',
+      },
+    }));
+    await view.ready();
+    expect(view.node('a9-approval-tool').textContent).toBe('执行文件整理');
+    expect((view.node('a9-approval-tool') as any).title).toBe('batch_organize');
+  });
 });

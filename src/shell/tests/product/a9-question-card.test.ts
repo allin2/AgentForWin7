@@ -34,11 +34,16 @@ function harness() {
     getAttribute(name: string) { return this.attributes.get(name) || null; }
     removeAttribute(name: string) { this.attributes.delete(name); }
     addEventListener(type: string, listener: (event?: any) => void) {
-      const list = listeners.get(this) || [];
+      let byType = listeners.get(this) as any;
+      if (!byType) { byType = new Map(); listeners.set(this, byType); }
+      const list = byType.get(type) || [];
       list.push(listener);
-      listeners.set(this, list);
+      byType.set(type, list);
     }
-    fire(type: string) { (listeners.get(this) || []).forEach((listener) => listener({ target: this })); }
+    fire(type: string, event: any = {}) {
+      const byType = listeners.get(this) as any;
+      ((byType && byType.get(type)) || []).forEach((listener: any) => listener({ target: this, preventDefault: () => {}, ...event }));
+    }
   }
   const document = {
     createElement: (tag: string) => new Node(tag),
@@ -190,5 +195,30 @@ describe('A9-42 real question card', () => {
     expect(h.calls).toHaveLength(2);
     expect(h.calls[1]).toMatchObject({ questionId: pending.questionId, answer: '保留这份回答' });
     expect(h.root.hidden).toBe(true);
+  });
+
+  it('submits via Ctrl+Enter (ignoring IME composition) and shows a single recovery hint', async () => {
+    const h = harness();
+    h.card.update({
+      conversationId: 'conversation-1', questionId: 'question-3', revision: 1,
+      prompt: '确认继续？', options: [], recovered: true,
+    });
+    const hints = h.root.children.filter((child) => child.className === 'a9-question-hint');
+    expect(hints).toHaveLength(2);
+    expect(hints[0].textContent).not.toContain('重启');
+    expect(hints[1].textContent).toContain('重启');
+
+    const fieldset = h.root.children.find((child) => child.tagName === 'fieldset')!;
+    const textarea = fieldset.children.filter((child) => child.tagName === 'label').slice(-1)[0].children[0];
+    textarea.value = '继续';
+    textarea.fire('input');
+    textarea.fire('keydown', { key: 'Enter', ctrlKey: true, isComposing: true });
+    expect(h.calls).toHaveLength(0);
+    textarea.fire('keydown', { key: 'Enter', ctrlKey: true, isComposing: false });
+    await h.flush();
+    expect(h.calls).toEqual([{
+      conversationId: 'conversation-1', questionId: 'question-3', revision: 1,
+      decision: 'answered', answer: '继续',
+    }]);
   });
 });
