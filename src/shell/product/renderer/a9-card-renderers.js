@@ -11,6 +11,7 @@
     failed: '失败',
     cancelled: '已停止',
     interrupted: '已中断',
+    // Core 的另外两个终态（a9-agent-status 归为失败阶段），此前在界面直接显示英文枚举。
     stuck: '无进展，已暂停',
     budget_exceeded: '已达本轮上限',
     needs_approval: '等待批准',
@@ -23,6 +24,7 @@
     if (content.length <= limit) return content;
     return `${content.slice(0, limit)}\n[已截断；完整内容见持久化事件与日志]`;
   }
+  // 办公工具只带 JSON request，标题用中文动作名；具体参数仍在详情与审批摘要中显示。
   const OFFICE_TOOL_LABELS = Object.freeze({
     office_workflow_help: '查看办公能力说明',
     workspace_scan_metadata: '扫描工作区文件信息',
@@ -50,6 +52,7 @@
   function toolHeadline(data) {
     const name = data && data.toolName ? String(data.toolName) : 'tool';
     const args = (data && data.args) || {};
+    // 审批结果等事件只带工具名、不带参数：只显示动作，不留尾随空格或空箭头。
     const subject = (label, value) => `${label} ${String(value || '')}`.trim();
     const pair = (label) => (args.source || args.destination ? `${label} ${args.source || ''} → ${args.destination || ''}`.trim() : label);
     switch (name) {
@@ -61,7 +64,7 @@
       case 'copy': return pair('复制');
       case 'move': return pair('移动');
       case 'delete': return subject('删除', args.path);
-      case 'shell': return `运行命令 ${String(args.command || '').slice(0, 80)}`;
+      case 'shell': return subject('运行命令', String(args.command || '').slice(0, 80));
       case 'start_process': return subject('启动后台进程', String(args.command || '').slice(0, 80));
       case 'stop_process': return subject('停止后台进程', args.handleId);
       case 'read_process_output': return subject('读取后台输出', args.handleId);
@@ -73,6 +76,44 @@
       case 'document_write_copy': return subject('生成文档副本', args.path);
       default: return OFFICE_TOOL_LABELS[name] || name;
     }
+  }
+
+  /** A9-75：同一终态在执行流与只读历史中使用同一色调。失败与受阻为 fail，完成为空，其余为 warn。 */
+  function outcomeTone(outcome) {
+    if (outcome === 'failed' || outcome === 'blocked') return 'fail';
+    return outcome === 'completed' ? '' : 'warn';
+  }
+
+  function byteSize(value) {
+    const bytes = Number(value);
+    return bytes > 0 && bytes % (1024 * 1024) === 0 ? `${bytes / (1024 * 1024)} MiB` : `${value} 字节`;
+  }
+
+  /**
+   * A9-75：Core 少数固定英文终态说明改写为中文“结果 + 下一步”。只做显示：持久化事实与历史搜索仍是原文，
+   * 变量部分（步数、字节数、工具、审批摘要）原样保留；不认识的文本原样返回。
+   */
+  const CORE_FINAL_MESSAGES = [
+    [/^Turn cancelled by user$/, () => '已按你的要求停止本轮；已执行的操作不会自动撤销。'],
+    [/^User cancelled the pending question; the Turn ended without continuing\.$/, () => '你取消了本次问询，本轮已结束，没有继续执行。'],
+    [/^User cancelled the recovered question; the interrupted task was not continued\.$/, () => '你取消了重启前待回答的问题，中断的任务未继续执行。'],
+    [/^Workspace closed by user; pending operations were cancelled without execution\.$/, () => '工作区已由你关闭，待处理操作已取消且未执行。'],
+    [/^Turn reached max step limit \((\d+)\)$/, (match) => `本轮已达到 ${match[1]} 步上限，Agent 已自动停下；已执行的操作不会自动撤销。\n下一步：核对结果后发送“继续”，或把任务拆成更小的几步。`],
+    [/^Turn reached output budget limit \((\d+) bytes\)$/, (match) => `本轮工具输出已达到上限（${byteSize(match[1])}），Agent 已自动停下；已执行的操作不会自动撤销。\n下一步：让命令只输出关键结果，再发送“继续”。`],
+    [/^Agent loop detected: tool (\S+) repeated 3 times with identical arguments without making progress\.$/,
+      (match) => `Agent 以相同参数连续 3 次${toolHeadline({ toolName: match[1] })}仍没有进展，已自动暂停，避免空转。\n下一步：补充更具体的要求，或换一种做法后再发送。`],
+    [/^Shell process cleanup could not be confirmed\. Automatic execution stopped; possible process residue requires manual inspection before continuing\.$/,
+      // 与 A9-34 措辞一致：不出现“已清理 / 已停止”等可被读成已证实清理的字样。
+      () => '无法确认 Shell 进程树是否清理完毕，自动执行已中止；可能有残留进程。\n下一步：继续前请在系统中人工检查。'],
+    [/^High impact operation requires confirmation: ([\s\S]*)$/, (match) => `高影响操作需要你的确认：${match[1]}`],
+  ];
+  function outcomeMessageText(message) {
+    const value = String(message == null ? '' : message);
+    for (const [pattern, present] of CORE_FINAL_MESSAGES) {
+      const match = pattern.exec(value);
+      if (match) return present(match);
+    }
+    return value;
   }
 
   function toolDetailText(data) {
@@ -182,7 +223,7 @@
 
   const api = Object.freeze({
     OUTCOME_LABELS, clampText, toolHeadline, toolDetailText, toolEndStatus, timelineEntryLabel,
-    buildPlanCard, buildApprovalRecord,
+    buildPlanCard, buildApprovalRecord, outcomeTone, outcomeMessageText,
   });
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.win7AgentCardRenderers = api;

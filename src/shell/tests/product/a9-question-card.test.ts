@@ -213,6 +213,7 @@ describe('A9-42 real question card', () => {
     textarea.value = '继续';
     textarea.fire('input');
     textarea.fire('keydown', { key: 'Enter', ctrlKey: true, isComposing: true });
+    textarea.fire('keydown', { key: 'Enter', ctrlKey: true, keyCode: 229 });
     expect(h.calls).toHaveLength(0);
     textarea.fire('keydown', { key: 'Enter', ctrlKey: true, isComposing: false });
     await h.flush();

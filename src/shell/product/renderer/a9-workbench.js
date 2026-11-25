@@ -64,13 +64,14 @@
   const EVENT_BYTE_LIMIT = 4 * 1024 * 1024;
   const EVENT_TURN_LIMIT = 500;
   const EVENT_TRIM_RATIO = 0.9;
+  // A9-75：stuck / budget_exceeded 同为 Core 终态（a9-agent-status 归入失败阶段），否则改动摘要与交付卡入口不出现。
   const TERMINAL_OUTCOMES = new Set([
-    'completed', 'completed_with_warnings', 'blocked', 'failed', 'cancelled', 'interrupted',
+    'completed', 'completed_with_warnings', 'blocked', 'failed', 'cancelled', 'interrupted', 'stuck', 'budget_exceeded',
   ]);
   // C1：OUTCOME_LABELS / clampText 与时间线卡片构造器已拆分到 a9-card-renderers.js（workbench.html 先于本脚本加载）。
   const cardRenderers = root.win7AgentCardRenderers || {};
   const { OUTCOME_LABELS, clampText, toolHeadline, toolDetailText, toolEndStatus, timelineEntryLabel,
-    buildPlanCard, buildApprovalRecord } = cardRenderers;
+    buildPlanCard, buildApprovalRecord, outcomeTone, outcomeMessageText } = cardRenderers;
   // C3：快照刷新节奏。推送可用时轮询只做保活；无推送能力时保持历史 500 ms。
   const SNAPSHOT_POLL_LEGACY_MS = 500;
   const SNAPSHOT_POLL_MANAGED_MS = 5000;
@@ -235,11 +236,12 @@
     container.appendChild(details);
   }
 
+  /** A9-75：全界面同一时长写法（与“将在 5 秒后撤销”“空闲超时 120 秒”一致），轮次耗时与工具耗时共用。 */
   function formatElapsed(ms) {
     const total = Math.max(0, Math.floor(ms / 1000));
     const minutes = Math.floor(total / 60);
     const seconds = total % 60;
-    return minutes > 0 ? `${minutes}分${seconds}秒` : `${seconds}秒`;
+    return minutes > 0 ? `${minutes} 分 ${seconds} 秒` : `${seconds} 秒`;
   }
   function runtimeDiagnostic(snapshot) {
     const diagnostic = snapshot && snapshot.diagnostics ? snapshot.diagnostics : {};
@@ -249,6 +251,20 @@
       .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1***redacted***@')
       .replace(/((?:authorization|api[-_]?key|password|secret|access[-_]?token)\s*[:=]\s*)(?:bearer\s+)?[^\s,;&]+/gi, '$1***redacted***');
     return detail ? `${code}: ${detail}` : code;
+  }
+  /**
+   * A9-75：设置抽屉用一句中文解释探测结果。#a9-provider-probe-state 继续保留机器可读的原分类值
+   * （Win7 验收驱动按 textContent === 'tool_calling' 判定），解释只写在旁边的提示里。
+   */
+  function providerProbeHint(provider) {
+    const value = provider || {};
+    if (!value.configured) return '填写服务地址、模型和密钥后点击「保存并连接」。';
+    const classification = value.probe && value.probe.classification;
+    if (classification === 'tool_calling') return '探测通过：模型支持原生工具调用，可以发送任务。';
+    if (classification === 'chat_only') return '模型能对话，但不支持原生工具调用（tool_calls），不能执行任务；请换用支持工具调用的模型。';
+    if (classification === 'unavailable') return '探测失败：无法连接模型服务；请检查服务地址、密钥、代理与证书设置。';
+    if (classification === 'skipped') return '已跳过探测（仅测试入口）。';
+    return '尚未探测；点击「测试连接」确认模型是否支持原生工具调用。';
   }
   function setFieldError(id, message) {
     const node = el(id);
@@ -260,21 +276,23 @@
    * 异步按钮统一反馈：点击后立即进入加载与禁用态，完成后恢复原文字。
    * label 为空时只禁用并标记 aria-busy（适用于图标按钮）。
    */
-  function setButtonBusy(button, busy, label) {
+  function setButtonBusy(button, busy, label, idleLabel) {
     if (!button) return;
     if (busy) {
-      if (button.dataset && button.dataset.idleLabel === undefined && label) button.dataset.idleLabel = button.textContent;
+      if (button.dataset && button.dataset.idleLabel === undefined && label) {
+        button.dataset.idleLabel = button.textContent || idleLabel || '';
+      }
       button.disabled = true;
-      button.setAttribute('aria-busy', 'true');
+      if (typeof button.setAttribute === 'function') button.setAttribute('aria-busy', 'true');
       if (button.classList) button.classList.add('is-busy');
       if (label) button.textContent = label;
       return;
     }
     button.disabled = false;
-    button.removeAttribute('aria-busy');
+    if (typeof button.removeAttribute === 'function') button.removeAttribute('aria-busy');
     if (button.classList) button.classList.remove('is-busy');
     if (button.dataset && button.dataset.idleLabel !== undefined) {
-      button.textContent = button.dataset.idleLabel;
+      button.textContent = button.dataset.idleLabel || idleLabel || '';
       delete button.dataset.idleLabel;
     }
   }
@@ -328,7 +346,7 @@
     return toast;
   }
   const PROBE_LABELS = Object.freeze({
-    tool_calling: '正常', chat_only: '模型不支持工具调用', unavailable: '无法连接', auth_failed: '密钥无效',
+    tool_calling: '正常', chat_only: '不支持工具调用', unavailable: '连接失败', auth_failed: '密钥无效',
     unauthorized: '密钥无效', timeout: '连接超时', tls_failed: '证书校验失败', network: '网络不可用',
   });
   function probeLabel(classification) { return PROBE_LABELS[classification] || String(classification || '未知'); }
@@ -390,6 +408,7 @@
     try {
       const response = await a9.setMode('full_access');
       if (!response || response.ok !== true) throw response;
+      if (!state.snapshot || defaultModeKey(state.snapshot) !== key) return true;
       showToast('已启用标准开发模式', '可读写文件、运行命令与 Git。只需阅读时，可点顶部「权限」改为只读。',
         { label: '改为只读', run: () => { if (state.snapshot) configureModeDialog(state.snapshot, true); } });
       await refreshSnapshot();
@@ -429,13 +448,19 @@
     banner.hidden = true;
   }
 
+  // A9-75：左栏任务说明按状态给出下一步，替代此前通用的“任务事实会记录在中央时间线”。
+  const RAIL_TASK_DETAIL = Object.freeze({
+    idle: '可以直接在下方输入下一个任务。',
+    running: '过程与结果实时显示在对话中，可随时停止。',
+    failed: '失败原因写在对话的最后一轮，调整要求后可重新发送。',
+  });
   function setTaskState(label, kind, detail) {
     text('task-state', label);
     el('task-state').className = `task-pill ${kind || 'idle'}`;
     text('rail-task-value', label);
     const railState = el('rail-task-state');
     if (railState && railState.dataset) railState.dataset.state = kind || 'idle';
-    text('rail-task-detail', detail || '任务过程会显示在中间的对话里。');
+    text('rail-task-detail', detail || RAIL_TASK_DETAIL[kind || 'idle'] || '任务过程会显示在中间的对话里。');
   }
 
   function canSubmit() {
@@ -662,7 +687,7 @@
         ? '正在为此工作区启用标准开发模式…' : '请点顶部「权限」为当前工作区选择标准开发或只读模式。');
     }
     else if (blockedApproval) text('session-status', '请先处理当前对话的审批。');
-    else if (blockedQuestion) text('session-status', '请先回答或跳过上方的问题；等待期间不会继续执行，也不会自动同意任何操作。');
+    else if (blockedQuestion) text('session-status', '请先回答或取消上方的问题；等待期间不会继续执行，也不会自动同意任何操作。');
     else if (!snapshot.provider || !snapshot.provider.configured) text('session-status', '还没有连接模型。打开设置，填写服务地址、模型和密钥后即可开始。');
     else if (!snapshot.provider.probe || snapshot.provider.probe.classification !== 'tool_calling') text('session-status', '模型连接还没有通过检测。打开设置点「测试连接」，通过后即可发送。');
     else if (state.running) text('session-status', '任务正在执行；可以先起草下一条消息，结束后再发送。');
@@ -965,6 +990,9 @@
     state.eventsError = '';
     state.eventsLoading = false;
     state.eventsLoaded = false;
+    if (typeof setButtonBusy === 'function' && typeof el === 'function') {
+      ['activity-refresh', 'file-activity-refresh'].forEach((id) => setButtonBusy(el(id), false));
+    }
     state.findIndex = -1;
     state.findMatches = [];
     state.eventsStatusNote = null;
@@ -986,7 +1014,10 @@
     if (limit <= 0) return;
     const requestedConversationId = state.activeConversationId;
     const generation = state.historyGeneration;
+    const busyButtons = typeof el === 'function' && typeof setButtonBusy === 'function'
+      ? ['activity-refresh', 'file-activity-refresh'].map(el).filter(Boolean) : [];
     state.eventsLoading = true;
+    busyButtons.forEach((button) => setButtonBusy(button, true));
     state.conversationSignature = null;
     if (state.snapshot) renderConversation(state.snapshot);
     try {
@@ -1009,6 +1040,9 @@
         state.eventsError = '过程记录加载失败：未能获取记录，可重试。已有请求和结果仍保留。';
       }
     } finally {
+      if (busyButtons.length && (generation === state.historyGeneration || !state.eventsLoading)) {
+        busyButtons.forEach((button) => setButtonBusy(button, false));
+      }
       if (requestedConversationId === state.activeConversationId && generation === state.historyGeneration) {
         state.eventsLoading = false;
         state.conversationSignature = null;
@@ -1241,6 +1275,7 @@
         block.progressEl.appendChild(buildPlanCard(data));
         break;
       }
+      // A9-75：审批留痕用与工具活动相同的中文动作名（如“运行命令 git push”），不再显示内部工具名。
       case 'approval_required': {
         closeActivityGroup(block);
         const actionLabel = data.toolName ? toolHeadline(data).trim() : '操作';
@@ -1379,7 +1414,9 @@
       }
       return;
     }
-    const { outcome, verification, message, verificationEvidence } = projection;
+    const { outcome, verification, verificationEvidence } = projection;
+    // A9-75：Core 固定英文终态说明（停止、达上限、无进展等）改为中文显示；持久化事实不变。
+    const message = outcomeMessageText(projection.message);
     const signature = JSON.stringify([outcome, verification, message, verificationEvidence]);
     if (block.outcomeSig === signature) return;
     block.outcomeSig = signature;
@@ -1401,7 +1438,7 @@
       block.outcomeMetaEl = meta;
       block.outcomeBodyEl = body;
     }
-    const variant = outcome === 'failed' ? 'fail' : outcome === 'completed' ? '' : 'warn';
+    const variant = outcomeTone(outcome);
     block.outcomeEl.className = `outcome-card ${variant}`.trim();
     block.outcomeLabelEl.textContent = OUTCOME_LABELS[outcome] || outcome;
     // A9-19 L02：验证状态以中文呈现；not_applicable 不显示。
@@ -1505,7 +1542,7 @@
       && (event.type === 'turn_completed' || event.type === 'turn_failed'));
     const duration = ended ? Date.parse(ended.timestamp) - Date.parse(started.timestamp) : NaN;
     block.requestDuration.textContent = Number.isFinite(duration) && duration >= 0
-      ? `耗时 ${Math.floor(duration / 1000)} 秒` : '';
+      ? `耗时 ${formatElapsed(duration)}` : '';
     for (; block.renderedEvents < events.length; block.renderedEvents += 1) {
       appendEventNode(block, events[block.renderedEvents]);
       block.renderedIds.push(events[block.renderedEvents].eventId);
@@ -1730,6 +1767,11 @@
     }
     text('a9-turn-outcome', latestProjection
       ? `${latestProjection.outcome} · ${latestProjection.verification}`
+      : '');
+    text('a9-turn-outcome-label', latestProjection
+      ? [OUTCOME_LABELS[latestProjection.outcome] || latestProjection.outcome,
+        latestProjection.verification === 'verified' ? '已验证'
+          : latestProjection.verification === 'unverified' ? '未验证' : ''].filter(Boolean).join(' · ')
       : '');
     const atEventCap = state.inspectorEvents.size >= EVENT_GLOBAL_LIMIT;
     if (state.releasedEventCount || state.eventsTruncated || state.eventsError || atEventCap) {
@@ -3098,6 +3140,17 @@
     closeRowMenu(false);
     const response = await runInboxAction(kind, item);
     restoreRowMenuFocus(target);
+    // A9-75：结束后对话会收进默认折叠的“已结束”组；就地提示去向并提供一次撤销（恢复到活跃）。
+    if (kind === 'settle' && response && response.ok === true && typeof showActionToast === 'function') {
+      showActionToast(`已结束「${item.title || '新对话'}」，移到“已结束”`, '撤销', async () => {
+        const undoResponse = await runInboxAction('reopen', item);
+        if (!undoResponse || undoResponse.ok !== true) {
+          if (state.inboxActionError && state.inboxActionError.message) showGlobalError(state.inboxActionError.message);
+          else if (!state.browse) showGlobalError(inboxActionErrorText(undoResponse, '恢复到活跃'));
+        }
+        return undoResponse;
+      });
+    }
     return response;
   }
 
@@ -3175,11 +3228,15 @@
     }
     renderInboxFilterChip(snapshot);
     syncRowMenu(all);
+    // A9-75：数量只在接近上限时提示（此前常驻）；搜索结果数与锁定原因照常显示，空文本时整行收起。
+    const nearLimit = allActive.length >= Math.max(1, controls.maxActive - 3);
     text('conversation-directory-note', query
       ? `找到 ${visible.length + archived.length} 个匹配的对话（含当前工作区已归档）`
-      : controls.canSwitch
-        ? `当前工作区 ${allActive.length}/${controls.maxActive} 个未归档对话`
-        : `当前工作区已锁定：${controls.reason || '当前任务尚未结束'}`);
+      : !controls.canSwitch
+        ? `当前工作区已锁定：${controls.reason || '当前任务尚未结束'}`
+        : nearLimit
+          ? `当前工作区 ${allActive.length}/${controls.maxActive} 个未归档对话，接近上限；可归档不再需要的对话`
+          : '');
     const current = conversations.find((item) => item.sessionId === snapshot.activeConversationId);
     if (current) text('workbench-title', current.title || '和工作区一起完成任务');
     if (focusedKey) focusDirectoryRow(focusedKey);
@@ -3501,6 +3558,44 @@
     return toast;
   }
 
+  /**
+   * A9-75：可逆的对话操作（归档、结束）完成后给出不抢焦点的结果提示，并提供一次“撤销”。
+   * 与通知共用同一区域与上限；撤销按原对话身份调用既有反向操作，失败照常显示原因。
+   */
+  const ACTION_TOAST_MS = 10000;
+  function showActionToast(message, undoLabel, undo) {
+    const host = el('a9-notice-toasts');
+    if (!host) return null;
+    const toast = document.createElement('div');
+    toast.className = 'a9-toast action';
+    toast.setAttribute('role', 'status');
+    const body = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = message;
+    body.appendChild(title);
+    toast.appendChild(body);
+    if (undoLabel && typeof undo === 'function') {
+      const action = document.createElement('button');
+      action.type = 'button';
+      action.className = 'a9-toast-open';
+      action.textContent = undoLabel;
+      action.addEventListener('click', () => { dismissToast(toast); void undo(); });
+      toast.appendChild(action);
+    }
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'a9-toast-close';
+    close.appendChild(Object.assign(document.createElement('i'), { className: 'ui-icon i-close' }));
+    close.setAttribute('aria-label', '关闭提示');
+    close.addEventListener('click', () => dismissToast(toast));
+    toast.appendChild(close);
+    host.appendChild(toast);
+    state.toasts = [...(state.toasts || []), toast];
+    while (state.toasts.length > NOTICE_TOAST_LIMIT) dismissToast(state.toasts[0]);
+    root.setTimeout(() => dismissToast(toast), ACTION_TOAST_MS);
+    return toast;
+  }
+
   /** 主进程推送：toast 显示小弹窗，open-due-list 打开待处理列表（托盘气泡点击）。 */
   function handleA9Notification(message) {
     if (!message || message.schemaVersion !== 1) return null;
@@ -3548,8 +3643,13 @@
     const ready = snapshot.status === 'ready';
     const workspace = snapshot.workspaceRoot || '';
     if (state.gitWorkspace !== workspace) {
+      if (state.gitWorkspace !== null) {
+        state.explorerRequest += 1;
+        if (typeof setButtonBusy === 'function' && typeof el === 'function') setButtonBusy(el('workspace-refresh'), false);
+      }
       state.gitWorkspace = workspace;
       state.gitRequest += 1;
+      if (typeof setButtonBusy === 'function' && typeof el === 'function') setButtonBusy(el('a9-git-refresh'), false);
       text('a9-git-status', workspace ? '正在读取 Git 状态…' : '打开工作区后自动显示 Git 状态。');
       state.inspectorLoadedFor = Object.create(null);
       // 工作区变化后，正在显示的检查器页自动重新读取，不需要用户点刷新。
@@ -3596,14 +3696,19 @@
     // 顶栏胶囊只在真实异常时用琥珀点；未配置属于“尚未设置”，用中性色，
     // 避免与“检查中”并列时出现两个琥珀点、读起来像两处故障。
     el('a9-provider-open').dataset.tone = provider.configured ? 'error' : 'unset';
+    const probeClass = provider.probe && provider.probe.classification;
     text('a9-provider-chip', !provider.configured ? '模型未配置'
-      : provider.probe && provider.probe.classification ? `模型不可用：${probeLabel(provider.probe.classification)}` : '模型待检测');
+      : probeClass ? `模型不可用：${probeLabel(probeClass)}` : '模型待检测');
     // 只在已配置时显示状态行；未配置、未检测时不显示“未探测”这类占位。
     setHidden('a9-provider-status', !provider.configured);
-    text('a9-provider-key-state', provider.configured ? `密钥：${provider.apiKey && provider.apiKey.remembered ? '已在本机记住' : '仅本次运行有效'}` : '');
+    const apiKey = provider.apiKey || {};
+    text('a9-provider-key-state', !provider.configured ? ''
+      : apiKey.remembered ? '密钥：已在本机加密保存'
+        : apiKey.available ? '密钥：仅本次运行有效（未保存）' : '密钥：未提供');
     // a9-provider-probe-state 是隐藏的机器可读值（自动化与诊断使用）；界面只显示中文标签。
     text('a9-provider-probe-state', provider.probe ? provider.probe.classification : '');
     text('a9-provider-probe-label', provider.probe ? `连接：${probeLabel(provider.probe.classification)}` : '');
+    text('a9-provider-probe-hint', providerProbeHint(provider));
     const probeGuidance = provider.probe && provider.probe.guidance;
     setFieldError('a9-provider-diagnostics', provider.diagnostics
       ? `模型设置需要检查：${provider.diagnostics.detail || '请核对服务地址、模型和密钥后点「保存并连接」。'}（${provider.diagnostics.code || 'A9_PROVIDER_DIAGNOSTICS'}）`
@@ -3747,6 +3852,7 @@
             state.localRequest = null;
             state.explorerSessionId = null;
             state.explorerRequest += 1;
+            if (typeof setButtonBusy === 'function' && typeof el === 'function') setButtonBusy(el('workspace-refresh'), false);
             state.draftHydratedConversationId = null;
             stopLiveTracking();
             resetConversationEvents();
@@ -3873,6 +3979,8 @@
       state.localRequest = null;
       await refreshSnapshot();
       await loadConversationEvents();
+      state.inspectorLoadedFor = Object.create(null);
+      autoLoadInspector(currentInspectorTab(), false);
       dismissNavigationDrawer();
       return response;
     } catch (error) {
@@ -4113,7 +4221,9 @@
       state.localRequest = null; state.conversationSignature = null;
       stopLiveTracking();
       state.draftHydratedConversationId = null; state.explorerSessionId = null;
-      state.explorerRequest += 1; state.explorerPath = ''; state.viewer = null;
+      state.explorerRequest += 1;
+      if (typeof setButtonBusy === 'function' && typeof el === 'function') setButtonBusy(el('workspace-refresh'), false);
+      state.explorerPath = ''; state.viewer = null;
       el('code-viewer').replaceChildren();
       el('viewer-panel').hidden = true;
       // Modal mode selection belongs to the old view and must not cover B.
@@ -4171,7 +4281,15 @@
       const saved = await saveDraftNow();
       if (saved && saved.ok !== true) return;
     }
+    const confirmBtn = el('workspace-close-confirm');
+    const cancelBtn = el('workspace-close-cancel');
     state.workspaceOperation = true; state.snapshotGeneration += 1;
+    if (confirmBtn) {
+      confirmBtn.disabled = true;
+      if (typeof confirmBtn.setAttribute === 'function') confirmBtn.setAttribute('aria-busy', 'true');
+      confirmBtn.textContent = '正在停止并关闭…';
+    }
+    if (cancelBtn) cancelBtn.disabled = true;
     try {
       const response = await api.a9.closeWorkspace(workspaceId);
       if (!response?.ok) throw new Error(errorMessage(response, '工作区关闭失败。'));
@@ -4179,12 +4297,23 @@
       if (state.inboxFilter === workspaceId) state.inboxFilter = null;
       if (isCurrent) {
         state.snapshot = null; state.activeConversationId = null; state.localRequest = null;
-        state.explorerSessionId = null; state.explorerRequest += 1;
+        state.explorerSessionId = null;
+        state.explorerRequest += 1;
+        if (typeof setButtonBusy === 'function' && typeof el === 'function') setButtonBusy(el('workspace-refresh'), false);
         resetConversationEvents();
       }
       await refreshSnapshot();
     } catch (error) { showGlobalError(errorMessage(error, '工作区关闭失败。')); }
-    finally { state.workspaceOperation = false; renderWorkspaceDirectory(); }
+    finally {
+      state.workspaceOperation = false;
+      if (confirmBtn) {
+        confirmBtn.disabled = false;
+        if (typeof confirmBtn.removeAttribute === 'function') confirmBtn.removeAttribute('aria-busy');
+        confirmBtn.textContent = '停止并关闭';
+      }
+      if (cancelBtn) cancelBtn.disabled = false;
+      renderWorkspaceDirectory();
+    }
   }
 
   function switchConversation(conversationId) {
@@ -4197,9 +4326,25 @@
     return runConversationOperation(() => a9.restoreConversation(conversationId));
   }
 
-  function archiveCurrentConversation() {
-    if (!state.activeConversationId) return Promise.resolve(null);
-    return runConversationOperation(() => a9.archiveConversation(state.activeConversationId));
+  async function archiveCurrentConversation() {
+    if (!state.activeConversationId) return null;
+    const conversationId = state.activeConversationId;
+    const workspaceId = state.snapshot && state.snapshot.scope ? state.snapshot.scope.workspaceId : null;
+    const current = ((state.snapshot && state.snapshot.conversations) || []).find((item) => item.sessionId === conversationId);
+    const title = (current && current.title) || '新对话';
+    const response = await runConversationOperation(() => a9.archiveConversation(state.activeConversationId));
+    // A9-75：归档可逆；提示里直接给“撤销”，等同于在“已归档”中点“恢复”。
+    if (response && response.ok === true) {
+      showActionToast(`已归档「${title}」`, '撤销', () => {
+        const scope = state.snapshot && state.snapshot.scope;
+        if (workspaceId && (!scope || scope.workspaceId !== workspaceId)) {
+          showGlobalError('已切换到其他工作区；请回到原工作区，在“已归档”中恢复该对话。');
+          return null;
+        }
+        return restoreConversation(conversationId);
+      });
+    }
+    return response;
   }
 
   function openRenameConversation() {
@@ -4216,18 +4361,41 @@
 
   async function applyConversationRename() {
     if (state.browse && browseBlocked('重命名对话')) return;
+    // A9-75：Enter 与按钮共用此入口；请求进行中不重复提交，失败原因留在对话框内。
+    if (state.renameBusy) return;
     const title = el('conversation-rename-input').value.trim();
     if (!title) {
       setFieldError('conversation-rename-error', '对话名称不能为空。');
       return;
     }
-    const response = await a9.renameConversation(state.activeConversationId, title);
-    if (!response || response.ok !== true) {
-      setFieldError('conversation-rename-error', errorMessage(response, '重命名失败。'));
-      return;
+    const current = ((state.snapshot && state.snapshot.conversations) || [])
+      .find((item) => item.sessionId === state.activeConversationId);
+    if (current && current.title === title) { closeDialog(el('conversation-rename-dialog')); return; }
+    const apply = el('conversation-rename-apply');
+    state.renameBusy = true;
+    if (apply) {
+      apply.disabled = true;
+      if (typeof apply.setAttribute === 'function') apply.setAttribute('aria-busy', 'true');
+      apply.textContent = '正在保存…';
     }
-    closeDialog(el('conversation-rename-dialog'));
-    await refreshSnapshot();
+    try {
+      const response = await a9.renameConversation(state.activeConversationId, title);
+      if (!response || response.ok !== true) {
+        setFieldError('conversation-rename-error', errorMessage(response, '重命名失败。'));
+        return;
+      }
+      closeDialog(el('conversation-rename-dialog'));
+      await refreshSnapshot();
+    } catch (error) {
+      setFieldError('conversation-rename-error', errorMessage(error, '重命名失败，请重试。'));
+    } finally {
+      state.renameBusy = false;
+      if (apply) {
+        apply.disabled = false;
+        if (typeof apply.removeAttribute === 'function') apply.removeAttribute('aria-busy');
+        apply.textContent = '保存名称';
+      }
+    }
   }
 
   async function ensureExplorerSession(workspaceRoot) {
@@ -4301,20 +4469,24 @@
       el('workspace-tree-empty').hidden = false;
     }
     const refreshButton = el('workspace-refresh');
-    if (refreshButton) refreshButton.disabled = true;
+    if (typeof setButtonBusy === 'function') setButtonBusy(refreshButton, true);
+    else if (refreshButton) refreshButton.disabled = true;
     let response;
     try {
       response = scopedDirectory ? await a9.listWorkspaceDirectory(pathValue || '') : await api.listWorkspace(sessionId, pathValue || '');
       if (!response || response.ok === false || !response.result) throw response;
     } catch (error) {
-      if (refreshButton && request === state.explorerRequest) refreshButton.disabled = false;
       if (request !== state.explorerRequest || sessionId !== state.explorerSessionId || (scopedDirectory && (state.snapshot?.scope?.workspaceId !== scope.workspaceId || state.snapshot?.scope?.conversationId !== scope.conversationId))) return;
       // 行内提示，不打断用户：错误只显示在文件列表位置，并保留刷新图标作为重试入口。
       el('workspace-tree-empty').hidden = false;
       text('workspace-tree-empty', `文件列表读取失败：${errorMessage(error, '服务未返回目录')}。可点右上角的刷新图标重试。`);
       return;
+    } finally {
+      if (refreshButton && request === state.explorerRequest) {
+        if (typeof setButtonBusy === 'function') setButtonBusy(refreshButton, false);
+        else refreshButton.disabled = false;
+      }
     }
-    if (refreshButton && request === state.explorerRequest) refreshButton.disabled = false;
     if (request !== state.explorerRequest || sessionId !== state.explorerSessionId || (scopedDirectory && (state.snapshot?.scope?.workspaceId !== scope.workspaceId || state.snapshot?.scope?.conversationId !== scope.conversationId))) return;
     tree.textContent = '';
     const listing = response.result;
@@ -4529,6 +4701,8 @@
         await refreshSnapshot();
         if (isCurrent()) await loadConversationEvents();
         if (isCurrent()) {
+          state.inspectorLoadedFor = Object.create(null);
+          autoLoadInspector(currentInspectorTab(), false);
           syncComposer();
           restoreComposerFocus();
         }
@@ -4771,7 +4945,10 @@
         : needsSelection
           ? '每个工作区单独保存权限。标准开发模式可读写文件、运行命令与 Git，权限与你本人使用这台电脑相同。'
           : `设置会保存到此${permissionTarget}，之后可随时再改。`);
-    text('a9-mode-apply', needsSelection ? '使用所选模式' : '保存权限模式');
+    const modeApplyBtn = el('a9-mode-apply');
+    if (typeof modeApplyBtn.getAttribute !== 'function' || modeApplyBtn.getAttribute('aria-busy') !== 'true') {
+      text('a9-mode-apply', needsSelection ? '使用所选模式' : '保存权限模式');
+    }
     // 轮询每 500ms 重跑本函数。若直接改 hidden，浏览器会把「正持有焦点」的取消
     // 按钮隐藏，焦点随即掉回 BODY——用户表现为刚点走的焦点被弹窗抢回。因此先把
     // 焦点转移到仍然可见的选项，再调整 hidden。
@@ -4801,8 +4978,7 @@
     const checked = document.querySelector('input[name="a9-mode-choice"]:checked');
     if (!checked || !SUPPORTED_MODES.has(checked.value)) return;
     const button = el('a9-mode-apply');
-    button.disabled = true;
-    button.setAttribute('aria-busy', 'true');
+    setButtonBusy(button, true, '正在保存…', '保存权限模式');
     setFieldError('a9-mode-error', '');
     try {
       const response = await a9.setMode(checked.value);
@@ -4815,8 +4991,7 @@
     } catch (error) {
       setFieldError('a9-mode-error', errorMessage(error, '权限模式保存失败。'));
     } finally {
-      button.disabled = false;
-      button.removeAttribute('aria-busy');
+      setButtonBusy(button, false);
     }
   }
 
@@ -4936,6 +5111,8 @@
   function officeSkillsSurfaces() {
     return [
       {
+        // A9-75：欢迎页入口只在“现在就能安装”时出现；设置抽屉始终显示状态与原因。
+        bar: el('a9-office-skills-bar'),
         button: el('a9-office-install-skills'),
         status: el('a9-office-skills-status'),
         confirmBox: el('a9-office-skills-confirm'),
@@ -4944,6 +5121,7 @@
         unreadyText: '',
       },
       {
+        bar: null,
         button: el('a9-settings-install-skills'),
         status: el('a9-settings-skills-status'),
         confirmBox: el('a9-settings-skills-confirm'),
@@ -4960,17 +5138,30 @@
     const skills = snapshot && Array.isArray(snapshot.builtinOfficeSkills) ? snapshot.builtinOfficeSkills : [];
     const total = skills.length;
     const installed = skills.filter(s => s.installed).length;
+    const ready = Boolean(snapshot && snapshot.status === 'ready');
+    const actionable = ready && snapshot.mode === 'full_access' && total > 0 && installed < total;
+    // 安装结果（成功或失败）在同一工作区内继续显示在欢迎页，按下去有回应。
+    const resultShown = ready && state.officeSkillsResultRoot !== null && state.officeSkillsResultRoot !== undefined
+      && state.officeSkillsResultRoot === String(snapshot.workspaceRoot || '');
     for (const surface of surfaces) {
-      const { button, status, confirmBox, confirmBtn, unreadyText } = surface;
+      const { bar, button, status, confirmBox, confirmBtn, unreadyText } = surface;
+      if (bar) bar.hidden = !(actionable || state.officeSkillsBusy || resultShown);
       if (!button || !status) continue;
-      if (!snapshot || snapshot.status !== 'ready') {
+      if (!ready) {
         button.disabled = true;
         button.textContent = '安装内置办公技能';
         if (confirmBox) confirmBox.hidden = true;
         if (!state.officeSkillsBusy) status.textContent = unreadyText;
         continue;
       }
-      if (total > 0 && installed === total) {
+      if (total === 0) {
+        button.disabled = true;
+        button.textContent = '安装内置办公技能';
+        if (confirmBox) confirmBox.hidden = true;
+        if (!state.officeSkillsBusy) status.textContent = '当前版本没有可安装的内置办公技能。';
+        continue;
+      }
+      if (installed === total) {
         button.disabled = true;
         button.textContent = `内置办公技能已安装 (${installed}/${total})`;
         if (confirmBox) confirmBox.hidden = true;
@@ -5064,6 +5255,7 @@
       return null;
     } finally {
       state.officeSkillsBusy = false;
+      state.officeSkillsResultRoot = String((state.snapshot && state.snapshot.workspaceRoot) || '');
       for (const surface of surfaces) if (surface.confirmBtn) surface.confirmBtn.disabled = false;
       if (state.snapshot) renderOfficeSkills(state.snapshot);
     }
@@ -5184,8 +5376,11 @@
     card.dataset.conversationId = pending.conversationId;
     card.dataset.taskId = pending.taskId;
     card.dataset.turnId = pending.turnId;
-    text('a9-approval-tool', pending.toolName ? toolHeadline({ toolName: pending.toolName }).trim() : '高影响操作');
+    // #a9-approval-tool 为隐藏的机器可读字段，标题与属性直接展示脱敏中文动作名。
+    text('a9-approval-tool', pending.toolName || 'operation');
     if (el('a9-approval-tool')) el('a9-approval-tool').title = pending.toolName ? String(pending.toolName) : '';
+    const approvalAction = pending.toolName ? toolHeadline(pending).trim() : '高影响操作';
+    text('a9-approval-heading', pending.toolName ? `是否允许：${approvalAction}` : '需要你的确认');
     text('a9-approval-summary', pending.summary || '高影响操作需要确认。');
     if (surrogateEl) {
       const isSurrogate = /"evidenceClass"\s*:\s*"SURROGATE"|\bSURROGATE\b/.test(String(pending.summary || ''));
@@ -5196,9 +5391,10 @@
     }
     text('a9-approval-id', `approval: ${pending.approvalId}`);
     const git = pending.gitBinding;
+    // A9-75：目标绑定字段（远程、分支、强制、删除目标）不变，只把英文键名改为中文。
     text('a9-approval-git', git
-      ? `remote=${git.remote || '-'} · branch=${git.branch || '-'} · force=${git.force} · delete=${git.deleteTarget || '-'}`
-      : `target digest: ${String(pending.bindingDigest || '').slice(0, 18)}…`);
+      ? `远程 ${git.remote || '-'} · 分支 ${git.branch || '-'} · 强制推送：${git.force ? '是' : '否'} · 删除目标：${git.deleteTarget || '无'}`
+      : `目标摘要：${String(pending.bindingDigest || '').slice(0, 18)}…`);
     setApprovalBusy(state.approvalDecisions.has(pending.conversationId) || state.officeSelectionUpdates.has(pending.conversationId));
     renderApprovalSelection(pending);
   }
@@ -5468,7 +5664,8 @@
   async function refreshGit() {
     const request = ++state.gitRequest;
     const button = el('a9-git-refresh');
-    if (button) button.disabled = true;
+    if (typeof setButtonBusy === 'function') setButtonBusy(button, true);
+    else if (button) button.disabled = true;
     text('a9-git-status', '正在读取 Git 状态…');
     let response;
     try {
@@ -5480,7 +5677,10 @@
       text('a9-git-status', `Git 状态读取失败：${errorMessage(error, '服务未返回状态')}。可点右上角的刷新图标重试。`);
       return;
     } finally {
-      if (button && request === state.gitRequest) button.disabled = false;
+      if (button && request === state.gitRequest) {
+        if (typeof setButtonBusy === 'function') setButtonBusy(button, false);
+        else button.disabled = false;
+      }
     }
     if (state.inspectorLoadedFor && state.snapshot) state.inspectorLoadedFor.git = `${state.snapshot.workspaceRoot || ''}\u0000${state.snapshot.activeConversationId || ''}`;
     if (request !== state.gitRequest) return;
@@ -5626,7 +5826,7 @@
       return;
     }
     const button = el('a9-provider-apply');
-    setButtonBusy(button, true, '正在保存并连接…');
+    setButtonBusy(button, true, '正在保存并连接…', '保存并连接');
     setSettingsResult('a9-provider-result', '');
     try {
       const response = await a9.configureProvider(values);
@@ -5649,23 +5849,38 @@
 
   async function probeProvider() {
     if (state.browse && browseBlocked('修改模型设置')) return null;
-    const button = el('a9-provider-probe');
-    setButtonBusy(button, true, '正在测试…');
+    setFieldError('a9-provider-error', '');
     setSettingsResult('a9-provider-result', '');
+    const button = el('a9-provider-probe');
+    setButtonBusy(button, true, '正在测试…', '测试连接');
     try {
       const response = await a9.probeProvider();
       const classification = response && response.ok === true
-        ? (response.probe.hasToolCalling ? 'tool_calling' : 'chat_only')
+        ? (response.probe && response.probe.hasToolCalling ? 'tool_calling' : 'chat_only')
         : 'unavailable';
       text('a9-provider-probe-state', classification);
       text('a9-provider-probe-label', `连接：${probeLabel(classification)}`);
       setHidden('a9-provider-status', false);
+      if (!response || response.ok !== true) {
+        const message = errorMessage(response, '连接测试失败，请稍后重试。');
+        setFieldError('a9-provider-error', message);
+        setSettingsResult('a9-provider-result', '连接失败。请检查服务地址、密钥和网络（企业网络可在下方设置代理或证书）。', 'warn');
+        await refreshSnapshot();
+        return response;
+      }
       setSettingsResult('a9-provider-result', classification === 'tool_calling' ? '连接正常，可以开始了。'
-        : classification === 'chat_only' ? '已连通，但这个模型不支持工具调用，无法读写文件或运行命令。请换用支持 function calling 的模型。'
-          : '连接失败。请检查服务地址、密钥和网络（企业网络可在下方设置代理或证书）。', classification === 'tool_calling' ? 'ok' : 'warn');
+        : '已连通，但这个模型不支持工具调用，无法读写文件或运行命令。请换用支持工具调用的模型。',
+      classification === 'tool_calling' ? 'ok' : 'warn');
       await refreshSnapshot();
+      return response;
     } catch (error) {
-      setSettingsResult('a9-provider-result', `连接测试没有完成：${errorMessage(error, '请稍后重试。')}`, 'warn');
+      // A9-75：IPC 异常不再静默；原分类值记 unavailable，原因写进错误区和结果提示。
+      text('a9-provider-probe-state', 'unavailable');
+      text('a9-provider-probe-label', `连接：${probeLabel('unavailable')}`);
+      const message = errorMessage(error, '连接测试没有完成，请稍后重试。');
+      setFieldError('a9-provider-error', message);
+      setSettingsResult('a9-provider-result', `连接测试没有完成：${message}`, 'warn');
+      return null;
     } finally {
       setButtonBusy(button, false);
     }
@@ -5691,7 +5906,7 @@
     setFieldError('a9-shell-settings-error', '');
     setSettingsResult('a9-shell-result', '');
     const button = el('a9-shell-apply');
-    setButtonBusy(button, true, '正在保存…');
+    setButtonBusy(button, true, '正在保存…', '保存命令行设置');
     try {
       const values = shellValues();
       const response = await a9.configureShell(values);
@@ -5704,6 +5919,7 @@
       el('a9-shell-env').value = '';
       setSettingsResult('a9-shell-result', '已保存命令行设置。', 'ok');
       await refreshSnapshot();
+      if (typeof showActionToast === 'function') showActionToast('命令行与工作区环境设置已保存');
     } catch (error) {
       setFieldError('a9-shell-settings-error', errorMessage(error, '命令行设置保存失败，请稍后重试。'));
     } finally {
@@ -6041,6 +6257,7 @@
     resetConversationEvents();
     state.explorerSessionId = null;
     state.explorerRequest += 1;
+    if (typeof setButtonBusy === 'function' && typeof el === 'function') setButtonBusy(el('workspace-refresh'), false);
     state.explorerPath = '';
     state.viewer = null;
     el('workspace-tree').textContent = '';
@@ -6071,6 +6288,7 @@
       state.localRequest = null;
       state.explorerSessionId = null;
       state.explorerRequest += 1;
+      if (typeof setButtonBusy === 'function' && typeof el === 'function') setButtonBusy(el('workspace-refresh'), false);
       state.draftHydratedConversationId = null;
       stopLiveTracking();
       resetConversationEvents();
@@ -6164,6 +6382,12 @@
     if (scope.workspaceId !== state.snapshot?.scope?.workspaceId || scope.conversationId !== state.activeConversationId) {
       setFieldError('workdir-rename-error', '当前对话目标已变化，请关闭后重新打开。'); return null;
     }
+    const nextWorkdirName = action === 'rename' ? el('workdir-rename-input').value.trim() : '';
+    if (action === 'rename' && nextWorkdirName && state.snapshot?.workdir?.path
+      && nextWorkdirName === pathName(state.snapshot.workdir.path)) {
+      closeDialog(el('workdir-rename-dialog'));
+      return null;
+    }
     state.workspaceOperation = true;
     state.workdirBusy = true;
     syncComposer();
@@ -6171,7 +6395,12 @@
     state.snapshotPollingPauses += 1;
     syncSnapshotPolling();
     renderWorkdir(state.snapshot);
-    el('workdir-rename-apply').disabled = true;
+    const renameApply = el('workdir-rename-apply');
+    renameApply.disabled = true;
+    if (action === 'rename') {
+      if (typeof renameApply.setAttribute === 'function') renameApply.setAttribute('aria-busy', 'true');
+      renameApply.textContent = '正在保存…';
+    }
     setFieldError('workdir-rename-error', '');
     clearGlobalError();
     let response;
@@ -6179,7 +6408,7 @@
       const saved = await saveDraftNow();
       if (saved && !saved.ok) throw { code: 'A9_DRAFT_SAVE_FAILED' };
       const target = api.a9.forScope(scope);
-      response = action === 'rename' ? await target.renameWorkdir(el('workdir-rename-input').value.trim())
+      response = action === 'rename' ? await target.renameWorkdir(nextWorkdirName)
         : action === 'link' ? await target.linkWorkdir() : await target.openWorkdir();
       if (response?.cancelled) return response;
       if (!response?.ok) {
@@ -6201,7 +6430,9 @@
       state.workdirBusy = false;
       syncComposer();
       state.snapshotPollingPauses -= 1;
-      el('workdir-rename-apply').disabled = false;
+      renameApply.disabled = false;
+      if (typeof renameApply.removeAttribute === 'function') renameApply.removeAttribute('aria-busy');
+      renameApply.textContent = '保存名称';
       renderWorkdir(state.snapshot);
       syncSnapshotPolling();
     }
@@ -6576,9 +6807,9 @@
     request.appendChild(head);
     request.appendChild(body);
     const outcome = document.createElement('div');
-    const tone = ['failed', 'blocked'].includes(fact.outcome) ? ' fail'
-      : ['completed_with_warnings', 'cancelled', 'interrupted'].includes(fact.outcome) ? ' warn' : '';
-    outcome.className = `outcome-card${tone}`;
+    // A9-75：与执行流同一色调；未完成的轮次（无终态）不着色。
+    const tone = TERMINAL_OUTCOMES.has(fact.outcome) ? outcomeTone(fact.outcome) : '';
+    outcome.className = `outcome-card${tone ? ` ${tone}` : ''}`;
     const outcomeHead = document.createElement('div');
     outcomeHead.className = 'outcome-head';
     const outcomeLabel = document.createElement('strong');
@@ -6589,7 +6820,7 @@
     outcomeHead.appendChild(outcomeState);
     const outcomeBody = document.createElement('div');
     outcomeBody.className = 'outcome-body';
-    setOutcomeText(outcomeBody, fact.finalMessage ? clampText(fact.finalMessage, NOTE_LIMIT)
+    setOutcomeText(outcomeBody, fact.finalMessage ? clampText(outcomeMessageText(fact.finalMessage), NOTE_LIMIT)
       : TERMINAL_OUTCOMES.has(fact.outcome) ? '（没有保存最终答复）' : '（尚未完成，没有最终答复）');
     outcome.appendChild(outcomeHead);
     outcome.appendChild(outcomeBody);
@@ -6616,19 +6847,19 @@
       item.appendChild(card);
       return item;
     }
+    // A9-75：与执行流相同的中文动作名。
+    const approvalAction = String(data.toolName ? toolHeadline(data).trim() : '操作').slice(0, 80);
     if (event.type === 'approval_invalidated') {
-      const actionLabel = data.toolName ? toolHeadline(data).trim() : '操作';
-      item.appendChild(buildApprovalRecord('denied', `审批已失效：${String(actionLabel).slice(0, 80)}`,
+      item.appendChild(buildApprovalRecord('denied', `审批已失效：${approvalAction}`,
         data.invalidatedAt ? new Date(data.invalidatedAt).toLocaleString() : ''));
       return item;
     }
     if (event.type === 'approval_required' || event.type === 'approval_resolved') {
       const approved = data.decision === 'approved';
-      const actionLabel = data.toolName ? toolHeadline(data).trim() : '操作';
       item.appendChild(event.type === 'approval_required'
-        ? buildApprovalRecord('pending', `当时请求批准：${String(actionLabel).slice(0, 80)}`,
+        ? buildApprovalRecord('pending', `当时请求批准：${approvalAction}`,
           clampText(data.summary || data.reason || '', 2000))
-        : buildApprovalRecord(approved ? 'approved' : 'denied', `${approved ? '已批准' : '已拒绝'}：${String(actionLabel).slice(0, 80)}`,
+        : buildApprovalRecord(approved ? 'approved' : 'denied', `${approved ? '已批准' : '已拒绝'}：${approvalAction}`,
           data.decidedAt ? new Date(data.decidedAt).toLocaleString() : ''));
       return item;
     }
@@ -6704,6 +6935,12 @@
             : section.hasMore ? '只显示最近部分；更早内容仍完整保存在本机，可逐页加载。' : ''));
   }
 
+  /** A9-75：可解析的时间显示为本地时间；不可解析的原值原样显示，不猜测。 */
+  function localTime(value) {
+    const stamp = Date.parse(value || '');
+    return Number.isFinite(stamp) ? new Date(stamp).toLocaleString() : String(value || '');
+  }
+
   // Search lives inside the A9-57 read-only chrome, including for the current
   // conversation. Execution scope and composer state never become search state.
   function openHistorySearch() {
@@ -6747,7 +6984,9 @@
       button.dataset.source = result.source; button.dataset.id = result.id;
       const head = document.createElement('strong');
       head.textContent = `${result.title || '新对话'}${result.conversationState === 'archived' ? '（已归档）' : ''} · ${result.kind === 'reply' ? '请求 / 答复' : result.kind === 'conversation.request' ? '请求' : '工具 / 错误'}`;
-      const time = document.createElement('time'); time.textContent = String(result.createdAt || '');
+      // A9-75：结果时间与其他列表一样用本地时间显示，原 ISO 值留在 datetime 属性中。
+      const time = document.createElement('time'); time.textContent = localTime(result.createdAt);
+      if (result.createdAt) time.setAttribute('datetime', String(result.createdAt));
       const snippet = document.createElement('span'); snippet.textContent = result.snippet;
       button.appendChild(head); button.appendChild(time); button.appendChild(snippet);
       button.addEventListener('click', () => { void locateHistoryResult(result, button); });
@@ -6795,7 +7034,7 @@
       source.appendChild(back);
       const heading = document.createElement('h3'); heading.textContent = `${message.title || '新对话'} · 原始保留消息（只读）`; source.appendChild(heading);
       const identity = document.createElement('p'); identity.className = 'quiet';
-      identity.textContent = `${message.createdAt} · ${message.kind} · task=${message.taskId || 'UNKNOWN'} · turn=${message.turnId || 'UNKNOWN'} · ${message.source}:${message.id}`;
+      identity.textContent = `${localTime(message.createdAt)} · ${message.kind} · task=${message.taskId || 'UNKNOWN'} · turn=${message.turnId || 'UNKNOWN'} · ${message.source}:${message.id}`;
       source.appendChild(identity);
       const body = document.createElement('pre'); body.className = 'history-source-text'; body.textContent = message.text; source.appendChild(body);
       if (message.textOffset > 1 || message.textLength > 24000) {
@@ -6860,7 +7099,7 @@
         if (value.checksRemaining) line(`另有 ${value.checksRemaining} 条命令观察未展开。`, 'quiet');
         if (value.verificationEvidence) line(`精确验证证据：${value.verificationEvidence.command}\nexit=${value.verificationEvidence.exitCode}${value.verificationEvidence.commandTruncated ? ' · 命令文本已截断' : ''} · event=${value.verificationEvidence.eventId}`, 'delivery-command');
         else line('精确验证证据：UNKNOWN / NOT_PERFORMED（未保留）。', 'quiet');
-        const outstanding = ['failed', 'blocked', 'cancelled', 'interrupted', 'completed_with_warnings', 'needs_input', 'needs_approval'].includes(value.outcome);
+        const outstanding = ['failed', 'blocked', 'cancelled', 'interrupted', 'completed_with_warnings', 'stuck', 'budget_exceeded', 'needs_input', 'needs_approval'].includes(value.outcome);
         line(`未解决：${outstanding ? (OUTCOME_LABELS[value.outcome] || value.outcome) + '；请核对本轮原始过程。' : 'UNKNOWN（没有独立的问题关闭清单）。'}`);
         (value.issues || []).forEach(issue => line(`event=${issue.eventId} · ${issue.text}${issue.textTruncated ? ' · 问题文本已截断' : ''}`));
         if (value.auditTruncated || value.issueLimitReached) line('审计摘要已截断：最多最近 100 条终态 / 工具记录和 20 个问题；更早观察未纳入。', 'quiet');
@@ -6936,8 +7175,25 @@
     el('workdir-open').addEventListener('click', () => { void runWorkdirAction('open'); });
     el('workdir-rename').addEventListener('click', openWorkdirRename);
     el('workdir-link').addEventListener('click', () => { void runWorkdirAction('link'); });
-    el('workdir-rename-apply').addEventListener('click', () => { void runWorkdirAction('rename'); });
+    const submitWorkdirRename = () => {
+      if (el('workdir-rename-apply').disabled) return;
+      if (!el('workdir-rename-input').value.trim()) {
+        setFieldError('workdir-rename-error', '目录名称不能为空。');
+        return;
+      }
+      void runWorkdirAction('rename');
+    };
+    el('workdir-rename-apply').addEventListener('click', submitWorkdirRename);
     el('workdir-rename-cancel').addEventListener('click', () => closeDialog(el('workdir-rename-dialog')));
+    // A9-75：<form method="dialog"> 的隐式提交（输入框或单选里按 Enter）会直接关闭对话框并丢弃输入。
+    // 重命名改为“Enter 即保存”；权限选择仍须点按钮确认，Enter 既不关闭必选对话框，也不替用户选定权限。
+    const onFormSubmit = (id, handler) => {
+      const form = el(id);
+      if (form) form.addEventListener('submit', (event) => { event.preventDefault(); handler(); });
+    };
+    onFormSubmit('conversation-rename-form', () => { void applyConversationRename(); });
+    onFormSubmit('workdir-rename-form', submitWorkdirRename);
+    onFormSubmit('a9-mode-form', () => {});
     el('workdir-menu').addEventListener('keydown', (event) => {
       if (event.key === 'Escape') { setWorkdirMenu(false); el('workdir-label').focus(); }
     });
@@ -7135,7 +7391,11 @@
     if (el('a9-settings-skills-cancel-btn')) el('a9-settings-skills-cancel-btn').addEventListener('click', closeOfficeSkillsConfirm);
     el('a9-git-refresh').addEventListener('click', () => { void refreshGit(); });
     el('workspace-refresh').addEventListener('click', () => { void refreshWorkspace(state.explorerPath); });
-    el('changes-refresh').addEventListener('click', () => { void refreshSnapshot(); });
+    el('changes-refresh').addEventListener('click', async () => {
+      const btn = el('changes-refresh');
+      setButtonBusy(btn, true);
+      try { await refreshSnapshot(); } finally { setButtonBusy(btn, false); }
+    });
     ['activity-refresh', 'file-activity-refresh'].forEach((id) => el(id).addEventListener('click', () => { void loadConversationEvents(); }));
     el('a9-output-copy').addEventListener('click', copyOutput);
     el('workspace-up').addEventListener('click', () => { const parts = state.explorerPath.split(/[\\/]+/).filter(Boolean); parts.pop(); void refreshWorkspace(parts.join('/')); });

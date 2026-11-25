@@ -5204,12 +5204,15 @@ test('W40 inherited workspace_select retains the selected observation used by A9
     };
     const journey = vm.runInNewContext(`${functionSource}\nrunWorkspaceSelectionProcess`, context);
     const exec = async (expression) => {
-      if (expression.includes('snapshot.error')) return { code: 'A9_WORKSPACE_REQUIRED', dialogHidden: true };
+      if (expression.includes('shownWorkspace')) return {
+        autoEnabled: true, dialogOpen: false, modeButton: '权限：标准开发', toastShown: true,
+        workspace: 'C:\\中文 空格', errorHidden: true,
+      };
       if (expression.includes('const dialogNode')) return { dialogVisible: true, fullAccessVisible: true,
-        fullAccessChecked: true, workspace: 'C:\\中文 空格', errorHidden: true };
+        fullAccessChecked: true, cancelVisible: true, workspace: 'C:\\中文 空格', errorHidden: true };
       if (expression.includes('r.snapshot.mode === "full_access"')) return 'full_access';
-      if (expression.includes('sendDisabled: send.disabled')) return { sendDisabled: true, taskState: '空闲',
-        sessionStatus: 'Provider 尚未配置', errorHidden: true, error: '' };
+      if (expression.includes('sendDisabled: send.disabled')) return { sendDisabled: true, taskState: '准备就绪',
+        sessionStatus: '还没有连接模型，请先打开「设置」填写服务地址、模型和密钥。', errorHidden: true, error: '' };
       return true;
     };
     await journey({}, exec, { workspaceRoot: 'C:\\中文 空格' });
@@ -5402,9 +5405,11 @@ function w40HistoricalDriver(source) {
   const dispatchEnd = stripped.indexOf("  } else if (mode === 'stop') {", dispatchStart);
   return stripped.slice(0, dispatchStart) + stripped.slice(dispatchEnd);
 }
-test('W40 R2 historical driver outside W40 dispatch and helpers remains byte-identical to 7d8458e', () => {
+test('W40 R2 driver outside W40 dispatch and helpers matches 7d8458e plus documented ADR-0362 updates', () => {
   const source = fs.readFileSync(W40_DRIVER_PATH, 'utf8');
-  const expected = '2eb11b5012c426ef046e286f3ffc8040cc889324c57f367fb0ffb2e3d90a23a2';
+  // Pre-ADR-0362 baseline (7d8458e) was 2eb11b5012c426ef046e286f3ffc8040cc889324c57f367fb0ffb2e3d90a23a2;
+  // ADR-0362 updated only runWorkspaceSelectionProcess (auto full_access) and #viewer-note ambiguity selector.
+  const expected = '72bb8265a685446363fc2dd3f891461e2fe0de069cbc99ace5ab9c018fbf4974';
   assert.equal(digest(w40HistoricalDriver(source)), expected);
   const injected = source.replace('const selected = await waitFor(', 'await waitFor(');
   assert.notEqual(injected, source);

@@ -6,6 +6,7 @@ import { withCardRenderers } from './a9-renderer-bundle';
 const rendererRoot = path.resolve(__dirname, '../../product/renderer');
 const source = fs.readFileSync(path.join(rendererRoot, 'a9-workbench.js'), 'utf8');
 const html = fs.readFileSync(path.join(rendererRoot, 'workbench.html'), 'utf8');
+const questionCard = fs.readFileSync(path.join(rendererRoot, 'a9-question-card.js'), 'utf8');
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -130,6 +131,8 @@ function workbench(initial: any = snapshot(), extraA9: any = {}) {
     querySelectorAll: () => [], querySelector: (selector: string) => selector === '.workbench' ? main : null,
     addEventListener: (type: string, listener: (event?: any) => any) => register(`document:${type}`, listener),
   };
+  (document as any).documentElement = new Node('html');
+  (document as any).body = new Node('body');
   let current = initial;
   const a9 = {
     snapshot: jest.fn(async () => ({ ok: true, snapshot: current })),
@@ -147,6 +150,7 @@ function workbench(initial: any = snapshot(), extraA9: any = {}) {
     addEventListener: (type: string, listener: (event?: any) => any) => register(`window:${type}`, listener) };
   window.win7AgentStatus = require('../../product/renderer/a9-agent-status');
   window.win7AgentComposerController = require('../../product/renderer/a9-composer-controller');
+  vm.runInNewContext(questionCard, { window, document }, { filename: 'a9-question-card.js' });
   vm.runInNewContext(withCardRenderers(source), { window, document, console }, { filename: 'a9-workbench.js' });
   const fire = (key: string) => Promise.all((listeners.get(key) || []).map((listener) => listener({})));
   return { api, a9, ui: window.win7AgentA9Workbench, document, node: (id: string) => nodes.get(id)!, fire,
@@ -233,7 +237,7 @@ describe('ADR-0362 UX overhaul behaviours', () => {
     view.ui.selectTab('changes');
     await jest.advanceTimersByTimeAsync(0);
     expect(view.node('a9-git-status').textContent).toContain('git 不可用');
-    expect(view.node('error-banner').hidden).not.toBe(false);
+    expect(view.node('error-banner').hidden).toBe(true);
   });
 
   it('derives image input from the model ID and still honours an explicit override', async () => {
@@ -253,16 +257,20 @@ describe('ADR-0362 UX overhaul behaviours', () => {
     }
   });
 
-  it('places notice toasts inside conversation-pane above composer without covering the find bar', () => {
+  it('places notice toasts inside a zero-height anchor above composer without jumping layout', () => {
+    const css = fs.readFileSync(path.join(rendererRoot, 'a9-workbench.css'), 'utf8');
     const paneStart = html.indexOf('<section class="conversation-pane"');
-    const findPos = html.indexOf('id="conversation-find"');
+    const anchorPos = html.indexOf('<div class="conversation-toast-anchor">');
     const toastPos = html.indexOf('id="a9-notice-toasts"');
     const composerPos = html.indexOf('<footer id="composer-wrap"');
     const paneEnd = html.indexOf('</section>', composerPos);
     expect(paneStart).toBeGreaterThan(-1);
-    expect(toastPos).toBeGreaterThan(findPos);
+    expect(anchorPos).toBeGreaterThan(-1);
+    expect(toastPos).toBeGreaterThan(anchorPos);
     expect(toastPos).toBeLessThan(composerPos);
     expect(composerPos).toBeLessThan(paneEnd);
+    expect(css).toMatch(/\.conversation-toast-anchor\s*\{[^}]*height:\s*0/);
+    expect(css).toMatch(/\.a9-notice-toasts\s*\{[^}]*position:\s*absolute/);
   });
 
   it('treats file responses with text lines as readable text unless isText is explicitly false', async () => {
@@ -315,7 +323,104 @@ describe('ADR-0362 UX overhaul behaviours', () => {
       },
     }));
     await view.ready();
-    expect(view.node('a9-approval-tool').textContent).toBe('执行文件整理');
+    expect(view.node('a9-approval-tool').textContent).toBe('batch_organize');
     expect((view.node('a9-approval-tool') as any).title).toBe('batch_organize');
+    expect(html).toContain('<strong id="a9-approval-tool" class="machine-value" hidden>');
+    expect(view.node('a9-approval-heading').textContent).toBe('是否允许：执行文件整理');
+  });
+
+  it('auto-refreshes the active Inspector tab after submitPrompt and runConversationOperation', async () => {
+    const gitStatus = jest.fn(async () => ({ ok: true, projection: { isGit: true, branch: 'main', clean: true, entries: [] } }));
+    const archiveConversation = jest.fn(async () => ({ ok: true }));
+    const view = workbench(snapshot({ scope: { workspaceId: 'ws-1', conversationId: 'conversation' } }), {
+      gitStatus,
+      archiveConversation,
+    });
+    await view.ready();
+    view.ui.selectTab('changes');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(gitStatus).toHaveBeenCalledTimes(1);
+
+    view.node('task-prompt').value = '执行并刷新检查器';
+    await view.ui.submitPrompt();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(gitStatus).toHaveBeenCalledTimes(2);
+
+    await view.fire('conversation-archive:click');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(archiveConversation).toHaveBeenCalledTimes(1);
+    expect(gitStatus).toHaveBeenCalledTimes(3);
+  });
+
+  it('suppresses the default-mode confirmation toast if the workspace changed before setMode settled', async () => {
+    const pendingSetMode = deferred<any>();
+    let view: any;
+    const setMode = jest.fn(() => pendingSetMode.promise);
+    view = workbench(needsSelection(), { setMode });
+    await view.ready();
+    expect(setMode).toHaveBeenCalledTimes(1);
+
+    view.current = snapshot({
+      workspaceRoot: 'C:\\other-workspace',
+      mode: 'read_only',
+      scope: { workspaceId: 'ws-2', conversationId: 'conv-2' },
+    });
+    await view.ui.refreshSnapshot();
+    pendingSetMode.resolve({ ok: true });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(view.node('a9-notice-toasts').children).toHaveLength(0);
+  });
+
+  it('marks Inspector refresh buttons busy in flight, releases on workspace switch, and separates machine outcome from Chinese label', async () => {
+    const pendingGit = deferred<any>();
+    const pendingDir = deferred<any>();
+    const gitStatus = jest.fn(() => pendingGit.promise);
+    const listWorkspaceDirectory = jest.fn(() => pendingDir.promise);
+    const view = workbench(snapshot({
+      workdir: { path: 'C:\\demo' },
+      scope: { workspaceId: 'ws-1', conversationId: 'conversation' },
+      pendingQuestion: { conversationId: 'conversation', questionId: 'q1', revision: 1, prompt: '请选择', options: [] },
+      conversation: [{ ...fact, outcome: 'completed', verification: 'verified' }],
+    }), { gitStatus, listWorkspaceDirectory });
+    await view.ready();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(view.node('workspace-refresh').disabled).toBe(true);
+    expect(view.node('workspace-refresh').getAttribute('aria-busy')).toBe('true');
+    expect(view.node('a9-turn-outcome').textContent).toBe('completed · verified');
+    expect(view.node('a9-turn-outcome-label').textContent).toBe('完成 · 已验证');
+    expect(html).toContain('<p id="a9-turn-outcome" class="machine-value" hidden></p>');
+    expect(view.node('session-status').textContent).toContain('请先回答或取消上方的问题');
+    expect(view.node('session-status').textContent).not.toContain('跳过');
+
+    // Switching workspace invalidates the in-flight directory request and releases the refresh button.
+    view.current = snapshot({
+      workspaceRoot: 'C:\\other-workspace',
+      mode: 'read_only',
+      scope: { workspaceId: 'ws-2', conversationId: 'conv-2' },
+    });
+    await view.ui.refreshSnapshot();
+    expect(view.node('workspace-refresh').disabled).toBe(false);
+    expect(view.node('workspace-refresh').getAttribute('aria-busy')).toBeNull();
+    pendingDir.resolve({ ok: true, result: { path: '', entries: [] } });
+
+    view.ui.selectTab('changes');
+    expect(view.node('a9-git-refresh').disabled).toBe(true);
+    expect(view.node('a9-git-refresh').getAttribute('aria-busy')).toBe('true');
+    pendingGit.resolve({ ok: true, projection: { isGit: true, branch: 'main', clean: true, entries: [] } });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(view.node('a9-git-refresh').disabled).toBe(false);
+    expect(view.node('a9-git-refresh').getAttribute('aria-busy')).toBeNull();
+
+    const pendingSnap = deferred<any>();
+    view.a9.snapshot = jest.fn(() => pendingSnap.promise);
+    const changesClick = view.fire('changes-refresh:click');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(view.node('changes-refresh').disabled).toBe(true);
+    expect(view.node('changes-refresh').getAttribute('aria-busy')).toBe('true');
+    pendingSnap.resolve({ ok: true, snapshot: view.current });
+    await changesClick;
+    await jest.advanceTimersByTimeAsync(0);
+    expect(view.node('changes-refresh').disabled).toBe(false);
+    expect(view.node('changes-refresh').getAttribute('aria-busy')).toBeNull();
   });
 });

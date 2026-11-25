@@ -100,8 +100,9 @@
         radios.forEach((radio) => { radio.checked = false; });
         controls();
       });
+      // A9-75：多行回答里 Enter 仍换行；Ctrl+Enter 直接“回答并继续”（Win7 输入法组字中含 keyCode 229 不触发）。
       input.addEventListener('keydown', (event) => {
-        if (!event || event.key !== 'Enter' || !event.ctrlKey || event.isComposing === true) return;
+        if (!event || event.key !== 'Enter' || !event.ctrlKey || event.isComposing === true || event.keyCode === 229) return;
         event.preventDefault();
         void send('answered');
       });

@@ -252,6 +252,8 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus
 .conversation-archive-section[hidden] { display: none; }
 .conversation-directory-note { flex: 0 0 auto; margin: 0; padding: 1px 8px; border-top: 1px solid var(--line); font-size: 11px; }
 #conversation-directory-note { flex: 0 0 auto; margin: 0; padding: 1px 8px; border-top: 1px solid var(--line); font-size: 11px; }
+/* A9-75：常态下没有需要说明的目录状态时整行收起，把高度还给对话列表。 */
+#conversation-directory-note:empty { display: none; }
 .conversation-empty-note { margin: 6px 2px; color: var(--muted); font-size: 12px; }
 
 .rail-task { margin: 0 2px; padding: 3px 12px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
@@ -926,7 +928,6 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus
 .composer-mode:disabled { cursor: default; opacity: 1; }
 .composer-mode:not(:disabled) { cursor: pointer; border-color: var(--amber-line); background: var(--amberbg); color: var(--amber); }
 .composer-mode:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.a9-notice-toasts { position: fixed; right: 16px; bottom: 16px; z-index: calc(var(--z-drawer) + 6); display: grid; gap: 8px; width: min(340px, calc(100vw - 32px)); pointer-events: none; }
 .a9-toast { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border: 1px solid var(--line-strong); border-left: 3px solid var(--amber); border-radius: 8px; background: var(--raised); color: var(--text); box-shadow: 0 6px 18px rgba(31, 35, 40, .18); pointer-events: auto; }
 .a9-toast > div { flex: 1 1 auto; min-width: 0; }
 .a9-toast strong, .a9-toast small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -934,6 +935,8 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus
 .a9-toast small { color: var(--muted); font-size: 11px; }
 .a9-toast button { flex: 0 0 auto; padding: 4px 9px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--panel); color: var(--accent-strong); font: 12px var(--font-ui); cursor: pointer; }
 .a9-toast .a9-toast-close { padding: 2px 7px; color: var(--muted); }
+/* A9-75：操作结果提示（可撤销）用中性强调色，与“需要你处理”的琥珀色通知区分。 */
+.a9-toast.action { border-left-color: var(--accent); }
 .a9-toast button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .a9-due-panel { position: fixed; left: 12px; top: 96px; z-index: calc(var(--z-drawer) + 5); width: min(340px, calc(100vw - 24px)); max-height: 60vh; overflow: auto; padding: 8px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--raised); box-shadow: 0 8px 24px rgba(31, 35, 40, .2); }
 .a9-due-panel[hidden] { display: none; }
@@ -1029,9 +1032,14 @@ dialog[open]::backdrop { animation: a9-fade-in .16s ease-out; }
 @keyframes a9-fade-in { from { opacity: 0; } to { opacity: 1; } }
 /* 高频操作：放大发送热区。 */
 .send { min-width: 96px; }
-@media (prefers-reduced-motion: reduce) { .workbench, .drawer-panel, dialog[open], .a9-toast { transition: none !important; animation: none !important; } }
+@media (prefers-reduced-motion: reduce) {
+  .workbench, .drawer-panel, .drawer-backdrop, dialog[open], dialog[open]::backdrop,
+  .workspace-menu:not([hidden]), #conversation-current-actions:not([hidden]), .conversation-row-menu:not([hidden]),
+  .workdir-menu:not([hidden]), .a9-due-panel:not([hidden]), .conversation-find:not([hidden]), .a9-toast { transition: none !important; animation: none !important; }
+}
 .settings-status span { font-family: var(--font-ui); }
 .settings-status span:empty, .machine-value[hidden] { display: none !important; }
-/* 通知放在对话区底部与输入区之间：绝不遮挡正文查找条、首条消息卡、输入发送区、检查器页签与设置抽屉。 */
-.a9-notice-toasts { position: static; flex: 0 0 auto; align-self: flex-start; display: grid; gap: 8px; width: min(520px, calc(100% - 48px)); margin: 6px 0 6px 24px; pointer-events: none; z-index: 10; }
+/* 零高度悬浮锚点：通知悬浮在对话区左下与输入区上方之间，既不挤占消息滚动高度（无跳变）、不裁切矮视口输入区，也不遮挡查找条与右侧抽屉。 */
+.conversation-toast-anchor { position: relative; flex: 0 0 auto; height: 0; overflow: visible; z-index: calc(var(--z-drawer) - 2); pointer-events: none; }
+.a9-notice-toasts { position: absolute; left: 24px; bottom: 8px; display: grid; gap: 8px; width: min(460px, calc(100% - 48px)); pointer-events: none; }
 .a9-notice-toasts:empty { display: none; }

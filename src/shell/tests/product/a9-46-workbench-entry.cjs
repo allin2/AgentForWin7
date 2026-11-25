@@ -176,7 +176,7 @@ async function run() {
     snapshot.conversation.push(fact('find-added'));
     await refresh();
     await until(before => document.getElementById('conversation-find-count').textContent !== before, first);
-    assert(await evaluate(() => document.getElementById('conversation-find-scope').textContent.includes('仅搜索已加载记录')));
+    assert(await evaluate(() => document.getElementById('conversation-find-scope').textContent.includes('只在已加载的内容中查找')));
     await evaluate(() => document.getElementById('conversation-find-close').click());
     assert.strictEqual(await evaluate(() => document.activeElement.id), 'task-prompt');
     assert(!(await evaluate(() => !!document.querySelector('#a9-task-stream img'))));
@@ -186,9 +186,10 @@ async function run() {
     gitFailure = true;
     await evaluate(() => document.getElementById('a9-git-refresh').click());
     await until(() => document.getElementById('a9-git-status').textContent.includes('读取失败'));
+    assert.strictEqual(await evaluate(() => document.getElementById('error-banner').hidden), true);
     gitFailure = false;
-    await evaluate(() => document.querySelector('#error-banner button').click());
-    await until(() => document.getElementById('error-banner').hidden);
+    await evaluate(() => document.getElementById('a9-git-refresh').click());
+    await until(() => !document.getElementById('a9-git-status').textContent.includes('读取失败'));
     eventFailure = true;
     await evaluate(() => document.getElementById('activity-refresh').click());
     await until(() => document.getElementById('activity-empty').textContent.includes('加载失败'));
@@ -202,7 +203,7 @@ async function run() {
     snapshot.activeConversationId = 'fixture-empty'; snapshot.conversation = []; snapshot.timeline = [];
     await refresh();
     await evaluate(() => document.getElementById('activity-refresh').click());
-    await until(() => !document.getElementById('file-empty').hidden && document.getElementById('file-empty').textContent.includes('已加载记录中没有'));
+    await until(() => !document.getElementById('file-empty').hidden && document.getElementById('file-empty').textContent.includes('还没有读取或修改过文件'));
     snapshot.activeConversationId = conversationId; snapshot.conversation = savedFacts; snapshot.timeline = savedEvents;
     await refresh();
   });

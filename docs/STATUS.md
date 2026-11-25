@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新于 2026-11-20 UTC。当前开发工作区 main；本页只保留当前有效基准、进行中的工作与未签发/已知限制声明，已结算历史交付记录迁入 [STATUS_LOG](STATUS_LOG.md#2026-11-17-自-status-迁入的已结算历史交付记录adr-0340)（ADR-0340）。
+更新于 2026-11-25 UTC。当前开发工作区 main；本页只保留当前有效基准、进行中的工作与未签发/已知限制声明，已结算历史交付记录迁入 [STATUS_LOG](STATUS_LOG.md#2026-11-17-自-status-迁入的已结算历史交付记录adr-0340)（ADR-0340）。
 
 ## 产品与可试用结果
 
@@ -16,7 +16,7 @@
 
 - [健康体检与体验优化（Phase A / Phase B / Phase C）](tasks/README.md#当前工作与待批准任务)：`APPROVED_FOR_IMPLEMENTATION`。负责人授权开展全面体检、Phase A 快速修复、Phase B 体验与质量提升以及 Phase C 长期架构优化。Phase A（已提交 `fda0aee`）、Phase B（已提交 `35678eb`，ADR-0339）、Phase C 批次 1（已提交 `dbf9cf1`，ADR-0340）与 Phase C 批次 2（已提交 `c717f7d`，ADR-0341）均已闭环。当前完成 Phase C 批次 3：C1 巨石文件拆分（`a9-card-renderers.js`、`a9-runtime-office.js`、`a9-runtime-model-failure.js`、`a9-runtime-redaction.js`、`a9-runtime-persisted-context.js`、`a9-runtime-unavailable.js`），并通过代码审查修复加固；开发机通过 Shell、Core、Gateway 全量测试及文档一致性检查。Win10、Win7 实机、正式门 A/B 与公开推送为 `NOT_PERFORMED`。
 
-- [全项目体验与交互重构](tasks/README.md#当前工作与待批准任务)：`APPROVED_FOR_IMPLEMENTATION`，分支 `t3/ux-interaction-overhaul`（基线 `c6ce8d6`）。工作台文案、检查器自动读取、非阻断提示、矢量图标、动画与渐进式设置已在开发机实施；首次工作区自动启用标准开发模式见 [ADR-0362](DECISIONS.md#adr-0362-全项目体验与交互重构复杂留给系统)（Proposed，待负责人确认）。Win10、Win7 实机、正式门 A/B 与发布为 `NOT_PERFORMED`。
+- [全项目体验与交互重构](tasks/README.md#当前工作与待批准任务)：`APPROVED_FOR_IMPLEMENTATION`，分支 `t3/ux-interaction-overhaul`（合并 A9-75 提交 `a39d680` 并完成独立复审发现项修复）。工作台文案去黑话、检查器自动读取、非阻断提示、矢量图标、动画、加载态、渐进式设置与首次工作区自动启用标准开发模式已在开发机实施；[ADR-0362](DECISIONS.md#adr-0362-全项目体验与交互重构复杂留给系统) 已按负责人“再次进行独立审核并合并到main”指令确认并合入本地 `main`。Win10、Win7 实机、正式门 A/B 与发布为 `NOT_PERFORMED`。
 
 - [Phase C 快照与 SQLite 遗留修复](#phase-c-开发分支交接)：第七轮独立复审确认本地未提交修复差异 `45fde898…` 的 P1 为 0，开发机复审阻断解除。目录创建时间 P2 已在第六轮通过。
 
