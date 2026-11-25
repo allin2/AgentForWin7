@@ -30,7 +30,7 @@ function createWorkspaceLock(port) {
   let heldAtRelease = false;
   let heartbeatTimer = null;
   // A repeated renewal failure is reported once per code per interval (structured and bounded).
-  let lastRenewReport = { code: '', at: 0 };
+  const renewReportTimes = new Map();
   /**
    * Renewal runs on a timer and must never crash the main process, but it must not hide either:
    * the failure is handed to onRenewError (redacted, persisted diagnostic) at most once per
@@ -40,8 +40,12 @@ function createWorkspaceLock(port) {
   function reportRenewFailure(error) {
     const code = String(error && error.code ? error.code : 'A9_WORKSPACE_LOCK_RENEW_FAILED');
     const now = Date.now();
-    if (lastRenewReport.code === code && now - lastRenewReport.at < RENEW_REPORT_INTERVAL_MS) return;
-    lastRenewReport = { code, at: now };
+    const lastReportAt = renewReportTimes.get(code);
+    if (lastReportAt !== undefined && now - lastReportAt < RENEW_REPORT_INTERVAL_MS) return;
+    for (const [reportedCode, at] of renewReportTimes) {
+      if (now - at >= RENEW_REPORT_INTERVAL_MS) renewReportTimes.delete(reportedCode);
+    }
+    renewReportTimes.set(code, now);
     if (typeof port.onRenewError !== 'function') {
       process.emitWarning(`${code}: workspace lock renewal failed`, { type: 'A9RuntimeWarning', code: 'A9_WORKSPACE_LOCK_RENEW_FAILED' });
       return;

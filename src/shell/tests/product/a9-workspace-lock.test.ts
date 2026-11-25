@@ -81,14 +81,16 @@ describe('A9 workspace lock lifecycle', () => {
       lock.release();
     });
 
-    test('a different failure code is reported immediately and a successful tick resumes normal renewal', () => {
+    test('alternating failure codes are reported once each and a successful tick resumes renewal', () => {
       const onRenewError = jest.fn();
       const renew = jest.fn()
         .mockImplementationOnce(() => { throw busy(); })
         .mockImplementationOnce(() => { throw Object.assign(new Error('io'), { code: 'SQLITE_IOERR' }); })
+        .mockImplementationOnce(() => { throw busy(); })
         .mockReturnValue(true);
       const lock = createWorkspaceLock({ acquire: () => ({ acquired: true, holder: 'me' }), renew, release: jest.fn(), onRenewError });
-      jest.advanceTimersByTime(120_000 * 3);
+      jest.advanceTimersByTime(120_000 * 4);
+      expect(renew).toHaveBeenCalledTimes(4);
       expect(onRenewError.mock.calls.map(call => call[0].code)).toEqual(['A9_WORKSPACE_LOCK_RENEW_BUSY', 'SQLITE_IOERR']);
       expect(lock.isHeld()).toBe(true);
       lock.release();
