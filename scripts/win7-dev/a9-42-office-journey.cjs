@@ -948,7 +948,7 @@ async function ui(config) {
     const images = async enabled => {
       // The healthy Provider chip is intentionally hidden; settings remains visible.
       await click('#open-settings');
-      await evaluate(`document.getElementById('a9-provider-images').checked=${enabled}`);
+      await evaluate(`document.getElementById('a9-provider-images-mode').value=${enabled ? "'on'" : "'off'"}`);
       await click('#a9-provider-apply');
       await wait(() => evaluate('!document.getElementById("a9-provider-apply").disabled'), 20000, 'PROVIDER_UPDATED');
       await click('#settings-drawer header [data-close]');

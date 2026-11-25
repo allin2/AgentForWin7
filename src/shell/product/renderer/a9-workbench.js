@@ -398,7 +398,9 @@
       && !snapshot.modeDiagnostics && snapshot.modeScope !== 'conversation' && snapshot.workspaceRoot
       && snapshot.modeRecommended === 'full_access' && !state.browse
       && !activeManagedProcesses(snapshot).some((item) => item.cleanupRequired)
-      && a9 && typeof a9.setMode === 'function' && !state.defaultModeFailed.has(defaultModeKey(snapshot)));
+      && a9 && typeof a9.setMode === 'function' && !state.defaultModeFailed.has(defaultModeKey(snapshot))
+      // 已尝试过却仍是 needs_selection（写入成功但快照未翻转）时，不再静默拦截，交还权限对话框。
+      && (state.defaultModePending || !state.defaultModeAttempts.has(defaultModeKey(snapshot))));
   }
   async function applyDefaultMode(snapshot) {
     const key = defaultModeKey(snapshot);
