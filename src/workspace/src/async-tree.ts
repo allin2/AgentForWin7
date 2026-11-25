@@ -256,6 +256,15 @@ function lstatOrUndefined(options: TreeOptions, target: string): fs.Stats | unde
   }
 }
 
+function copyTargetStat(options: TreeOptions, target: string): fs.BigIntStats | undefined {
+  guardCheck(options, target);
+  return fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
+}
+
+function sameCopyIdentity(first: fs.BigIntStats, second: fs.BigIntStats): boolean {
+  return first.dev === second.dev && first.ino === second.ino && first.birthtimeNs === second.birthtimeNs;
+}
+
 function isSubPath(parent: string, child: string): boolean {
   const relative = path.relative(path.resolve(parent), path.resolve(child));
   return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
@@ -270,7 +279,7 @@ function isSubPath(parent: string, child: string): boolean {
 async function copyFileBound(
   from: string,
   to: string,
-  fromStat: fs.Stats,
+  fromStat: fs.BigIntStats,
   slice: TreeSlice,
   options: TreeOptions,
   sideEffect: () => void,
@@ -280,11 +289,12 @@ async function copyFileBound(
     guardCheck(options, from);
     guardCheck(options, to);
   }
+  const mode = Number(fromStat.mode);
   if (fromStat.size <= FILE_COPY_SYNC_LIMIT_BYTES) {
     fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
     sideEffect();
     guardCheck(options, to);
-    fs.chmodSync(to, fromStat.mode);
+    fs.chmodSync(to, mode);
     return;
   }
   const rfd = fs.openSync(from, 'r');
@@ -305,9 +315,8 @@ async function copyFileBound(
       }
       guardCheck(options, to);
       const current = fs.lstatSync(to, { bigint: true });
-      if (current.dev !== createdIdentity.dev || current.ino !== createdIdentity.ino ||
-          current.birthtimeNs !== createdIdentity.birthtimeNs) throw identityChanged('Copy destination');
-      fs.fchmodSync(wfd, fromStat.mode);
+      if (!sameCopyIdentity(current, createdIdentity)) throw identityChanged('Copy destination');
+      fs.fchmodSync(wfd, mode);
     } catch (error) {
       // A half-copied file must never look like a finished copy.
       try {
@@ -317,8 +326,7 @@ async function copyFileBound(
         const remaining = fs.lstatSync(to, { bigint: true });
         // Cleanup owns only the file opened by this operation, never a leaf
         // another in-process action installed while an async read was pending.
-        if (remaining.dev === createdIdentity.dev && remaining.ino === createdIdentity.ino &&
-            remaining.birthtimeNs === createdIdentity.birthtimeNs) fs.unlinkSync(to);
+        if (sameCopyIdentity(remaining, createdIdentity)) fs.unlinkSync(to);
       } catch (_cleanupError) { /* the caller records the real post-state */ }
       throw error;
     }
@@ -340,8 +348,8 @@ export async function copyTreeAsync(
 ): Promise<void> {
   const slice = new TreeSlice(options.signal);
   guardCheck(options, src);
-  const srcStat = fs.lstatSync(src);
-  const destStat = lstatOrUndefined(options, dest);
+  const srcStat = fs.lstatSync(src, { bigint: true });
+  const destStat = copyTargetStat(options, dest);
   if (destStat) {
     if (srcStat.dev === destStat.dev && srcStat.ino === destStat.ino) {
       throw cpError('ERR_FS_CP_EINVAL', 'src and dest cannot be the same');
@@ -357,19 +365,18 @@ export async function copyTreeAsync(
     throw cpError('ERR_FS_CP_EINVAL', `cannot copy ${src} to a subdirectory of self ${dest}`);
   }
   const sideEffect = options.onSideEffect ?? (() => undefined);
-  const copyEntry = async (from: string, to: string, fromStat: fs.Stats): Promise<void> => {
+  const copyEntry = async (from: string, to: string, fromStat: fs.BigIntStats): Promise<void> => {
     await slice.step();
     // A leaf can change while its parent directories remain bound. Never use
     // a pre-yield regular-file classification to follow a newly installed link.
     guardCheck(options, from);
-    const current = fs.lstatSync(from);
-    if (current.dev !== fromStat.dev || current.ino !== fromStat.ino ||
-        current.mode !== fromStat.mode || current.birthtimeMs !== fromStat.birthtimeMs ||
-        current.size !== fromStat.size || current.mtimeMs !== fromStat.mtimeMs) {
+    const current = fs.lstatSync(from, { bigint: true });
+    if (!sameCopyIdentity(current, fromStat) || current.mode !== fromStat.mode ||
+        current.size !== fromStat.size || current.mtimeNs !== fromStat.mtimeNs) {
       throw identityChanged('Copy source');
     }
     fromStat = current;
-    const toStat = lstatOrUndefined(options, to);
+    const toStat = copyTargetStat(options, to);
     if (fromStat.isDirectory()) {
       if (toStat && !toStat.isDirectory()) {
         throw cpError('ERR_FS_CP_DIR_TO_NON_DIR', `cannot overwrite non-directory ${to} with directory ${from}`);
@@ -380,20 +387,19 @@ export async function copyTreeAsync(
         sideEffect();
       }
       guardCheck(options, to);
-      const destinationIdentity = fs.lstatSync(to);
+      const destinationIdentity = fs.lstatSync(to, { bigint: true });
       guardCheck(options, path.join(from, '_'));
       for (const name of fs.readdirSync(from)) {
         const child = path.join(from, name);
         guardCheck(options, child);
-        await copyEntry(child, path.join(to, name), fs.lstatSync(child));
+        await copyEntry(child, path.join(to, name), fs.lstatSync(child, { bigint: true }));
       }
       guardCheck(options, to);
-      const destinationNow = fs.lstatSync(to);
-      if (!destinationNow.isDirectory() || destinationNow.dev !== destinationIdentity.dev ||
-          destinationNow.ino !== destinationIdentity.ino || destinationNow.birthtimeMs !== destinationIdentity.birthtimeMs) {
+      const destinationNow = fs.lstatSync(to, { bigint: true });
+      if (!destinationNow.isDirectory() || !sameCopyIdentity(destinationNow, destinationIdentity)) {
         throw identityChanged('Copy directory destination');
       }
-      if (!toStat) fs.chmodSync(to, fromStat.mode);
+      if (!toStat) fs.chmodSync(to, Number(fromStat.mode));
       return;
     }
     if (toStat && toStat.isDirectory()) {

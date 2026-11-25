@@ -398,9 +398,12 @@ describe('A9-66/67 repair: directory identity of async copy/move/delete', () => 
       expect(fs.readFileSync(path.join(target, 'f9.txt'), 'utf8')).toBe('workspace sp/source 9');
     });
 
-    it('deletes and moves an external target while the workspace is stable', async () => {
+    it('deletes an external target while the workspace is stable', async () => {
       await service.delete(path.join(outside, 'dp', 'dest'), { recursive: true, permanent: true, turnId: 'external' });
       expect(fs.existsSync(path.join(outside, 'dp', 'dest'))).toBe(false);
+    });
+
+    it('moves to an external target while the workspace is stable', async () => {
       await service.move('sp/source', path.join(outside, 'moved-source'), { turnId: 'external' });
       expect(fs.existsSync(path.join(work, 'sp/source'))).toBe(false);
       expect(fs.existsSync(path.join(outside, 'moved-source/f1.txt'))).toBe(true);
