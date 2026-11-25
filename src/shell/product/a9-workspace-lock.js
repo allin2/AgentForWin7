@@ -11,10 +11,13 @@
 // acquired: this runtime may write the workspace.
 // released: shutdown gave the lock back; nothing re-acquires it in this runtime.
 const LOCK_STATE = Object.freeze({ UNLOCKED: 'unlocked', ACQUIRED: 'acquired', RELEASED: 'released' });
+const RENEW_REPORT_INTERVAL_MS = 10 * 60 * 1000;
 
 /**
  * @param {{ acquire: () => { acquired?: boolean, holder?: string },
  *   renew?: () => boolean,
+ *   onRenewError?: (error: unknown) => void,
+ *   onStaleAliveHolder?: (info: { holder?: string, heartbeatAgeMs: number | null }) => void,
  *   release: (options?: object) => void | { released: boolean, blockers?: string[], reason?: string } }} port
  *   acquire runs persistence.acquireWorkspaceLock; release runs the persistence release.
  *   A release result with released=false means the row was kept: the lock stays acquired.
@@ -26,6 +29,29 @@ function createWorkspaceLock(port) {
   // Kept so ensureRuntime keeps its historic answer during shutdown.
   let heldAtRelease = false;
   let heartbeatTimer = null;
+  // A repeated renewal failure is reported once per code per interval (structured and bounded).
+  let lastRenewReport = { code: '', at: 0 };
+  /**
+   * Renewal runs on a timer and must never crash the main process, but it must not hide either:
+   * the failure is handed to onRenewError (redacted, persisted diagnostic) at most once per
+   * code per RENEW_REPORT_INTERVAL_MS. The lock stays held and the next tick retries; a lost
+   * row (renew() === false) is a different, handled outcome and never reaches here.
+   */
+  function reportRenewFailure(error) {
+    const code = String(error && error.code ? error.code : 'A9_WORKSPACE_LOCK_RENEW_FAILED');
+    const now = Date.now();
+    if (lastRenewReport.code === code && now - lastRenewReport.at < RENEW_REPORT_INTERVAL_MS) return;
+    lastRenewReport = { code, at: now };
+    if (typeof port.onRenewError !== 'function') {
+      process.emitWarning(`${code}: workspace lock renewal failed`, { type: 'A9RuntimeWarning', code: 'A9_WORKSPACE_LOCK_RENEW_FAILED' });
+      return;
+    }
+    try { port.onRenewError(error); }
+    catch (reportError) {
+      process.emitWarning(`${code}: renewal diagnostic failed (${String(reportError && reportError.message).slice(0, 80)})`,
+        { type: 'A9RuntimeWarning', code: 'A9_WORKSPACE_LOCK_RENEW_FAILED' });
+    }
+  }
   function startHeartbeat() {
     if (heartbeatTimer || typeof port.renew !== 'function') return;
     heartbeatTimer = setInterval(() => {
@@ -36,9 +62,10 @@ function createWorkspaceLock(port) {
             stopHeartbeat();
             attempt();
           }
-        } catch (_err) {
-          // A renewal failure (e.g. disk IO error or database locked) must never crash the main process.
-          // The lock stays held in memory; a live holder is protected from displacement.
+        } catch (error) {
+          // A renewal failure (e.g. disk IO error or database busy) must never crash the main process.
+          // The lock stays held in memory and the next tick retries; the failure is reported, not hidden.
+          reportRenewFailure(error);
         }
       } else {
         stopHeartbeat();
@@ -52,11 +79,29 @@ function createWorkspaceLock(port) {
       heartbeatTimer = null;
     }
   }
+  // A holder whose PID is alive but whose heartbeat expired is never displaced (ADR-0362: a reused PID
+  // cannot be told apart from a stalled holder without a start-time source). The refusal is reported
+  // once per interval so it is not an unexplained, permanent "locked".
+  let lastStaleReportAt = 0;
+  function reportStaleAliveHolder(result) {
+    const now = Date.now();
+    if (now - lastStaleReportAt < RENEW_REPORT_INTERVAL_MS) return;
+    lastStaleReportAt = now;
+    if (typeof port.onStaleAliveHolder !== 'function') return;
+    try { port.onStaleAliveHolder({ holder: result.holder, heartbeatAgeMs: result.staleAliveHolder.heartbeatAgeMs }); }
+    catch (reportError) {
+      process.emitWarning(`stale holder diagnostic failed (${String(reportError && reportError.message).slice(0, 80)})`,
+        { type: 'A9RuntimeWarning', code: 'A9_WORKSPACE_LOCK_HOLDER_UNVERIFIED' });
+    }
+  }
   function attempt() {
     lastAttempt = port.acquire() || { acquired: false };
     state = lastAttempt.acquired === true ? LOCK_STATE.ACQUIRED : LOCK_STATE.UNLOCKED;
     if (state === LOCK_STATE.ACQUIRED) startHeartbeat();
-    else stopHeartbeat();
+    else {
+      stopHeartbeat();
+      if (lastAttempt.staleAliveHolder) reportStaleAliveHolder(lastAttempt);
+    }
   }
   attempt();
   return Object.freeze({
@@ -75,7 +120,14 @@ function createWorkspaceLock(port) {
     renew() {
       if (state !== LOCK_STATE.ACQUIRED) return false;
       if (typeof port.renew === 'function') {
-        const ok = port.renew();
+        let ok;
+        try { ok = port.renew(); }
+        catch (error) {
+          // Indeterminate (for example database busy): nothing was renewed, and the lock is not
+          // known to be lost, so it stays held. Reported once per interval; the caller sees false.
+          reportRenewFailure(error);
+          return false;
+        }
         if (ok === false) {
           stopHeartbeat();
           attempt();

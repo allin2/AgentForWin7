@@ -5868,3 +5868,12 @@ Claude P2-1、P2-3 已补测试，P2-4 已修复；P2-2 按裁决保留为 K7。
 - 决定（交互与视觉）：纯文本字符按钮改为 CSS mask 矢量图标（data: SVG，符合既有 CSP `img-src 'self' data:`，不新增 `innerHTML`）；侧栏宽度、抽屉、对话框、弹出菜单与通知增加开闭动画并遵守 `prefers-reduced-motion`；异步按钮立即进入禁用与加载态；Esc 可撤回倒计时中的撤销。
 - 边界：不新增依赖、原生模块、系统权限或 IPC 动作；不改 Schema IPC、持久化 schema、TrustedShell profile 与 Runner 行为。Git Bash 自动探测涉及 TrustedShell profile 与 Win7 实机验证，本轮未实施；草稿仍只经既有 DPAPI/内存通道保存，不写入浏览器本地存储。
 - 证据：开发机 Linux（Node `20.17.0`，Electron `22.3.27` / Chromium `108`）。Win10、Win7 SP1 x64 实机、正式门 A/B 与发布均为 `NOT_PERFORMED`。
+
+## ADR-0364 Staging State 与 Shell 修复合入
+
+- 状态：Accepted（负责人指令“按照建议直接推进”，范围见任务索引）。
+- 来源为 `95055739…` 相对 `c6ce8d68…` 的六个 State/Shell 源码和测试文件。合入基线为私有 Staging `main` 的 `9c7d1ad3…`。Workspace 的 NTFS 联接和 F-022 修复沿用主线 `76d8327a…`。
+- 损坏的对话元数据只阻断受影响对话的 Provider 执行。启动、快照、切换对话和健康对话仍可用。提交、继续、审批恢复及可继续执行的问询回复在创建执行记录或送出请求前报告 `A9_CONVERSATION_METADATA_CORRUPT`。已提交的重复恢复请求可读取原结果，问询取消保留原入口。
+- 改绑沿用历史归属未知的处理规则。损坏文本的完整字符前缀存入版本化的 `_damagedMetadataBackup`，UTF-8 原文上限为 8 KiB，超出时标记 `truncated`。公开元数据读取排除该字段。目录改名按路径等价规则核验源记录、活动记录和锁。若等价路径绑定了多条设置或活动索引，返回 `A9_WORKDIR_SOURCE_AMBIGUOUS` 并保留原记录。
+- 锁续期遇到 `SQLITE_BUSY` 或 `SQLITE_LOCKED` 时报告可重试的 `A9_WORKSPACE_LOCK_RENEW_BUSY`。Shell 保持持有状态，并对诊断做节流。持有 PID 仍存活且心跳已过期时记录 `A9_WORKSPACE_LOCK_HOLDER_UNVERIFIED`。既有接管规则继续生效，PID 复用问题保持 `BLOCKED`。
+- 开发机证据绑定 `9c7d1ad3…` 与移植后的六个文件。Linux Node `20.17.0` 上，State 定向回归 331 项、Shell 定向回归 87 项通过。私有 Staging CI 绑定实际合入的 PR 提交。该组合的 Win7 实机验证及正式门 A/B 为 `NOT_PERFORMED`。

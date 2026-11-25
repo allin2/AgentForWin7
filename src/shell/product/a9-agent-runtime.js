@@ -312,6 +312,11 @@ function createA9AgentRuntime(options) {
     renew: () => typeof persistence.renewWorkspaceLock === 'function'
       ? persistence.renewWorkspaceLock(canonicalWorkspace, ownerId)
       : undefined,
+    onRenewError: (error) => recordRuntimeDiagnostic('A9_WORKSPACE_LOCK_RENEW_FAILED', error),
+    onStaleAliveHolder: (info) => recordRuntimeDiagnostic('A9_WORKSPACE_LOCK_HOLDER_UNVERIFIED', new Error(
+      `holder ${String(info.holder || '').slice(0, 40)} has a live PID but its lock heartbeat expired `
+      + `${info.heartbeatAgeMs === null ? 'at an unreadable time' : `${Math.round(info.heartbeatAgeMs / 60000)} min ago`}; `
+      + 'takeover refused because a reused PID cannot be told apart from a stalled holder; close the other window or process')),
     // The final managed-fact check and lock deletion share one State transaction.
     release: (options) => typeof persistence.releaseWorkspaceLockIfManagedSettled === 'function'
       ? persistence.releaseWorkspaceLockIfManagedSettled(canonicalWorkspace, ownerId, workspaceRoot, options || {})
@@ -446,6 +451,7 @@ function createA9AgentRuntime(options) {
       queueEpoch: 0,
       queueClosed: false,
       auditFailureBlock: null,
+      providerBoundaryBlocked: false,
       managedStopPromise: null,
     };
     session.providerContext = createProviderContextState({
@@ -476,8 +482,34 @@ function createA9AgentRuntime(options) {
     return getSessionState(a9SessionId);
   }
 
+  /**
+   * Damaged conversation metadata cannot record which endpoint produced the persisted facts, so such a
+   * conversation never restores them into a Provider context (fail-closed). The block is per conversation:
+   * startup, the snapshot, switching and every other conversation stay available. The block is
+   * re-evaluated whenever the metadata is read for the Provider boundary again.
+   */
+  function providerBoundaryBlockedError(sessionId) {
+    return Object.assign(new Error(
+      'A9_CONVERSATION_METADATA_CORRUPT: 对话元数据已损坏，无法确认 Provider 端点边界；已拒绝把该对话的历史发送给模型。'),
+    { code: 'A9_CONVERSATION_METADATA_CORRUPT', sessionId });
+  }
+  function assertProviderBoundaryUsable(session) {
+    if (session && session.providerBoundaryBlocked) throw providerBoundaryBlockedError(session.sessionId);
+  }
+  // One structured diagnostic per conversation per interval (the block itself is permanent until repaired).
+  const providerBoundaryReports = new Map();
+  const PROVIDER_BOUNDARY_REPORT_INTERVAL_MS = 10 * 60 * 1000;
+  function blockProviderBoundary(session, error) {
+    session.providerBoundaryBlocked = true;
+    const last = providerBoundaryReports.get(session.sessionId) || 0;
+    if (Date.now() - last < PROVIDER_BOUNDARY_REPORT_INTERVAL_MS) return;
+    providerBoundaryReports.set(session.sessionId, Date.now());
+    recordRuntimeDiagnostic('A9_CONVERSATION_METADATA_CORRUPT', Object.assign(new Error(
+      `conversation ${session.sessionId}: Provider boundary cannot be recorded; history is not sent to the model (${error.code})`)));
+  }
   // F4：模型切换时保存的会话历史；新 loop 惰性创建后恢复并一次性清除。
   function restoreProviderContext(session) {
+    assertProviderBoundaryUsable(session);
     const metadata = persistence.getConversationMetadata(session.sessionId);
     const generation = Number.isSafeInteger(metadata.providerContextGeneration)
       ? metadata.providerContextGeneration
@@ -488,7 +520,7 @@ function createA9AgentRuntime(options) {
     if (!providerConfig) return;
     const session = typeof target === 'string' ? getSessionState(target) : target;
     const metadata = persistence.getConversationMetadata(session.sessionId);
-    if (metadata.providerContextBaseUrl === providerConfig.baseUrl) return;
+    if (metadata.providerContextBaseUrl === providerConfig.baseUrl) { session.providerBoundaryBlocked = false; return; }
     const previousGeneration = Number.isSafeInteger(metadata.providerContextGeneration)
       ? metadata.providerContextGeneration
       : metadata.providerContextBoundaryAt ? 1 : 0;
@@ -496,10 +528,21 @@ function createA9AgentRuntime(options) {
     // but never send pre-existing facts to a Provider whose exact endpoint
     // cannot be proved to match the one that produced them.
     const hasFacts = persistence.hasConversationFacts(session.sessionId);
-    persistence.mergeConversationMetadata(session.sessionId, {
-      providerContextGeneration: previousGeneration + (hasFacts ? 1 : 0),
-      providerContextBaseUrl: providerConfig.baseUrl,
-    });
+    try {
+      persistence.mergeConversationMetadata(session.sessionId, {
+        providerContextGeneration: previousGeneration + (hasFacts ? 1 : 0),
+        providerContextBaseUrl: providerConfig.baseUrl,
+      });
+    } catch (error) {
+      // The write is refused so the damaged row is never overwritten. That must not make the
+      // runtime unstartable: block only this conversation's Provider history and report it.
+      if (error && error.code === 'A9_CONVERSATION_METADATA_CORRUPT') {
+        blockProviderBoundary(session, error);
+        return;
+      }
+      throw error;
+    }
+    session.providerBoundaryBlocked = false;
     session.providerContextGeneration = previousGeneration + (hasFacts ? 1 : 0);
   }
   // A9-66 F-007: bounded context scans belong to the session, independent of foreground changes.
@@ -510,6 +553,7 @@ function createA9AgentRuntime(options) {
       : metadata.providerContextBoundaryAt ? 1 : 0;
   }
   async function restoreProviderContextAsync(sessionId, signal) {
+    assertProviderBoundaryUsable(sessions.get(sessionId));
     const summary = await persistence.scanConversationFactsAsync(sessionId, {
       providerContextGeneration: providerContextGenerationOf(sessionId),
       maxRecent: PROVIDER_CONTEXT_MAX_ROUNDS,
@@ -532,6 +576,7 @@ function createA9AgentRuntime(options) {
     });
   }
   async function awaitProviderContextForEntry(session) {
+    assertProviderBoundaryUsable(session);
     if (!session.providerContext.isRestorePending()) return;
     await session.providerContext.ensureRestoredAsync();
     assertOperationScope(session.sessionId);
@@ -2819,7 +2864,7 @@ function createA9AgentRuntime(options) {
     }
     // 同一精确 Base URL 的模型切换保留经过脱敏的上下文；endpoint 路径、
     // origin 或端口任一改变，都必须清空旧上下文和旧凭据绑定。
-    if (!baseUrlChanged && session.providerContext.isRestorePending()) {
+    if (!baseUrlChanged && session.providerContext.isRestorePending() && !session.providerBoundaryBlocked) {
       try {
         await session.providerContext.ensureRestoredAsync();
       } catch (error) {
@@ -3302,6 +3347,7 @@ function createA9AgentRuntime(options) {
       // Durable duplicate reads remain safe while the original request is running or after restart.
       const duplicate = persistence.findTaskContinuation(canonicalWorkspace, input);
       if (duplicate) return { ok: true, continuation: duplicate };
+      assertProviderBoundaryUsable(session);
       workspaceLock.retry();
       const reason = continuationBlockReason(session);
       if (reason) throw Object.assign(new Error(reason), { code: reason });
@@ -3416,6 +3462,7 @@ function createA9AgentRuntime(options) {
     let createdTaskId = null;
     let ownedController = null;
     try {
+      assertProviderBoundaryUsable(session);
       ownedController = beginTurnOperation(session);
       setAgentStatus(session, 'running');
       // F5：Turn 开始前创建并持久化 active task。
@@ -3548,6 +3595,7 @@ function createA9AgentRuntime(options) {
         err.code = 'A9_APPROVAL_STALE';
         throw err;
       }
+      assertProviderBoundaryUsable(session);
       if (session.providerContext.isRestorePending()) {
         await awaitProviderContextForEntry(session);
         if (session.currentPendingApproval !== original) {
@@ -3711,6 +3759,7 @@ function createA9AgentRuntime(options) {
         if (session.activeController) {
           throw Object.assign(new Error('当前已有运行中的任务。'), { code: 'A9_TURN_ALREADY_ACTIVE' });
         }
+        if (input.decision === 'answered') assertProviderBoundaryUsable(session);
         if (input.decision === 'answered' || !original.recovered) {
           // A recovered answer can launch a new turn. Reserve before committing
           // the answer so a busy write slot leaves the question retryable.
@@ -4019,7 +4068,7 @@ function createA9AgentRuntime(options) {
 
   function getSnapshot(options = {}) {
     const session = activeSession();
-    if (!options.conversationPage) session.providerContext.ensureRestoredSync();
+    if (!options.conversationPage && !session.providerBoundaryBlocked) session.providerContext.ensureRestoredSync();
     if (session.record.activity === 'waiting_input' && !session.currentPendingQuestion && !session.activeController) {
       const persisted = persistence.getPendingQuestion(canonicalWorkspace, session.sessionId);
       if (persisted) {

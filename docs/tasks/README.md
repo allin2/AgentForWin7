@@ -7,6 +7,12 @@
 历史合同保留原状态与未关闭义务；不构成当前实施授权，也不改判原候选。
 任务书路径保持稳定，不通过移动文件表达生命周期。
 
+本轮 State/Shell 修复合入私有 Staging（负责人指令“按照建议直接推进”）为 `APPROVED_FOR_IMPLEMENTATION`。
+实际分支 `box/staging-state-shell-integration`，基线 `9c7d1ad3…`。移植 `95055739…` 相对 `c6ce8d68…` 的六个 State/Shell 源码和测试文件，并登记 [ADR-0364](../DECISIONS.md#adr-0364-staging-state-与-shell-修复合入)。沿用主线的 Workspace 修复 `76d8327a…`。
+保留 SQLite Schema 4、IPC 9、单写锁接管及批准和审计边界。PID 复用导致的接管问题为 `BLOCKED`，另行裁定。
+必要验证包括基于同一主线和源码字节的 Linux 开发机 State/Shell 定向回归、文档与差异检查，以及合入前的私有 Staging CI。出现代码漂移、权限语义变化或验证失败时，先定位原因，再继续依赖步骤。
+已授权本地提交、本地 `main` 快进、推送集成分支及 CI 通过后合入私有 Staging `main`。Win7 实机、正式门 A/B、公开推送和发版需另行授权。
+
 本轮 A9-75 提示与 Windows 回归修复（负责人要求“按照推荐修复并推进win7实机验证”）为 `APPROVED_FOR_IMPLEMENTATION`。
 实际分支 `dev/a9-75-win7-followup`，基线 `da634c63…`。修复默认权限确认提示、F-022 目录身份验证夹具与 NTFS junction 错误分类。
 保留既有权限策略、路径拒绝、批准绑定和审计。验证使用旧基线反例、健康对照、受影响模块和提交字节检查。
