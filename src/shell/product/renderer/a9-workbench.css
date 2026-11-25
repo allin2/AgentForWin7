@@ -252,6 +252,8 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus
 .conversation-archive-section[hidden] { display: none; }
 .conversation-directory-note { flex: 0 0 auto; margin: 0; padding: 1px 8px; border-top: 1px solid var(--line); font-size: 11px; }
 #conversation-directory-note { flex: 0 0 auto; margin: 0; padding: 1px 8px; border-top: 1px solid var(--line); font-size: 11px; }
+/* A9-75：常态下没有需要说明的目录状态时整行收起，把高度还给对话列表。 */
+#conversation-directory-note:empty { display: none; }
 .conversation-empty-note { margin: 6px 2px; color: var(--muted); font-size: 12px; }
 
 .rail-task { margin: 0 2px; padding: 3px 12px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
@@ -931,6 +933,8 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus
 .a9-toast small { color: var(--muted); font-size: 11px; }
 .a9-toast button { flex: 0 0 auto; padding: 4px 9px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--panel); color: var(--accent-strong); font: 12px var(--font-ui); cursor: pointer; }
 .a9-toast .a9-toast-close { padding: 2px 7px; color: var(--muted); }
+/* A9-75：操作结果提示（可撤销）用中性强调色，与“需要你处理”的琥珀色通知区分。 */
+.a9-toast.action { border-left-color: var(--accent); }
 .a9-toast button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .a9-due-panel { position: fixed; left: 12px; top: 96px; z-index: calc(var(--z-drawer) + 5); width: min(340px, calc(100vw - 24px)); max-height: 60vh; overflow: auto; padding: 8px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--raised); box-shadow: 0 8px 24px rgba(31, 35, 40, .2); }
 .a9-due-panel[hidden] { display: none; }

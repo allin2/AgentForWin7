@@ -81,7 +81,7 @@ describe('A9 unified desktop workbench contract', () => {
   // C1：OUTCOME_LABELS / clampText / 工具与时间线标签 / 计划与审批卡片已拆到 a9-card-renderers.js；
   // VM 切片按 workbench.html 的加载顺序带入该模块，并以其导出名绑定，不为切片改写产品实现。
   const cardRenderersSource = fs.readFileSync(path.join(productRoot, 'renderer/a9-card-renderers.js'), 'utf8');
-  const cardRenderersPrelude = `${cardRenderersSource}\nconst { OUTCOME_LABELS, clampText, toolHeadline, toolDetailText, toolEndStatus, timelineEntryLabel, buildPlanCard, buildApprovalRecord } = win7AgentCardRenderers;`;
+  const cardRenderersPrelude = `${cardRenderersSource}\nconst { OUTCOME_LABELS, clampText, toolHeadline, toolDetailText, toolEndStatus, timelineEntryLabel, buildPlanCard, buildApprovalRecord, outcomeTone, outcomeMessageText } = win7AgentCardRenderers;`;
   const outcomeLabels = cardRenderersPrelude;
   const errorFormatter = script.slice(script.indexOf('  function errorMessage('), script.indexOf('  /** ADR-0114 显示上限'));
   const main = fs.readFileSync(path.join(productRoot, 'main.js'), 'utf8');
@@ -614,7 +614,7 @@ describe('A9 unified desktop workbench contract', () => {
     expect(Array.from(state.inspectorEvents.keys()).sort((a: any, b: any) => a - b)).toEqual([11, 12, 13, 14, 15]);
     expect(firstTimeline.children).toHaveLength(5);
     expect(firstTimeline.children.map((item: any) => item.textContent)).toEqual([
-      'provider.configure', '任务开始', '正在运行命令 echo ok', '运行命令  · 执行成功 · exit=0', '任务完成',
+      'provider.configure', '任务开始', '正在运行命令 echo ok', '运行命令 · 执行成功 · exit=0', '任务完成',
     ]);
     expect(nodes.get('a9-shell-output')!.textContent).toContain('session-a-output');
 
@@ -721,7 +721,7 @@ describe('A9 unified desktop workbench contract', () => {
         TERMINAL_OUTCOMES: new Set(['completed', 'completed_with_warnings', 'blocked', 'failed', 'cancelled', 'interrupted']),
         OUTCOME_LABELS: {},
         clampText: (value: any, limit: number) => String(value == null ? '' : value).slice(0, limit),
-        formatElapsed: (ms: number) => `${Math.floor(ms / 1000)}秒`,
+        formatElapsed: (ms: number) => `${Math.floor(ms / 1000)} 秒`,
         el: (id: string) => nodes.get(id),
         text: (id: string, value: any) => { const target = nodes.get(id); if (target) target.textContent = String(value == null ? '' : value); },
         eventsForTurn: (turnId: string) => turnEvents.get(turnId)?.events || [],
@@ -738,7 +738,7 @@ describe('A9 unified desktop workbench contract', () => {
       expect(live.rendered).toBe(2);
       expect(live.stream).toContain('运行命令 ping -n 30 127.0.0.1');
       expect(live.stream).toContain('执行中');
-      expect(live.stream).toMatch(/已运行 \d+秒/);
+      expect(live.stream).toMatch(/已运行 \d+ 秒/);
       expect(live.stream).toContain('命令运行中；收到输出后会在此显示，可随时停止。');
       expect(live.stream).not.toContain('输出将在命令结束后显示');
       expect(live.stream).toContain('模型正在输出');

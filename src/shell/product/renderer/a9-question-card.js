@@ -100,15 +100,21 @@
         radios.forEach((radio) => { radio.checked = false; });
         controls();
       });
+      // A9-75：多行回答里 Enter 仍换行；Ctrl+Enter 直接“回答并继续”（输入法组字中不触发）。
+      input.addEventListener('keydown', (event) => {
+        if (!event || event.key !== 'Enter' || !event.ctrlKey || event.isComposing === true) return;
+        event.preventDefault();
+        void send('answered');
+      });
       label.appendChild(input);
       group.appendChild(label);
       root.appendChild(group);
-      root.appendChild(element('p', pending.recovered
-        ? '这是重启前的问题。回答后会核对当前任务状态，再继续。'
-        : '等待时任务已暂停。回答只补充信息，不批准文件或命令操作。', 'a9-question-hint'));
+      root.appendChild(element('p', '等待时任务已暂停。回答只补充信息，不批准文件或命令操作。', 'a9-question-hint'));
       const actions = element('div', '', 'a9-question-actions');
       submit = element('button', '回答并继续');
       submit.type = 'button';
+      submit.title = '回答并继续 · Ctrl+Enter';
+      submit.setAttribute('aria-keyshortcuts', 'Control+Enter');
       submit.addEventListener('click', () => send('answered'));
       cancel = element('button', '取消本次问询');
       cancel.type = 'button';
@@ -116,7 +122,7 @@
       actions.append(submit, cancel);
       root.appendChild(actions);
       notice = element('p', pending.recovered
-        ? '回答已保存后继续失败或应用已重启；问题仍在等待回答。回答后会核对当前任务状态，再继续。'
+        ? '应用曾重启或上次继续未成功，问题仍在等待回答；提交后将核对当前任务状态再继续。'
         : '', 'a9-question-hint');
       notice.hidden = !pending.recovered;
       root.appendChild(notice);
