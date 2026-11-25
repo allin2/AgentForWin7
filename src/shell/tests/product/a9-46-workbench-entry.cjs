@@ -143,15 +143,16 @@ async function run() {
     return { reload: true, invalidAndReverseHidden: true };
   });
   await check('C_git_actions_use_known_projection_only', async () => {
-    assert((await evaluate(() => document.getElementById('a9-git-status').textContent)).includes('尚未读取'));
+    // ADR-0362：Git 状态不再提示“尚未读取，点击刷新”；手动刷新入口仍保留。
+    assert(!(await evaluate(() => document.getElementById('a9-git-status').textContent)).includes('点击刷新'));
     await evaluate(() => document.getElementById('a9-git-refresh').click());
-    await until(() => document.getElementById('a9-git-status').textContent.includes('工作区干净'));
+    await until(() => document.getElementById('a9-git-status').textContent.includes('没有未提交的改动'));
     assert(!(await evaluate(() => document.getElementById('a9-git-status').textContent)).includes('已是最新'));
     gitProjection = { isGit: true, branch: 'fixture', clean: false, entries: [{ path: '中文.txt' }], ahead: 2, behind: 1 };
     await evaluate(() => document.getElementById('a9-git-refresh').click());
     await until(() => document.getElementById('a9-git-status').textContent.includes('本地落后 1 提交'));
     const value = await evaluate(() => document.getElementById('a9-git-status').textContent);
-    assert(value.includes('有 1 处变更，可审阅 Diff') && value.includes('本地领先 2 提交'));
+    assert(value.includes('有 1 处变更，可在上方按轮查看改动') && value.includes('本地领先 2 提交'));
     return value;
   });
   await check('D_provider_global_scope_is_visible_in_settings', async () => {

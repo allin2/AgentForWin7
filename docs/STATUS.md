@@ -16,6 +16,8 @@
 
 - [健康体检与体验优化（Phase A / Phase B / Phase C）](tasks/README.md#当前工作与待批准任务)：`APPROVED_FOR_IMPLEMENTATION`。负责人授权开展全面体检、Phase A 快速修复、Phase B 体验与质量提升以及 Phase C 长期架构优化。Phase A（已提交 `fda0aee`）、Phase B（已提交 `35678eb`，ADR-0339）、Phase C 批次 1（已提交 `dbf9cf1`，ADR-0340）与 Phase C 批次 2（已提交 `c717f7d`，ADR-0341）均已闭环。当前完成 Phase C 批次 3：C1 巨石文件拆分（`a9-card-renderers.js`、`a9-runtime-office.js`、`a9-runtime-model-failure.js`、`a9-runtime-redaction.js`、`a9-runtime-persisted-context.js`、`a9-runtime-unavailable.js`），并通过代码审查修复加固；开发机通过 Shell、Core、Gateway 全量测试及文档一致性检查。Win10、Win7 实机、正式门 A/B 与公开推送为 `NOT_PERFORMED`。
 
+- [全项目体验与交互重构](tasks/README.md#当前工作与待批准任务)：`APPROVED_FOR_IMPLEMENTATION`，分支 `t3/ux-interaction-overhaul`（基线 `c6ce8d6`）。工作台文案、检查器自动读取、非阻断提示、矢量图标、动画与渐进式设置已在开发机实施；首次工作区自动启用标准开发模式见 [ADR-0362](DECISIONS.md#adr-0362-全项目体验与交互重构复杂留给系统)（Proposed，待负责人确认）。Win10、Win7 实机、正式门 A/B 与发布为 `NOT_PERFORMED`。
+
 - [Phase C 快照与 SQLite 遗留修复](#phase-c-开发分支交接)：第七轮独立复审确认本地未提交修复差异 `45fde898…` 的 P1 为 0，开发机复审阻断解除。目录创建时间 P2 已在第六轮通过。
 
 - [A9-70](tasks/A9_70_OFFICE_WORKFLOW_BATCH1.md#10-当前交付与接续点)：`APPROVED_FOR_IMPLEMENTATION`。cloud-main 上 OpenCode Hydrogen/xhigh 已基于 `a9-70-p1b` 本地提交 P2～P6 并完成 `claude-opus-5-5`/`high` 独立只读审核（`71b341b..1a3730d` 检出 `P0=0`、`P1=3`、`P2=9`）后的 P1 全量修复与 P2 加固，覆盖流式 ZIP32、DOCX 模板强制数据与边界样张确认门、PPTX 五版式与模板填充、离线单文件 HTML 看板与独立会话 Chromium 108 受限预览、只读邮箱（Worker 隔离、Mock 标 `SURROGATE`、EML/GBK、Win7 危险附件阻断）、办公界面引导/勾选/样张与技能目标确认安装（真实 SQLite checkpoint 撤销）及 `office-lite` 闭包检查。当前均为开发机证据（Node `20.17.0` + Electron `22.3.27`/Node `16.17.1`/Chromium `108`），不声明 Windows Explorer（无 KB2704299 可能乱码 UTF-8 中文名）或 ZIP64，不声明任意排版分页保真，Worker 超时待 Win7 实测；Win10、Win7 实机、正式门 A/B 与公开推送发布为 `NOT_PERFORMED`，不变更 alpha.8 已发布结果。

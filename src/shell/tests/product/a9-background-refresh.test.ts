@@ -190,7 +190,7 @@ describe('A9-40 background snapshot refresh lifecycle', () => {
     expect(view.node('conversation-new').disabled).toBe(false);
     expect(view.node('cancel-task').hidden).toBe(true);
     expect(view.node('cancel-task').disabled).toBe(true);
-    expect(view.node('task-state').textContent).toBe('空闲');
+    expect(view.node('task-state').textContent).toBe('准备就绪');
     const reads = view.a9.snapshot.mock.calls.length;
     await jest.advanceTimersByTimeAsync(5000);
     expect(view.a9.snapshot).toHaveBeenCalledTimes(reads);

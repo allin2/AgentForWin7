@@ -484,20 +484,31 @@ async function runWorkspaceSelectionProcess(win, exec, env) {
   record('A9F0-WORKSPACE-REQUIRED-BEFORE-SELECTION', initial.code === 'A9_WORKSPACE_REQUIRED' && initial.dialogHidden === true, JSON.stringify(initial));
 
   await exec('document.getElementById("workspace-select").click(); true');
-  const selected = await waitFor(() => exec(`(() => {
-    const dialogNode = document.getElementById('a9-mode-dialog');
-    const fullAccess = document.querySelector('input[name="a9-mode-choice"][value="full_access"]');
+  // ADR-0362：从未保存过权限的工作区自动启用推荐的标准开发模式（full_access），不再弹出阻断式选择框。
+  const selected = await waitFor(() => exec(`(async () => {
     const shownWorkspace = document.getElementById('a9-workspace-value').textContent;
-    if (dialogNode.hidden || !fullAccess || !shownWorkspace.includes(${JSON.stringify(env.workspaceRoot.split(/[\\/]/).pop())})) return null;
+    const response = await window.win7Agent.a9.snapshot();
+    if (!response.ok || response.snapshot.mode !== 'full_access' || !shownWorkspace.includes(${JSON.stringify(env.workspaceRoot.split(/[\\/]/).pop())})) return null;
     return {
-      dialogVisible: true,
-      fullAccessVisible: fullAccess.offsetParent !== null || !fullAccess.hidden,
-      fullAccessChecked: fullAccess.checked,
+      autoEnabled: true,
+      dialogOpen: document.getElementById('a9-mode-dialog').open === true,
+      modeButton: document.getElementById('a9-mode-open').textContent,
+      toastShown: document.getElementById('a9-notice-toasts').textContent.includes('已启用标准开发模式'),
       workspace: shownWorkspace,
       errorHidden: document.getElementById('error-banner').hidden,
     };
-  })()`), 20_000, 'workspace selection and A9 mode dialog');
-  record('A9F0-FULL-ACCESS-REACHABLE-AFTER-WORKSPACE', selected.dialogVisible === true && selected.fullAccessVisible === true && selected.fullAccessChecked === true && selected.errorHidden === true, JSON.stringify(selected));
+  })()`), 20_000, 'workspace selection and automatic standard mode');
+  record('A9F0-FULL-ACCESS-REACHABLE-AFTER-WORKSPACE', selected.autoEnabled === true && selected.dialogOpen === false && selected.modeButton === '权限：标准开发' && selected.toastShown === true && selected.errorHidden === true, JSON.stringify(selected));
+
+  // 顶部「权限」入口仍可打开选择框，并预选当前模式；Esc/取消可收回。
+  await exec('document.getElementById("a9-mode-open").click(); true');
+  const dialog = await waitFor(() => exec(`(() => {
+    const dialogNode = document.getElementById('a9-mode-dialog');
+    const fullAccess = document.querySelector('input[name="a9-mode-choice"][value="full_access"]');
+    if (!dialogNode.open || !fullAccess) return null;
+    return { dialogVisible: true, fullAccessChecked: fullAccess.checked, cancelVisible: !document.getElementById('a9-mode-cancel').hidden };
+  })()`), 10_000, 'mode dialog from header control');
+  record('A9F0-MODE-DIALOG-REACHABLE', dialog.dialogVisible === true && dialog.fullAccessChecked === true && dialog.cancelVisible === true, JSON.stringify(dialog));
 
   const screenshotPath = process.env.A9_SMOKE_WORKSPACE_SELECT_SCREENSHOT;
   if (screenshotPath) {
@@ -509,8 +520,8 @@ async function runWorkspaceSelectionProcess(win, exec, env) {
     record('A9F0-MODE-DIALOG-SCREENSHOT', fs.existsSync(screenshotPath), screenshotPath);
   }
 
-  await exec('document.getElementById("a9-mode-apply").click(); true');
-  const mode = await waitFor(() => exec('(window.win7Agent.a9.snapshot()).then(r => r.ok && r.snapshot.mode === "full_access" ? r.snapshot.mode : null)'), 15_000, 'full access selection');
+  await exec('document.getElementById("a9-mode-cancel").click(); true');
+  const mode = await waitFor(() => exec('(window.win7Agent.a9.snapshot()).then(r => r.ok && r.snapshot.mode === "full_access" && !document.getElementById("a9-mode-dialog").open ? r.snapshot.mode : null)'), 15_000, 'full access selection');
   record('A9F0-FULL-ACCESS-SELECTION-PERSISTED', mode === 'full_access', `mode=${mode}`);
   await captureVisual(win, 'empty');
 
@@ -530,7 +541,7 @@ async function runWorkspaceSelectionProcess(win, exec, env) {
       error: error.textContent,
     };
   })()`);
-  record('A9F0-MAIN-COMPOSER-A9-BOUNDARY', composer.sendDisabled === true && composer.taskState === '空闲' && composer.sessionStatus.includes('Provider 尚未配置') && composer.errorHidden === true && !composer.error.includes('IPC_SCHEMA_INVALID'), JSON.stringify(composer));
+  record('A9F0-MAIN-COMPOSER-A9-BOUNDARY', composer.sendDisabled === true && composer.taskState === '准备就绪' && composer.sessionStatus.includes('还没有连接模型') && composer.errorHidden === true && !composer.error.includes('IPC_SCHEMA_INVALID'), JSON.stringify(composer));
 }
 
 async function runFirstProcess(win, exec, env) {
@@ -574,7 +585,8 @@ async function runFirstProcess(win, exec, env) {
       button.click();
       return true;
     })()`);
-    await waitFor(() => exec('document.getElementById("error-banner").textContent.includes("无法自动识别为文本")'), 15_000, 'ambiguous viewer warning');
+    // ADR-0362：识别失败的提示改为查看器内的行内说明，并同时显示编码选择。
+    await waitFor(() => exec('document.getElementById("viewer-note").textContent.includes("无法自动识别为文本") && !document.getElementById("viewer-encoding").hidden'), 15_000, 'ambiguous viewer warning');
     await exec(`(() => {
       const encoding = document.getElementById('viewer-encoding');
       encoding.value = 'gbk';

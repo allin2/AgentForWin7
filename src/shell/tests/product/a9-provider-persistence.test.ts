@@ -840,7 +840,7 @@ describe('R4: provider config persistence and DPAPI integration', () => {
     const runtime = makeRuntime();
     const response = runtime.saveDraft('仅内存草稿');
     expect(response.persistence).toBe('memory');
-    expect(response.note).toContain('仅在当前进程');
+    expect(response.note).toContain('只在本次运行中保留');
     expect(runtime.getSnapshot().draft).toEqual(expect.objectContaining({
       text: '仅内存草稿', persistence: 'memory',
     }));

@@ -7,6 +7,11 @@
 历史合同保留原状态与未关闭义务；不构成当前实施授权，也不改判原候选。
 任务书路径保持稳定，不通过移动文件表达生命周期。
 
+本轮全项目体验与交互重构（2026-11-25 UTC，负责人任务书「复杂留给系统，不要留给用户」八条原则，经编排线程下发）：`APPROVED_FOR_IMPLEMENTATION`，实际分支 `t3/ux-interaction-overhaul`，基线 `c6ce8d6`。
+交付 A9 工作台（`workbench.html`、`a9-workbench.js`、`a9-workbench.css`）的文案去黑话、检查器自动读取、行内/轻量提示、矢量图标、开闭动画、加载态、渐进式设置、图片输入按模型识别与首次工作区自动启用标准开发模式（ADR-0362，Proposed）。
+不改 Schema IPC、持久化格式、TrustedShell/Runner 与依赖；旧 A8 入口（`index.html`、`renderer.js`、`session-ui.js`、`a9-agent-panel.js`）仅用于历史 smoke，不在本轮修改范围。
+必要验证为开发机 Shell 全量 Jest、产品 JS 语法检查、`npm run docs:check`、`git diff --check` 与 Electron 22 真实渲染检查；默认权限一项须负责人确认 ADR-0362 后方可合入主线；Win7 实机、正式门 A/B 与发布不在本轮范围内。
+
 本轮私有 `staging` CI 修复（2026-11-24 UTC，负责人回复“同意”）：`APPROVED_FOR_IMPLEMENTATION`，实际分支 `box/staging-ci-fix`，基线 `d757b5dc…`。
 交付目标仅限私有远端 `staging`（`allin2/win7-coding-agent-staging`，绝不推送公开 `origin`）：向 `staging` 补推既有历史候选轻量标签 `backup/integrated-snapshot-20260731`（指向 `8b032772…`）、修复 Workspace/Shell/Gateway/Runner/Git Adapter 在 macOS/Windows/Linux CI 的失败用例及 `a9-office-transfer` 8.3 根目录边界与 `fs-denial` 安全约束，并补齐 `ADR-0361` 与 `WIN7_CONSTRAINTS.md` §6 `D-022`。
 保持 `docs/status/latest-validation.json`、`scripts/check_docs.mjs`、`.github/workflows/ci.yml` 及主工作树 `/data/workspace/AgentForWin7` 原样不变；不新增产品运行时依赖或系统权限；Win7 SP1 x64 实机、683 秒排查、正式门 A/B 与发版不在本轮范围内。

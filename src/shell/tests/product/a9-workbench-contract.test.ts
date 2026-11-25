@@ -112,7 +112,7 @@ describe('A9 unified desktop workbench contract', () => {
     expect(script).toContain('activeManagedProcesses(snapshot)');
     expect(script).toContain('canStopConversation(snapshot)');
     expect(script).toContain("stopKind === 'turn' ? '停止任务' : stopKind === 'managed_process' ? '停止后台进程' : '停止'");
-    expect(script).toContain('应用不会发送终止信号');
+    expect(script).toContain('应用不会自动结束它');
     expect(script).toContain('function renderConversation(snapshot)');
     expect((html.match(/id="rail-stop"/g) || [])).toHaveLength(1);
     expect(script).toContain("el('rail-stop').addEventListener('click'");
@@ -190,7 +190,10 @@ describe('A9 unified desktop workbench contract', () => {
     expect(html).toContain('name="a9-mode-choice" value="full_access"');
     expect(html).toContain('name="a9-mode-choice" value="read_only"');
     expect(html).not.toContain('value="review"');
-    expect(html).toContain('Full Access 直接写入工作区，完成后可在“改动”中审阅和撤销文件');
+    expect(html).toContain('标准开发模式直接写入工作区，完成后可在“改动”中审阅和撤销文件');
+    // 体验重构（ADR-0362）：界面用“标准开发 / 只读”称呼两种模式，内部值不变。
+    expect(html).toContain('<strong>标准开发模式 <em>推荐</em></strong>');
+    expect(html).toContain('<strong>只读模式</strong>');
     expect(script).toContain("const SUPPORTED_MODES = new Set(['full_access', 'read_only']);");
     expect(script).toContain("snapshot.mode === 'review'");
   });
@@ -230,7 +233,7 @@ describe('A9 unified desktop workbench contract', () => {
   it('keeps Provider secrets in one progressive Settings surface with mandatory TLS verification', () => {
     expect((html.match(/id="a9-provider-key"/g) || [])).toHaveLength(1);
     expect((html.match(/id="a9-provider-apply"/g) || [])).toHaveLength(1);
-    expect(html).toContain('<summary>企业网络</summary>');
+    expect(html).toContain('<summary>企业网络<small>');
     expect(html).toContain('TLS 证书与主机名验证始终开启');
     expect(html).not.toContain('a9-provider-insecure');
     expect(html).not.toContain('a9-insecure-dialog');
@@ -487,11 +490,11 @@ describe('A9 unified desktop workbench contract', () => {
     expect(node('session-status').dataset.tone).toBe('info');
     expect(script).not.toContain('当前工作区已就绪。高影响操作会在执行前显示精确目标并请求批准。');
     for (const [patch, message] of [
-      [{ provider: { configured: false } }, 'Provider 尚未配置'],
+      [{ provider: { configured: false } }, '还没有连接模型'],
       [{ pendingApproval: {} }, '请先处理当前对话的审批'],
-      [{ pendingQuestion: {} }, '先回答或取消当前问题'],
-      [{ status: 'diagnostics' }, 'Runtime 初始化受限'],
-      [{ mode: 'needs_selection' }, '先为当前工作区明确选择'],
+      [{ pendingQuestion: {} }, '请先回答或跳过上方的问题'],
+      [{ status: 'diagnostics' }, '运行环境暂时不可用'],
+      [{ mode: 'needs_selection' }, '为当前工作区选择标准开发或只读模式'],
     ] as Array<[any, string]>) {
       context.state.snapshot = { ...ready, ...patch };
       context.sync();
@@ -501,13 +504,13 @@ describe('A9 unified desktop workbench contract', () => {
     context.state.snapshot = { ...ready, agentStatus: 'running' };
     context.state.running = true;
     context.sync();
-    expect(node('session-status').textContent).toBe('任务正在执行；可起草下一条消息，Enter 换行，结束后手动发送。');
+    expect(node('session-status').textContent).toBe('任务正在执行；可以先起草下一条消息，结束后再发送。');
     expect(node('composer-draft-guidance').hidden).toBe(false);
-    // 默认对话待发送：说明首轮使用 Full Access。
+    // 默认对话待发送：说明首轮使用标准开发模式（full_access）。
     context.state.defaultConversationPending = true;
     context.state.workspaceOperation = false;
     context.sync();
-    expect(node('session-status').textContent).toBe('发送首条消息后以 Full Access 创建对话；需要文件或命令工具时才创建默认目录。');
+    expect(node('session-status').textContent).toBe('发送首条消息后以标准开发模式创建对话；需要读写文件或运行命令时才会创建默认目录。');
     context.state.defaultConversationPending = false;
     context.state.running = false;
 
@@ -1997,8 +2000,8 @@ describe('A9 unified desktop workbench contract', () => {
     // A9-56（ADR-0324 替代 A9-55 §3.2）：发送前权限标签即显示 Full Access；创建前不可切换到其他工作区的模式。
     expect(t.el('a9-mode-open').hidden).toBe(false);
     expect(t.el('a9-mode-open').disabled).toBe(true);
-    expect(t.el('a9-mode-open').textContent).toBe('权限：Full Access');
-    expect(t.el('a9-mode-open').title).toContain('Full Access');
+    expect(t.el('a9-mode-open').textContent).toBe('权限：标准开发');
+    expect(t.el('a9-mode-open').title).toContain('标准开发模式');
     expect(t.el('conversation-new-dialog').hidden).toBe(true);
   });
 
@@ -2081,7 +2084,7 @@ describe('A9 unified desktop workbench contract', () => {
     t.el('a9-mode-open').textContent = '权限：Read Only';
     await t.prepareDefaultConversation();
     expect(t.state.defaultPreviousScope).toEqual({ workspaceId: 'old', conversationId: 'c' });
-    expect(t.el('a9-mode-open').textContent).toBe('权限：Full Access');
+    expect(t.el('a9-mode-open').textContent).toBe('权限：标准开发');
     t.el('task-prompt').value = '只问一个问题';
     const scope = { workspaceId: 'new', conversationId: 'new-c' };
     t.startDefaultConversation.mockResolvedValue({ ok: true, accepted: true, scope, workdir: { path: 'C:\\我的文档\\问题_1109', origin: 'auto', created: false } });
@@ -2095,7 +2098,7 @@ describe('A9 unified desktop workbench contract', () => {
     expect(script).toContain("response = await api.a9.startDefaultConversation(prompt, DEFAULT_CONVERSATION_MODE);");
     expect(script).toContain("const DEFAULT_CONVERSATION_MODE = 'full_access';");
     // 常规快照渲染仍按各工作区自己的模式显示，并清掉发送前提示。
-    expect(script).toContain("'只读并行' : modeLabel(snapshot.mode)}`;\n    modeButton.title = '';");
+    expect(script).toContain("'只读并行' : modeLabel(snapshot.mode)}`;\n    modeButton.title = snapshot.mode === 'full_access'");
   });
 
   it('A9-55 ordinary workspace without workdir metadata hides directory management', () => {
@@ -3114,6 +3117,8 @@ describe('A9-Settings renderer validation, auto clearing and readback', () => {
       browseBlocked: () => false,
       refreshSnapshot,
       a9: { configureProvider },
+      // 体验重构：图片输入由模型 ID 自动判断（高级设置可强制开关）。
+      resolveImageInput: () => false,
       Number, Object, Array, String, JSON,
     };
     const slice = script.slice(script.indexOf('  function providerValues('), script.indexOf('  async function probeProvider('));

@@ -19,7 +19,7 @@ function createComposerState(storage) {
     conversations.set(id, value);
     if (!ciphertext) {
       value.persistence = storage.available() ? 'dpapi' : 'memory';
-      if (value.persistence === 'memory') value.note = 'Windows DPAPI 不可用，草稿和队列仅在当前进程保留。';
+      if (value.persistence === 'memory') value.note = '无法使用 Windows 账户加密保存（DPAPI 不可用），草稿和待发送队列只在本次运行中保留。';
       return value;
     }
     value.durable = true;
@@ -56,7 +56,7 @@ function createComposerState(storage) {
       } catch (_error) { /* Keep the previous ciphertext and current memory contents. */ }
     }
     value.persistence = 'memory';
-    value.note = value.note || 'Windows DPAPI 不可用或保存失败，草稿和队列仅在当前进程保留。';
+    value.note = value.note || '无法加密保存草稿（DPAPI 不可用或保存失败），草稿和待发送队列只在本次运行中保留。';
   }
   function draft(id) {
     const value = read(id);
