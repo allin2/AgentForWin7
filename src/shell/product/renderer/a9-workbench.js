@@ -195,6 +195,7 @@
     browseSaved: null,
     // 体验重构：首次打开工作区时自动启用推荐权限（每个工作区每次启动只尝试一次）。
     defaultModeAttempts: new Set(),
+    defaultModePending: new Set(),
     defaultModeFailed: new Set(),
     // 检查器各页自动读取：记录已为哪个工作区/对话读取过，切换页签或轮次结束时自动补读。
     inspectorLoadedFor: Object.create(null),
@@ -400,20 +401,27 @@
       && !activeManagedProcesses(snapshot).some((item) => item.cleanupRequired)
       && a9 && typeof a9.setMode === 'function' && !state.defaultModeFailed.has(defaultModeKey(snapshot))
       // 已尝试过却仍是 needs_selection（写入成功但快照未翻转）时，不再静默拦截，交还权限对话框。
-      && (state.defaultModePending || !state.defaultModeAttempts.has(defaultModeKey(snapshot))));
+      && (state.defaultModePending.has(defaultModeKey(snapshot)) || !state.defaultModeAttempts.has(defaultModeKey(snapshot))));
   }
   async function applyDefaultMode(snapshot) {
     const key = defaultModeKey(snapshot);
     if (!key || state.defaultModeAttempts.has(key)) return false;
     state.defaultModeAttempts.add(key);
-    state.defaultModePending = true;
+    state.defaultModePending.add(key);
     try {
       const response = await a9.setMode('full_access');
       if (!response || response.ok !== true) throw response;
       if (!state.snapshot || defaultModeKey(state.snapshot) !== key) return true;
+      const refreshed = await refreshSnapshot();
+      const current = state.snapshot;
+      if (!refreshed || refreshed.mode !== 'full_access' || defaultModeKey(refreshed) !== key
+        || !current || defaultModeKey(current) !== key
+        || current.status !== 'ready' || current.mode !== 'full_access' || current.modeDiagnostics
+        || current.modeScope === 'conversation' || state.browse) return false;
       showToast('已启用标准开发模式', '可读写文件、运行命令与 Git。只需阅读时，可点顶部「权限」改为只读。',
-        { label: '改为只读', run: () => { if (state.snapshot) configureModeDialog(state.snapshot, true); } });
-      await refreshSnapshot();
+        { label: '改为只读', run: () => {
+          if (state.snapshot && defaultModeKey(state.snapshot) === key) configureModeDialog(state.snapshot, true);
+        } });
       return true;
     } catch (error) {
       // 自动启用失败时回到原流程：打开权限对话框让用户选择，并说明原因。
@@ -424,7 +432,12 @@
       }
       return false;
     } finally {
-      state.defaultModePending = false;
+      state.defaultModePending.delete(key);
+      const current = state.snapshot;
+      if (current && defaultModeKey(current) === key && current.mode === 'needs_selection') {
+        if (!state.defaultModeFailed.has(key)) configureModeDialog(current, false);
+        syncComposer();
+      }
     }
   }
   function showGlobalError(message, recoveryLabel, recovery) {
@@ -685,7 +698,7 @@
     if (runtimeUnavailable) text('session-status', '运行环境暂时不可用。请点左下角「诊断」查看原因，或重新启动应用后再试。');
     else if (!snapshot) text('session-status', '选择一个本地工作区后再开始任务。');
     else if (blockedMode) {
-      text('session-status', state.defaultModePending
+      text('session-status', state.defaultModePending.has(defaultModeKey(snapshot))
         ? '正在为此工作区启用标准开发模式…' : '请点顶部「权限」为当前工作区选择标准开发或只读模式。');
     }
     else if (blockedApproval) text('session-status', '请先处理当前对话的审批。');

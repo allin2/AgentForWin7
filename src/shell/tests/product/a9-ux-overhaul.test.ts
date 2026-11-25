@@ -213,6 +213,17 @@ describe('ADR-0362 UX overhaul behaviours', () => {
     expect(setMode).toHaveBeenCalledTimes(1);
   });
 
+  it('opens the permission choice without a success notice when the refreshed mode still requires selection', async () => {
+    const setMode = jest.fn(async () => ({ ok: true }));
+    const view = workbench(needsSelection(), { setMode });
+    await view.ready();
+    expect(setMode).toHaveBeenCalledTimes(1);
+    expect(view.node('a9-mode-dialog').attributes.has('open')).toBe(true);
+    expect(view.node('a9-notice-toasts').textContent).not.toContain('已启用标准开发模式');
+    await view.ui.refreshSnapshot();
+    expect(setMode).toHaveBeenCalledTimes(1);
+  });
+
   it('loads Inspector tabs automatically instead of asking the user to press refresh', async () => {
     const gitStatus = jest.fn(async () => ({ ok: true, projection: { isGit: true, branch: 'main', clean: true, entries: [] } }));
     const view = workbench(snapshot(), { gitStatus });

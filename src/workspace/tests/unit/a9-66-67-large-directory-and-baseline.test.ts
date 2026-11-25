@@ -1,8 +1,8 @@
 /**
  * A9-66 F-011/F-012/F-025 and A9-67 F-022/F-029 regressions on the real
  * A9WorkspaceService, real temporary filesystem and real checkpoint manifest.
- * No filesystem mocks: interleaving is observed with a real setImmediate
- * ticker, cancellation with a real AbortController.
+ * Interleaving uses a real setImmediate ticker and cancellation uses a real
+ * AbortController. F-022 injects a failure only at the canonical lookup seam.
  */
 import * as fs from 'fs';
 import * as os from 'os';
@@ -280,14 +280,29 @@ describe('A9-66/67 large directory side effects and baseline facts', () => {
   });
 
   it('F-022: an identity that cannot be resolved fails closed instead of using the lexical path', async () => {
-    fs.mkdirSync(path.join(tmp, 'sealed', 'inner'), { recursive: true });
-    fs.writeFileSync(path.join(tmp, 'sealed', 'inner', 'a.txt'), 'a');
-    const denial = denyReads(path.join(tmp, 'sealed'), tmp);
+    const relative = 'sealed/inner/a.txt';
+    const file = path.join(service.getCheckpointManager().getWorkspaceRoot(), relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'a');
+    await expect(service.read(relative)).resolves.toMatchObject({ content: '1: a', outsideWorkspace: false });
+
+    // A directory enumeration denial alone does not establish that Windows
+    // cannot resolve a known child. Inject the lookup error on the exact
+    // existing file, with the real ACL fixtures still exercised by F-029.
+    const rawFs = require('fs') as typeof fs;
+    const realpath = rawFs.realpathSync;
+    const lookup = jest.spyOn(rawFs, 'realpathSync').mockImplementation((candidate, options) => {
+      if (candidate === file) throw Object.assign(new Error('fixture identity lookup denied'), { code: 'EACCES' });
+      return realpath(candidate, options);
+    });
+    Object.assign(rawFs.realpathSync, { native: realpath.native });
     try {
-      await expect(service.read('sealed/inner/a.txt')).rejects.toMatchObject({ code: 'PATH_IDENTITY_UNKNOWN' });
+      await expect(service.read(relative)).rejects.toMatchObject({ code: 'PATH_IDENTITY_UNKNOWN' });
+      expect(lookup).toHaveBeenCalledWith(file);
     } finally {
-      denial.restore();
+      lookup.mockRestore();
     }
+    await expect(service.read(relative)).resolves.toMatchObject({ content: '1: a', outsideWorkspace: false });
   });
 
   it('F-029: files under a directory unreadable at baseline time are never classified as recoverable creations', async () => {

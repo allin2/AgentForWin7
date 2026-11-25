@@ -184,13 +184,19 @@ describe('A9-70 paired transfer current dist', () => {
       fs.rmSync(shortRoot, { recursive: true, force: true }); expect(fs.existsSync(shortRoot)).toBe(false);
     }
   });
-  (process.platform === 'win32' ? it : it.skip)('rejects a real Windows NTFS junction as target segment or workspace root', () => {
-    const segJunction = path.join(target, 'junc'); fs.symlinkSync(source, segJunction, 'junction');
+  it('classifies a real directory redirect as reparse for either a target segment or a registered root', () => {
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const segJunction = path.join(target, 'junc'); fs.symlinkSync(source, segJunction, linkType);
     const reqSeg = input(); reqSeg.target.relativePath = 'junc/new.bin';
     expect(() => service.plan(reqSeg, who)).toThrow('A9_TRANSFER_REPARSE');
-    const rootJunction = path.join(root, 'root-junc'); fs.symlinkSync(target, rootJunction, 'junction');
+    const rootJunction = path.join(root, 'root-junc'); fs.symlinkSync(target, rootJunction, linkType);
     registered.set('b', { workspaceId: 'b', workspaceRoot: rootJunction, checkpoint: new CheckpointManager(rootJunction) });
     expect(() => service.plan(input(), who)).toThrow('A9_TRANSFER_REPARSE');
+  });
+
+  it('still rejects a plain registered root bound to a different checkpoint root', () => {
+    registered.set('b', { workspaceId: 'b', workspaceRoot: target, checkpoint: new CheckpointManager(source) });
+    expect(() => service.plan(input(), who)).toThrow('A9_TRANSFER_REGISTRATION_INVALID');
   });
   it('never expands 8.3 short-name aliases inside model relativePath (protects .git/.agent_recovery)', () => {
     const dotGit = path.join(target, '.git'); const longSub = path.join(target, 'longsubdir');

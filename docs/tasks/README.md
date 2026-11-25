@@ -7,6 +7,14 @@
 历史合同保留原状态与未关闭义务；不构成当前实施授权，也不改判原候选。
 任务书路径保持稳定，不通过移动文件表达生命周期。
 
+本轮 A9-75 提示与 Windows 回归修复（负责人要求“按照推荐修复并推进win7实机验证”）为 `APPROVED_FOR_IMPLEMENTATION`。
+实际分支 `dev/a9-75-win7-followup`，基线 `da634c63…`。修复默认权限确认提示、F-022 目录身份验证夹具与 NTFS junction 错误分类。
+保留既有权限策略、路径拒绝、批准绑定和审计。验证使用旧基线反例、健康对照、受影响模块和提交字节检查。
+在既有开发通道限额内执行 Windows 7 SP1 x64 普通用户桌面验证。绑定实际源码、开发包、执行输入和运行身份。
+身份、完整性、权限、容量或生命周期不满足时停止依赖动作。正式门 A/B、公开推送和发版另行授权。
+负责人批准独立分支本地提交，以及 `a975-repair` 在已批准时段用 29 GB 上限交接未活动的 `a972dev` 锁。
+保留正在运行的 Alpha.10 和历史证据，实机验证使用隔离目录与零外部模型请求。
+
 本轮全项目体验与交互重构（2026-11-25 UTC，负责人任务书「复杂留给系统，不要留给用户」八条原则及“再次进行独立审核并合并到main”明确指令）：`APPROVED_FOR_IMPLEMENTATION`，实际分支 `t3/ux-interaction-overhaul`（合并 A9-75 主线 `a39d680` 并完成独立复审 P1/P2 修复）。
 交付 A9 工作台（`workbench.html`、`a9-workbench.js`、`a9-workbench.css`、`a9-card-renderers.js`、`a9-question-card.js`、`a9-composer-state.js`）的文案去黑话、检查器自动读取、行内/轻量提示、矢量图标、开闭动画、加载态、渐进式设置、图片输入按模型识别与首次工作区自动启用标准开发模式（[ADR-0362](../DECISIONS.md#adr-0362-全项目体验与交互重构复杂留给系统)，Accepted）。
 不改 Schema IPC、持久化格式、TrustedShell/Runner 与依赖；旧 A8 入口（`index.html`、`renderer.js`、`session-ui.js`、`a9-agent-panel.js`）仅用于历史 smoke，不在本轮修改范围。

@@ -214,8 +214,12 @@ export class OfficeTransferService {
     source: TransferEndpoint, target: TransferEndpoint,
     lexicalAp: string, lexicalBp: string,
   ): { arReal: string; brReal: string; canonicalAp: string; canonicalBp: string } {
+    if (!path.isAbsolute(a.workspaceRoot) || !path.isAbsolute(b.workspaceRoot)) fail('A9_TRANSFER_REGISTRATION_INVALID');
     const arReal = verifyNoLinks(a.workspaceRoot, true);
     const brReal = verifyNoLinks(b.workspaceRoot, true);
+    for (const w of [a, b]) {
+      if (!samePath(w.workspaceRoot, w.checkpoint.getWorkspaceRoot())) fail('A9_TRANSFER_REGISTRATION_INVALID');
+    }
     const recAReal = verifyNoLinks(a.checkpoint.getRecoveryRoot(), true);
     const recBReal = verifyNoLinks(b.checkpoint.getRecoveryRoot(), true);
     a.checkpoint.validateRecoveryIdentity();
@@ -239,9 +243,6 @@ export class OfficeTransferService {
     const a = this.workspaces.resolve(source.workspaceId), b = this.workspaces.resolve(target.workspaceId);
     if (!a || !b || a.workspaceId !== source.workspaceId || b.workspaceId !== target.workspaceId) fail('A9_TRANSFER_UNREGISTERED');
     this.workspaces.revalidate(a); this.workspaces.revalidate(b);
-    for (const w of [a, b]) {
-      if (!path.isAbsolute(w.workspaceRoot) || !samePath(w.workspaceRoot, w.checkpoint.getWorkspaceRoot())) fail('A9_TRANSFER_REGISTRATION_INVALID');
-    }
     const ap = path.resolve(a.workspaceRoot, source.relativePath), bp = path.resolve(b.workspaceRoot, target.relativePath);
     const verified = this.verifyPairRootsAndPaths(a, b, source, target, ap, bp);
     const ar = captureAnchor(a.workspaceRoot), br = captureAnchor(b.workspaceRoot);
