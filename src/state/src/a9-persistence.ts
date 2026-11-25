@@ -1119,6 +1119,17 @@ export class A9PersistenceManager {
       .map(row => row.workspace_path);
   }
 
+  /** Every stored spelling of `workspacePath` under the platform path contract; the given spelling is always included. */
+  private storedWorkspaceSpellings(workspacePath: string): string[] {
+    const stored = this.db.prepare(`SELECT workspace_path FROM a9_sessions UNION SELECT workspace_path FROM a9_workspaces
+      UNION SELECT workspace_path FROM a9_workspace_conversation_state UNION SELECT workspace_path FROM a9_workspace_locks`).all() as Array<{ workspace_path: string }>;
+    const spellings = new Set<string>([workspacePath]);
+    for (const row of stored) {
+      if (typeof row.workspace_path === 'string' && sameWorkspacePath(row.workspace_path, workspacePath)) spellings.add(row.workspace_path);
+    }
+    return [...spellings];
+  }
+
   getWorkspaceWorkdir(workspacePath: string): Record<string, unknown> | null {
     for (const item of this.listConversations(workspacePath)) {
       const workdir = this.getConversationMetadata(item.sessionId).workdir as any;
@@ -1145,8 +1156,16 @@ export class A9PersistenceManager {
   /** Caller has closed both affected runtimes. Never rewrite historical facts. */
   changeWorkdir(sessionId: string, source: string, target: string, rename: boolean): void {
     this.withImmediateTransaction(() => {
-      this.assertWorkdirChangeAllowed(sessionId, source, target);
-      if (this.db.prepare('SELECT 1 FROM a9_workspace_locks WHERE workspace_path IN (?, ?) LIMIT 1').get(source, target)) {
+      // Spellings are compared with the platform path contract (case-insensitive only for Windows
+      // paths), so the checks, the row selection and every UPDATE below see the same rows.
+      const sourceSpellings = this.storedWorkspaceSpellings(source);
+      for (const spelling of rename ? sourceSpellings : [source]) {
+        this.assertWorkdirChangeAllowed(sessionId, spelling, target);
+      }
+      const targetSpellings = this.storedWorkspaceSpellings(target);
+      const lockSpellings = [...sourceSpellings, ...targetSpellings];
+      if (this.db.prepare(`SELECT 1 FROM a9_workspace_locks WHERE workspace_path IN (${lockSpellings.map(() => '?').join(', ')}) LIMIT 1`)
+        .get(...lockSpellings)) {
         throw a9PersistenceError('A9_WORKSPACE_LOCKED', '路径更新要求先关闭 Runtime。');
       }
       const now = new Date().toISOString();
@@ -1171,24 +1190,33 @@ export class A9PersistenceManager {
           AND event_type IN ('managed_process_ownership', 'managed_process_disposition') LIMIT 1`).get(id)) return history;
         return [{ workspace: A9_UNKNOWN_PRIOR_WORKSPACE, maxEventId: segmentBound(history) }];
       };
-      const closeBinding = (id: string, metadata: Record<string, unknown>, existing: A9WorkspaceHistoryEntry[]) => {
-        const afterEventId = verifiedManagedBinding(metadata[MANAGED_BINDING_KEY], id, source, existing);
+      const closeBinding = (id: string, metadata: Record<string, unknown>, existing: A9WorkspaceHistoryEntry[], priorWorkspace = source) => {
+        const afterEventId = verifiedManagedBinding(metadata[MANAGED_BINDING_KEY], id, priorWorkspace, existing);
         const maxEventId = segmentBound(existing, afterEventId);
         const previous = afterEventId === undefined ? withUnknownPrior(id, existing) : existing;
-        const workspaceHistory = [...previous, { workspace: source, maxEventId, ...(rename ? { renamedTo: target } : {}) }];
+        const workspaceHistory = [...previous, { workspace: priorWorkspace, maxEventId, ...(rename ? { renamedTo: target } : {}) }];
         // Without a verified prior binding, the observed change attests only to subsequent events.
         return { workspaceHistory, proof: writeManagedBinding(id, target, workspaceHistory, afterEventId ?? maxEventId) };
       };
       if (rename) {
-        if (this.listReservedWorkspacePaths().some(value => value.toLowerCase() === target.toLowerCase())) {
+        if (this.listReservedWorkspacePaths().some(value => sameWorkspacePath(value, target))) {
           throw a9PersistenceError('A9_WORKDIR_NAME_CONFLICT', '目录名已被预留。');
         }
         // Round 20 (P1): the default directory keeps its facts under the source path (ADR-0343),
         // so every conversation renamed with it records that its events up to now were written
         // in `source`; segments of any conversation that name `source` note the later name.
+        const sourceMarks = sourceSpellings.map(() => '?').join(', ');
+        if (sourceSpellings.length > 1) {
+          for (const table of ['a9_workspaces', 'a9_workspace_conversation_state']) {
+            if (this.db.prepare(`SELECT 1 FROM ${table} WHERE workspace_path IN (${sourceMarks}) LIMIT 1 OFFSET 1`)
+              .get(...sourceSpellings)) {
+              throw a9PersistenceError('A9_WORKDIR_SOURCE_AMBIGUOUS', '工作区存在多条等价路径设置，无法安全合并并改名。');
+            }
+          }
+        }
         const sessions = this.db.prepare(`SELECT session_id, workspace_path FROM a9_sessions
-          WHERE workspace_path = ? OR (json_valid(metadata_json)
-            AND json_type(metadata_json, '$.workdir.workspaceHistory') = 'array')`).all(source) as Array<{
+          WHERE workspace_path IN (${sourceMarks}) OR (json_valid(metadata_json)
+            AND json_type(metadata_json, '$.workdir.workspaceHistory') = 'array')`).all(...sourceSpellings) as Array<{
           session_id: string; workspace_path: string }>;
         const metadataUpdates = new Map<string, Record<string, unknown>>();
         for (const session of sessions) {
@@ -1203,17 +1231,18 @@ export class A9PersistenceManager {
           const history = historyOf(workdir).map(entry => sameWorkspacePath(entry.renamedTo ?? entry.workspace, source)
             ? { ...entry, renamedTo: target } : entry);
           if (!moved && !history.length) continue;
-          const binding = moved ? closeBinding(session.session_id, metadata, history) : undefined;
+          const binding = moved ? closeBinding(session.session_id, metadata, history, session.workspace_path) : undefined;
           metadataUpdates.set(session.session_id, {
             ...metadata,
             workdir: { ...workdir, workspaceHistory: binding?.workspaceHistory ?? history },
             ...(binding ? { [MANAGED_BINDING_KEY]: binding.proof } : {}),
           });
         }
-        this.db.prepare('UPDATE a9_workspaces SET workspace_path = ?, display_name = ?, updated_at = ? WHERE workspace_path = ?')
-          .run(target, displayNameFor(target), now, source);
-        this.db.prepare('UPDATE a9_sessions SET workspace_path = ?, updated_at = ? WHERE workspace_path = ?').run(target, now, source);
-        this.db.prepare('UPDATE a9_workspace_conversation_state SET workspace_path = ?, updated_at = ? WHERE workspace_path = ?').run(target, now, source);
+        this.db.prepare(`UPDATE a9_workspaces SET workspace_path = ?, display_name = ?, updated_at = ? WHERE workspace_path IN (${sourceMarks})`)
+          .run(target, displayNameFor(target), now, ...sourceSpellings);
+        this.db.prepare(`UPDATE a9_sessions SET workspace_path = ?, updated_at = ? WHERE workspace_path IN (${sourceMarks})`).run(target, now, ...sourceSpellings);
+        this.db.prepare(`UPDATE a9_workspace_conversation_state SET workspace_path = ?, updated_at = ? WHERE workspace_path IN (${sourceMarks})`)
+          .run(target, now, ...sourceSpellings);
         const updateMetadata = this.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?');
         for (const [id, metadata] of metadataUpdates) {
           updateMetadata.run(JSON.stringify(metadata), id);
@@ -1223,11 +1252,37 @@ export class A9PersistenceManager {
         // records (and their damage) stay evidence of that workspace after the rebind.
         // Round 20 (P1): the scalar is only kept for compatibility. The ordered segments keep
         // every earlier workspace across repeated rebinds (A -> B -> C), each bounded by event id.
-        const metadata = this.readConversationMetadata(sessionId);
+        // ADR-0347: metadata that cannot be parsed as a JSON object does not block a rebind; the prior
+        // ownership stays unknown. The damaged text itself is never destroyed: it is kept verbatim (bounded)
+        // under DAMAGED_METADATA_BACKUP_KEY so the lost settings stay recoverable, and the replacement is reported.
+        let metadata: Record<string, unknown>;
+        let damagedText: string | undefined;
+        try {
+          metadata = this.readConversationMetadataForWrite(sessionId);
+        } catch (error) {
+          if ((error as { code?: unknown })?.code !== 'A9_CONVERSATION_METADATA_CORRUPT') throw error;
+          const raw = (this.db.prepare('SELECT metadata_json FROM a9_sessions WHERE session_id = ?').get(sessionId) as { metadata_json: unknown }).metadata_json;
+          damagedText = typeof raw === 'string' ? raw : String(raw);
+          metadata = {};
+          this.diagnosticBuffer.add({ code: 'A9_CONVERSATION_METADATA_PRESERVED',
+            detail: 'Damaged session metadata was kept as a backup while the conversation was rebound.', count: 1, table: 'a9_sessions', rowId: sessionId });
+        }
         const { workspaceHistory, proof } = closeBinding(sessionId, metadata, historyOf(metadata.workdir));
         const workdir = { version: 1, origin: 'linked', previousWorkspace: source, workspaceHistory, createdAt: null };
+        const next: Record<string, unknown> = { ...metadata, workdir, [MANAGED_BINDING_KEY]: proof };
+        if (damagedText !== undefined) {
+          let bytes = 0;
+          let end = 0;
+          for (const character of damagedText) {
+            bytes += Buffer.byteLength(character, 'utf8');
+            if (bytes > DAMAGED_METADATA_BACKUP_LIMIT) break;
+            end += character.length;
+          }
+          next[DAMAGED_METADATA_BACKUP_KEY] = { version: 1, capturedAt: now, truncated: end < damagedText.length,
+            raw: damagedText.slice(0, end) };
+        }
         this.db.prepare('UPDATE a9_sessions SET workspace_path = ?, updated_at = ?, metadata_json = ? WHERE session_id = ?')
-          .run(target, now, JSON.stringify({ ...metadata, workdir, [MANAGED_BINDING_KEY]: proof }), sessionId);
+          .run(target, now, JSON.stringify(next), sessionId);
         const remaining = this.listConversations(source).find(item => item.state === 'active');
         if (remaining) this.setActiveConversation(source, remaining.sessionId, now);
         else this.db.prepare('DELETE FROM a9_workspace_conversation_state WHERE workspace_path = ?').run(source);
@@ -1286,6 +1341,7 @@ export class A9PersistenceManager {
   getConversationMetadata(sessionId: string): Record<string, unknown> {
     const metadata = this.readConversationMetadata(sessionId);
     delete metadata[MANAGED_BINDING_KEY];
+    delete metadata[DAMAGED_METADATA_BACKUP_KEY];
     return metadata;
   }
 
@@ -3782,7 +3838,7 @@ export class A9PersistenceManager {
     workspacePath: string,
     ownerId: string,
     options: { holderIsAlive?: (holderId: string) => boolean | undefined; now?: Date } = {},
-  ): { acquired: boolean; holder?: string; acquiredAt?: string } {
+  ): { acquired: boolean; holder?: string; acquiredAt?: string; staleAliveHolder?: { heartbeatAgeMs: number | null } } {
     const now = options.now ?? new Date();
     const nowIso = now.toISOString();
     // IMMEDIATE: the read-decide-write below must not interleave with another connection's takeover.
@@ -3814,7 +3870,14 @@ export class A9PersistenceManager {
         ? options.holderIsAlive(String(row.owner_id))
         : undefined;
       if (holderAlive === true || (!expired && holderAlive !== false)) {
-        return { acquired: false, holder: row.owner_id as string, acquiredAt: row.heartbeat_at as string };
+        // A PID that is alive but whose heartbeat expired may be a reused PID (ADR-0362). It is never
+        // displaced on that evidence; the refusal is marked so the caller can report it instead of
+        // leaving the user with an unexplained, permanent "locked".
+        return {
+          acquired: false, holder: row.owner_id as string, acquiredAt: row.heartbeat_at as string,
+          ...(holderAlive === true && expired
+            ? { staleAliveHolder: { heartbeatAgeMs: Number.isFinite(heartbeatAge) ? Math.max(0, Math.round(heartbeatAge)) : null } } : {}),
+        };
       }
 
       const replaced = this.db.prepare(`
@@ -3848,7 +3911,12 @@ export class A9PersistenceManager {
     }
   }
 
-  /** Updates the heartbeat timestamp for an owned workspace lock to prevent expiration while held. */
+  /**
+   * Updates the heartbeat timestamp for an owned workspace lock to prevent expiration while held.
+   * true: renewed. false: this owner's row is gone (lost). SQLITE_BUSY/LOCKED past busy_timeout is
+   * neither: nothing was renewed, so it is reported as the retryable A9_WORKSPACE_LOCK_RENEW_BUSY
+   * instead of claiming success; the caller keeps the lock held (never downgraded) and retries.
+   */
   renewWorkspaceLock(workspacePath: string, ownerId: string, now: Date = new Date()): boolean {
     try {
       const result = this.db.prepare('UPDATE a9_workspace_locks SET heartbeat_at = ? WHERE workspace_path = ? AND owner_id = ?')
@@ -3856,9 +3924,9 @@ export class A9PersistenceManager {
       return Number(result.changes ?? 0) > 0;
     } catch (error) {
       const code = String((error as { code?: unknown })?.code ?? '');
-      // When another connection holds the write lock past busy_timeout, keep the lock held (do not throw or downgrade).
       if (code.startsWith('SQLITE_BUSY') || code.startsWith('SQLITE_LOCKED')) {
-        return true;
+        throw Object.assign(a9PersistenceError('A9_WORKSPACE_LOCK_RENEW_BUSY', `工作区锁续期遇到数据库忙（${code}），本次未续期，将重试。`),
+          { retryable: true, sqliteCode: code });
       }
       throw error;
     }
@@ -4538,6 +4606,9 @@ function parseWorkspaceHistory(value: unknown): A9WorkspaceHistoryEntry[] | null
 const workspaceHistoryJsonSql = (row: string) => `CASE WHEN json_valid(${row}.metadata_json)
   THEN ${row}.metadata_json -> '$.workdir.workspaceHistory' END`;
 const MANAGED_BINDING_KEY = '_managedWorkspaceBinding';
+/** Verbatim copy of session metadata that could not be parsed when its conversation was rebound (ADR-0362). */
+const DAMAGED_METADATA_BACKUP_KEY = '_damagedMetadataBackup';
+const DAMAGED_METADATA_BACKUP_LIMIT = 8192;
 const managedBindingJsonSql = (row: string) => `CASE WHEN json_valid(${row}.metadata_json)
   THEN ${row}.metadata_json -> '$.${MANAGED_BINDING_KEY}' END`;
 const previousWorkspaceJsonSql = (row: string) => `CASE WHEN json_valid(${row}.metadata_json)
