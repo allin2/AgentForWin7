@@ -289,11 +289,11 @@ async function copyFileBound(
   }
   const rfd = fs.openSync(from, 'r');
   let wfd: number | undefined;
-  let createdIdentity: fs.Stats | undefined;
   try {
     // Only the synchronous open of `from` ran since `to` was checked.
     wfd = fs.openSync(to, 'wx');
-    createdIdentity = fs.fstatSync(wfd);
+    // NTFS file IDs can exceed the exact integer range of a JavaScript number.
+    const createdIdentity = fs.fstatSync(wfd, { bigint: true });
     sideEffect();
     const buffer = Buffer.allocUnsafe(TREE_READ_CHUNK_BYTES);
     try {
@@ -304,9 +304,9 @@ async function copyFileBound(
         await slice.step();
       }
       guardCheck(options, to);
-      const current = fs.lstatSync(to);
+      const current = fs.lstatSync(to, { bigint: true });
       if (current.dev !== createdIdentity.dev || current.ino !== createdIdentity.ino ||
-          current.birthtimeMs !== createdIdentity.birthtimeMs) throw identityChanged('Copy destination');
+          current.birthtimeNs !== createdIdentity.birthtimeNs) throw identityChanged('Copy destination');
       fs.fchmodSync(wfd, fromStat.mode);
     } catch (error) {
       // A half-copied file must never look like a finished copy.
@@ -314,11 +314,11 @@ async function copyFileBound(
         fs.closeSync(wfd);
         wfd = undefined;
         guardCheck(options, to);
-        const remaining = fs.lstatSync(to);
+        const remaining = fs.lstatSync(to, { bigint: true });
         // Cleanup owns only the file opened by this operation, never a leaf
         // another in-process action installed while an async read was pending.
-        if (createdIdentity && remaining.dev === createdIdentity.dev && remaining.ino === createdIdentity.ino &&
-            remaining.birthtimeMs === createdIdentity.birthtimeMs) fs.unlinkSync(to);
+        if (remaining.dev === createdIdentity.dev && remaining.ino === createdIdentity.ino &&
+            remaining.birthtimeNs === createdIdentity.birthtimeNs) fs.unlinkSync(to);
       } catch (_cleanupError) { /* the caller records the real post-state */ }
       throw error;
     }
