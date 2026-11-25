@@ -77,6 +77,7 @@ describe('A9 unified desktop workbench contract', () => {
   const html = fs.readFileSync(path.join(productRoot, 'renderer/workbench.html'), 'utf8');
   const css = fs.readFileSync(path.join(productRoot, 'renderer/a9-workbench.css'), 'utf8');
   const script = fs.readFileSync(path.join(productRoot, 'renderer/a9-workbench.js'), 'utf8');
+  const defaultModeKeySource = script.slice(script.indexOf('  function defaultModeKey('), script.indexOf('  function canApplyDefaultMode('));
   // VM 切片必须带入生产依赖；不为测试的截取边界改写产品实现。
   // C1：OUTCOME_LABELS / clampText / 工具与时间线标签 / 计划与审批卡片已拆到 a9-card-renderers.js；
   // VM 切片按 workbench.html 的加载顺序带入该模块，并以其导出名绑定，不为切片改写产品实现。
@@ -439,10 +440,10 @@ describe('A9 unified desktop workbench contract', () => {
     const ready = { status: 'ready', mode: 'read_only', agentStatus: 'running',
       provider: { configured: true, probe: { classification: 'tool_calling' } } };
     const context: any = { root: { win7AgentComposerController: require('../../product/renderer/a9-composer-controller') }, renderQueue: () => {},
-      state: { snapshot: ready, running: true, queueUpdates: new Set() }, el: node,
+      state: { snapshot: ready, running: true, queueUpdates: new Set(), defaultModePending: new Set() }, el: node,
       text: (id: string, value: string) => { node(id).textContent = value; },
       SUPPORTED_MODES: new Set(['read_only', 'full_access']), activeManagedProcesses: () => [], runtimeDiagnostic: () => 'restricted' };
-    const source = script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function renderManagedProcesses('))
+    const source = defaultModeKeySource + script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function renderManagedProcesses('))
       + script.slice(script.indexOf('  function syncComposer('), script.indexOf('  function resizeComposer('));
     vm.runInNewContext(source + ';this.sync = syncComposer;this.sendable = canSubmit;', context);
     context.sync();
@@ -475,11 +476,12 @@ describe('A9 unified desktop workbench contract', () => {
     const ready = { status: 'ready', mode: 'full_access', agentStatus: 'idle', activeConversationId: 'c1',
       provider: { configured: true, probe: { classification: 'tool_calling' } } };
     const context: any = { root: { win7AgentComposerController: require('../../product/renderer/a9-composer-controller') }, renderQueue: () => {},
-      state: { snapshot: ready, running: false, activeConversationId: 'c1', draftTimer: null, queueUpdates: new Set() }, el: node,
+      state: { snapshot: ready, running: false, activeConversationId: 'c1', draftTimer: null, queueUpdates: new Set(),
+        defaultModePending: new Set() }, el: node,
       text: (id: string, value: string) => { node(id).textContent = value; }, a9: { saveDraft: jest.fn() }, resizeComposer: () => {},
       SUPPORTED_MODES: new Set(['read_only', 'full_access']), activeManagedProcesses: () => [], runtimeDiagnostic: () => 'restricted' };
     const next = (marker: string) => { const start = script.indexOf(marker); return script.slice(start, script.indexOf('\n  function ', start + marker.length) + 1); };
-    const source = script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function renderManagedProcesses('))
+    const source = defaultModeKeySource + script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function renderManagedProcesses('))
       + script.slice(script.indexOf('  function syncComposer('), script.indexOf('  function resizeComposer('))
       + next('  function hydrateDraft(')
       + script.slice(script.indexOf('  async function saveDraftNow('), script.indexOf('  function scheduleDraftSave('));

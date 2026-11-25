@@ -15,6 +15,12 @@
 负责人批准独立分支本地提交，以及 `a975-repair` 在已批准时段用 29 GB 上限交接未活动的 `a972dev` 锁。
 保留正在运行的 Alpha.10 和历史证据，实机验证使用隔离目录与零外部模型请求。
 
+2026-11-25 UTC 验证结果：开发机复现原权限提示与目录重定向的分类偏差，修复后相关测试合计 234 项通过。开发包绑定源码 `76d8327a…`、ZIP `113c088e…`、manifest `27a492dd…`。
+Win7 `DEV_CHANNEL` run `7cd2fb77…`：普通 `agent` / Session 1 / Medium 核验 4,570 个 manifest 文件并正常开窗退出。真实 NTFS junction 的两条拒绝路径均返回 `A9_TRANSFER_REPARSE`。
+旧 ACL 夹具在 Win7 拒绝枚举，仍允许已知子文件解析与读取。改后的 F-022 在解析接口定点注入 `EACCES`，取得 `PATH_IDENTITY_UNKNOWN`，健康对照可读。包内 Chromium 和 Preload 的可控 IPC 链路验证了权限未确认与已确认两种通知状态。
+实机收尾确认本轮进程、计划任务均为 0，锁未活动。原 Alpha.10 的四个进程保持运行。回收报告和绑定记录在主工作区 `outputs/a9-75-win7-followup/`。
+该次实机验证批次的 Windows Server 2022 CI 复跑、正式门 A/B、推送和发布均为 `NOT_PERFORMED`。
+
 本轮全项目体验与交互重构（2026-11-25 UTC，负责人任务书「复杂留给系统，不要留给用户」八条原则及“再次进行独立审核并合并到main”明确指令）：`APPROVED_FOR_IMPLEMENTATION`，实际分支 `t3/ux-interaction-overhaul`（合并 A9-75 主线 `a39d680` 并完成独立复审 P1/P2 修复）。
 交付 A9 工作台（`workbench.html`、`a9-workbench.js`、`a9-workbench.css`、`a9-card-renderers.js`、`a9-question-card.js`、`a9-composer-state.js`）的文案去黑话、检查器自动读取、行内/轻量提示、矢量图标、开闭动画、加载态、渐进式设置、图片输入按模型识别与首次工作区自动启用标准开发模式（[ADR-0362](../DECISIONS.md#adr-0362-全项目体验与交互重构复杂留给系统)，Accepted）。
 不改 Schema IPC、持久化格式、TrustedShell/Runner 与依赖；旧 A8 入口（`index.html`、`renderer.js`、`session-ui.js`、`a9-agent-panel.js`）仅用于历史 smoke，不在本轮修改范围。
