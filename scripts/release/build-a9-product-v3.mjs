@@ -33,6 +33,19 @@ const repositoryRoot = path.resolve(scriptDirectory, '..', '..');
 const RUNTIME_MODULES = ['core', 'gateway', 'git-adapter', 'runner', 'shell', 'state', 'workspace'];
 
 const RELEASE_PROFILES = {
+  'A9-ALPHA11-INPUTS-D013-V26-MANAGED': {
+    task: 'A9-76', candidate: 'WIN7-65', candidateTentative: true, batch2: true,
+    releaseId: 'WIN7-CODING-AGENT-A9-ALPHA11', version: '0.3.0-alpha.11',
+    taskBook: 'docs/tasks/A9_76_ALPHA11_RELEASE.md',
+    lockFile: 'a9-alpha11-input-lock.json', kitFile: 'A9_ALPHA11_VALIDATION_KIT.json',
+    validationDoc: 'A9_ALPHA11_WIN7_VALIDATION.md',
+    integrityCommand: 'RUN_A9_ALPHA11_INTEGRITY.cmd', smokeCommand: 'RUN_A9_ALPHA11_SMOKE.cmd',
+    reportCommand: 'RUN_A9_ALPHA11_REPORT_VERIFY.cmd',
+    integrityScript: 'a9-alpha11-package-integrity.cjs', reportScript: 'a9-alpha11-report.cjs',
+    smokeScript: 'a9-alpha11-smoke.cjs', fixturesScript: 'a9-alpha11-fixtures.cjs',
+    requestScript: 'a9-alpha11-desktop-request.cjs', controllerScript: 'a9-alpha11-desktop-controller.ps1',
+    driverFile: 'a9-alpha11-driver.cjs', evidenceDirectory: 'a9-alpha11-evidence',
+  },
   'A9-ALPHA10-INPUTS-D013-V26-MANAGED': {
     task: 'A9-73', candidate: 'WIN7-64', candidateTentative: true, batch2: true,
     releaseId: 'WIN7-CODING-AGENT-A9-ALPHA10', version: '0.3.0-alpha.10',
