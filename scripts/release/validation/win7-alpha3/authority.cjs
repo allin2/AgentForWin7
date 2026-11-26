@@ -10,6 +10,7 @@ const path = require('path');
 const denySet = require('./deny-set.cjs');
 
 const EXECUTION_KIND = 'WIN7_56_EXECUTION_BINDING';
+const EXECUTION_KINDS = Object.freeze([EXECUTION_KIND, 'WIN7_65_EXECUTION_BINDING']);
 const EVIDENCE_CLASSES = Object.freeze({
   DEV_CHANNEL: 'DEV_CHANNEL',
   FORMAL_GATE_A_EXECUTION: 'FORMAL_GATE_A_EXECUTION',
@@ -116,7 +117,7 @@ function validateEvidenceClass(value) {
 
 function validateExecutionBinding(value) {
   exactKeys(value, EXECUTION_BINDING_FIELDS, 'EXECUTION_BINDING_SCHEMA');
-  if (value.schema_version !== 1 || value.kind !== EXECUTION_KIND) reject('EXECUTION_BINDING_KIND');
+  if (value.schema_version !== 1 || !EXECUTION_KINDS.includes(value.kind)) reject('EXECUTION_BINDING_KIND');
   validateEvidenceClass(value.evidence_class);
   validateRunId(value.run_id);
   exactHash(value.formal_input_lock_sha256, 'EXECUTION_BINDING_LOCK');
@@ -276,6 +277,7 @@ function validateFormal(options) {
   assertBoundPath(options.executionBindingPath, payload.execution_binding.path, 'GATE_A_EXECUTION_BINDING_PATH_MISMATCH');
   if (sha256(bindingBytes) !== payload.execution_binding.sha256) reject('GATE_A_EXECUTION_BINDING_SHA256_MISMATCH');
   const binding = validateExecutionBinding(parseJson(bindingBytes, 'EXECUTION_BINDING_JSON_INVALID'));
+  if (binding.kind !== EXECUTION_KIND) reject('EXECUTION_BINDING_KIND');
   if (binding.evidence_class !== EVIDENCE_CLASSES.FORMAL_GATE_A_EXECUTION) reject('FORMAL_EXECUTION_BINDING_CLASS');
   if (binding.run_id !== payload.run_id) reject('FORMAL_RUN_ID_MISMATCH');
   if (binding.formal_input_lock_sha256 !== payload.formal_input_lock_sha256
@@ -335,6 +337,7 @@ function validateAndReserve(options) {
 
 module.exports = {
   EXECUTION_KIND,
+  EXECUTION_KINDS,
   EVIDENCE_CLASSES,
   PAYLOAD_FIELDS,
   RECEIPT_FIELDS,

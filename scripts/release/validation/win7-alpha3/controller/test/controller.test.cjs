@@ -193,6 +193,31 @@ test('binding rejects tampering, old CANDIDATE/release authority identity, stale
   assert.throws(() => gate.parseJSON('{"kind":1,"k\\u0069nd":2}'), /DUPLICATE_KEY/);
 });
 
+test('Alpha.11 preparation accepts WIN7-65 and rejects mismatched candidate bindings', () => {
+  const f = fixture();
+  const kind = 'WIN7_65_EXECUTION_BINDING';
+  const corrected = c.encode({ ...f.binding, kind });
+  assert.throws(() => target.verify(corrected, hash(corrected), f.ctx, now), /KIND/);
+
+  f.ctx.facts.builds[0].zip_top = 'Win7CodingAgent-0.3.0-alpha.11-win7-x64';
+  f.ctx.executionBindingSha256 = hash(corrected);
+  assert.equal(gate.validateExecution(corrected, f.ctx, 'FULL', now).authority.kind, kind);
+  assert.throws(() => target.verify(f.bytes, hash(f.bytes), f.ctx, now), /KIND/);
+  const options = localOptions(f);
+  f.ctx.window.expires_at_utc = '2026-10-30T13:00:00.000Z';
+  const boundInputs = inputOptions(f);
+  const correctedOptions = {
+    ...options, ...boundInputs, executionBindingBytes: corrected, lockHolder: 'a976-rehearsal',
+    developmentScope: { ...options.developmentScope, execution_inputs: boundInputs.inputBindings,
+      expires_at_utc: f.ctx.window.expires_at_utc, authorization: 'A9-76/ALPHA11-REHEARSAL' },
+  };
+  assert.equal(local.validate(f.ctx, correctedOptions).authority.execution_binding.kind, kind);
+  assert.throws(() => local.validate(f.ctx, {
+    ...correctedOptions, lockHolder: 'unrelated-holder',
+    developmentScope: { ...correctedOptions.developmentScope, authorization: 'A9-43/ENGINEERING_03-r2' },
+  }), /A976_OWNER_SCOPE/);
+});
+
 test('old W46 roots, traversal, ADS, prefix lookalikes and relay hosts are refused', () => {
   const f = fixture();
   for (const root of ['C:\\A9-W46\\run\\' + f.binding.run_id.slice(0, 8), f.ctx.descriptor.remote_root + '-other',

@@ -100,7 +100,7 @@ function presign(a, ctx, selectedPlan) {
   must(selectedPlan === 'FULL', 'FULL_REQUIRED');
   verifyPlan(ctx.budget.p1, ctx.budget);
   verifyRoots({ rehearsal: ctx.budget.p1 }, ctx.budget);
-  must(a.kind === 'WIN7_56_EXECUTION_BINDING', 'EXECUTION_BINDING_KIND');
+  must(a.kind === require('./target-binding.cjs').expectedKind(ctx), 'EXECUTION_BINDING_KIND');
   return { ok:true, stage:'binding', evidence_class:classification(ctx) };
 }
 function verifyPlan(r,b){

@@ -10,13 +10,26 @@ const plan=require('../../release/validation/win7-alpha3/version-plan.cjs');
 const fixture=require('./execution-binding-fixture.cjs');
 const base=require('../a9-42-office-journey.cjs');
 const journey=require('../journeys/lightweight.cjs');
-function make(){
+function make(kind = 'WIN7_56_EXECUTION_BINDING'){
   const binding=JSON.parse(fixture.bytes());
+  binding.kind = kind;
   const files=Object.fromEntries(plan.STAGES.map(s=>[s.id,
     (s.id==='batch2'?Object.keys(require('../../release/validation/win7-alpha3/controller/execution-tools.cjs').pins()):base.driverClosure(path.basename(s.entry)))
       .map(name=>({path:name,sha256:fixture.sha(name)}))]));
   return plan.create({binding,targetSession:2,runs:Object.fromEntries(plan.STAGES.map(s=>[s.id,crypto.randomUUID()])),files});
 }
+test('Alpha.11 version plan verifies the new binding across all stages', () => {
+  const p = make('WIN7_65_EXECUTION_BINDING');
+  assert.equal(plan.verify(p), p);
+  const legacyBinding = {
+    schema_version: 1, kind: 'WIN7_56_EXECUTION_BINDING', evidence_class: p.evidence_class,
+    run_id: p.stages[1].run_id, formal_input_lock_sha256: p.formal_input_lock_sha256,
+    approval_registry: p.approval_registry, candidate: p.candidate,
+    target: { machine_name: p.target.machine_name, account_sid: p.target.account_sid },
+  };
+  p.stages[1].execution_binding_sha256 = fixture.sha(JSON.stringify(legacyBinding, null, 2) + '\n');
+  assert.throws(() => plan.verify(p), /BINDING_SHA/);
+});
 test('version plan keeps the exact legacy matrix and requires every new stage in order',()=>{
   const p=make();assert.equal(plan.verify(p),p);assert.equal(p.legacy_cases.length,37);
   assert.equal(p.legacy_cases.flatMap(c=>c.assertions).length,67);
