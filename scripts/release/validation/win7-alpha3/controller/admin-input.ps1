@@ -1,7 +1,7 @@
 # Fixed PS2-compatible stdin contract. Canonical flat JSON only; no evaluation or PS3 JSON cmdlets.
 function Initialize-AdminInput([string]$text) {
   if ([Text.Encoding]::UTF8.GetByteCount($text) -gt 262144) { throw 'ADMIN_INPUT_BOUND' }
-  $pattern = '\A\{"schema_version":1,"step":"(?<step>R1|R2|R3|R3-state|R4|R5|R6|R7|R8)","phase":"(?<phase>[a-z0-9-]*)","run_id":"(?<id>[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})","session_id":(?<session>[1-9][0-9]{0,8}),"machine_name":"(?<machine>[A-Za-z0-9_-]{1,64})","account_sid":"(?<sid>S-1-5-21-[0-9-]+)","lock_holder":"(?<holder>[A-Za-z0-9_-]{1,64})","expires_at_utc":"(?<end>[0-9TZ:.\-]+)","phase_seconds":\[(?<seconds>[1-9][0-9]{0,4}(?:,[1-9][0-9]{0,4})*)\],"rows_base64":"(?<rows>(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?)","owned":(?<owned>true|false),"delete_phases":"(?<deletes>[a-z0-9,-]*)"\}\n\z'
+  $pattern = '\A\{"schema_version":1,"step":"(?<step>R1|R2|R3|R3-state|R4|R5|R6|R7|R8)","phase":"(?<phase>[a-z0-9-]*)","run_id":"(?<id>[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})","session_id":(?<session>[1-9][0-9]{0,8}),"machine_name":"(?<machine>[A-Za-z0-9_-]{1,64})","account_sid":"(?<sid>S-1-5-21-[0-9-]+)","target_ip":"(?<ip>192\.168\.1\.(?:4|9))","lock_holder":"(?<holder>[A-Za-z0-9_-]{1,64})","expires_at_utc":"(?<end>[0-9TZ:.\-]+)","phase_seconds":\[(?<seconds>[1-9][0-9]{0,4}(?:,[1-9][0-9]{0,4})*)\],"rows_base64":"(?<rows>(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?)","owned":(?<owned>true|false),"delete_phases":"(?<deletes>[a-z0-9,-]*)"\}\n\z'
   $m = [regex]::Match($text,$pattern)
   if (-not $m.Success) { throw 'ADMIN_INPUT_SCHEMA' }
   $script:AdminStep = $m.Groups['step'].Value; $script:AdminPhase = $m.Groups['phase'].Value
@@ -9,6 +9,7 @@ function Initialize-AdminInput([string]$text) {
   $script:BoundRoot = 'C:\A9-DEV\run\' + $script:BoundRunId.Substring(0,8)
   $script:BoundTaskPrefix = 'A9-DEV-' + $script:BoundRunId.Substring(0,8) + '-'
   $script:BoundMachine = $m.Groups['machine'].Value; $script:BoundSid = $m.Groups['sid'].Value
+  $script:BoundTargetIp = $m.Groups['ip'].Value
   $script:BoundSession = [int]$m.Groups['session'].Value; $script:BoundHolder = $m.Groups['holder'].Value
   $script:AdminRows = $m.Groups['rows'].Value; $script:AdminOwned = ($m.Groups['owned'].Value -ceq 'true')
   $script:AdminDeletes = $m.Groups['deletes'].Value

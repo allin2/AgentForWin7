@@ -399,7 +399,7 @@ function Trace([string]$event,[string]$data) {
       $os = @(Get-WmiObject Win32_OperatingSystem -ErrorAction Stop)
       if ($os.Count -ne 1 -or $os[0].BuildNumber -cne '7601' -or $os[0].Version -notmatch '^6\.1\.' -or $os[0].ServicePackMajorVersion -ne 1 -or $os[0].OSArchitecture -notmatch '64') { throw 'WIN7_SP1_X64_REQUIRED' }
       $addresses = @(Get-WmiObject Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=True' -ErrorAction Stop | ForEach-Object { $_.IPAddress })
-      if ($addresses -cnotcontains '192.168.1.9') { throw 'TARGET_IP_NOT_PRESENT' }
+      if ($addresses -cnotcontains $script:BoundTargetIp) { throw 'TARGET_IP_NOT_PRESENT' }
       Safe $root
       if (Test-Path -LiteralPath $root) { throw 'NEW_ROOT_EXISTS' }
       Safe 'C:\A9-DEV\LOCK'
@@ -460,7 +460,7 @@ function Trace([string]$event,[string]$data) {
       if ($tasks.Count -ne 0 -or $related.Count -ne 0) { throw 'PREEXISTING_RUN_TASK_OR_PROCESS' }
       $disks = @(Get-WmiObject Win32_LogicalDisk -Filter "DeviceID='C:'" -ErrorAction Stop)
       if ($disks.Count -ne 1 -or $null -eq $disks[0].FreeSpace) { throw 'FREE_SPACE_UNKNOWN' }
-      return ('{"ok":true,"kind":"R1_READ_ONLY","target_ip":"192.168.1.9","machine_name":' + (J ([Environment]::MachineName)) + ',"account_sid":' + (J $users[0].SID) + ',"build":"7601","sp1_x64":true,"session_id":' + $console + ',"console_active":true,"logonui_present":false,"run_root":' + (J $root) + ',"run_directory_exists":false,"channel_parent_exists":' + (B $channelExists) + ',"run_parent_exists":' + (B $runExists) + ',"ancestors_non_reparse":true,"channel_processes":0,"a9_dev_tasks":0,"lock_idle":true,"channel_used_bytes":' + $devUsed + ',"free_bytes":' + $disks[0].FreeSpace + ',"target_utc":' + (J ([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))) + '}')
+      return ('{"ok":true,"kind":"R1_READ_ONLY","target_ip":' + (J $script:BoundTargetIp) + ',"machine_name":' + (J ([Environment]::MachineName)) + ',"account_sid":' + (J $users[0].SID) + ',"build":"7601","sp1_x64":true,"session_id":' + $console + ',"console_active":true,"logonui_present":false,"run_root":' + (J $root) + ',"run_directory_exists":false,"channel_parent_exists":' + (B $channelExists) + ',"run_parent_exists":' + (B $runExists) + ',"ancestors_non_reparse":true,"channel_processes":0,"a9_dev_tasks":0,"lock_idle":true,"channel_used_bytes":' + $devUsed + ',"free_bytes":' + $disks[0].FreeSpace + ',"target_utc":' + (J ([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))) + '}')
   }
   try {
     if ([Environment]::MachineName -ine $script:BoundMachine) { throw 'MACHINE_NOT_BOUND' }

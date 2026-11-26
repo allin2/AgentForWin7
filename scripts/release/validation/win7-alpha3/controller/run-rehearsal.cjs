@@ -64,6 +64,7 @@ function adminBody(ctx,step,phase='',rows='',owned=false,deletes=[]) {
  need(/^[A-Za-z0-9_-]{1,64}$/.test(b.target_machine)&&/^S-1-5-21-[0-9-]+$/.test(b.target_sid),'ADMIN_IDENTITY');
  return Buffer.from(JSON.stringify({schema_version:1,step,phase,run_id:ctx.descriptor.run_id,
   session_id:b.p1.target_session_id,machine_name:b.target_machine,account_sid:b.target_sid,
+  target_ip:runContext.validate(ctx.descriptor).ssh_host,
   lock_holder:ctx.lockHolder,expires_at_utc:ctx.window.expires_at_utc,
   phase_seconds:p.dispatch.map(n=>p.seconds[n]),rows_base64:Buffer.from(rows).toString('base64'),
   owned,delete_phases:deletes.join(',')})+'\n','utf8');

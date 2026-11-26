@@ -26,8 +26,8 @@ function temp() {
 process.on('exit', () => {
   for (const dir of temporary) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } }
 });
-function fixture(evidenceClass = 'DEV_CHANNEL', id = crypto.randomUUID()) {
-  const d = c.descriptor(id, evidenceClass), roots = c.roots(d);
+function fixture(evidenceClass = 'DEV_CHANNEL', id = crypto.randomUUID(), sshHost) {
+  const d = c.descriptor(id, evidenceClass, sshHost), roots = c.roots(d);
   const budget = {
     run_id: id, new_remote_root: roots.run_root, ...Object.fromEntries(Object.entries(roots).filter(([k]) => /_root$/.test(k))),
     target_machine: 'TEST-ONLY-HOST', target_sid: 'S-1-5-21-1-2-3-1001',
@@ -517,6 +517,13 @@ test('fixed admin stdin grammar and code are shared; no embedded run data or PS3
   const raw=reader.split('\n').find(x=>x.trimStart().startsWith('$pattern = ')).trim().slice(12,-1);
   const regex=new RegExp(raw.replace('\\A','^').replace('\\z','(?![\\s\\S])'));
   const input=runner.adminBody(a.ctx,'R2').toString();assert.equal(regex.test(input),true);
+  const alternate = fixture('DEV_CHANNEL', crypto.randomUUID(), '192.168.1.4');
+  alternate.ctx.lockHolder = a.ctx.lockHolder;
+  const alternateInput = runner.adminBody(alternate.ctx, 'R1').toString();
+  assert.equal(JSON.parse(alternateInput).target_ip, '192.168.1.4');
+  assert.equal(regex.test(alternateInput), true);
+  assert.equal(regex.test(alternateInput.replace('192.168.1.4', '192.168.1.6')), false);
+  assert.throws(() => c.descriptor(crypto.randomUUID(), 'DEV_CHANNEL', '192.168.1.6'), /SSH_HOST/);
   assert.equal(regex.test(input+'Start-Process anything'),false);
   assert.equal(regex.test(input.replace('"schema_version":1','"schema_version":1,"schema_version":1')),false);
   const ps=runner.adminScript(a.ctx).toString();assert.doesNotMatch(ps,/ConvertFrom-Json|ConvertTo-Json|ForEach-Object\s+-Parallel|\[ordered\]/);
