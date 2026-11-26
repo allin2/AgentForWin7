@@ -69,6 +69,10 @@ function Assert-Writer {
   if ($rows.Count -ne 4 -or $rows[1] -cne $D['holder'] -or $rows[3] -cne $D['token']) { throw 'LOCK_NOT_OWNED' }
 }
 function Development-Root-Limit([string]$holder, [DateTime]$at) {
+  # A9-76 Alpha.11 rehearsal (OWNER_REHEARSAL_DECISION): 120-minute window, holder a976-rehearsal, 37 GB.
+  $a976Start = [DateTime]::Parse('2026-11-26T03:15:00.000Z').ToUniversalTime()
+  $a976End = [DateTime]::Parse('2026-11-26T05:15:00.000Z').ToUniversalTime()
+  if ($holder -ceq 'a976-rehearsal' -and $at -ge $a976Start -and $at -lt $a976End) { return [long]37000000000 }
   # A9-66/67 2026-11-13: owner-approved 25 GB DEV_CHANNEL window, exact holder.
   $a9667Start = [DateTime]::Parse('2026-11-13T11:00:00.000Z').ToUniversalTime()
   $a9667End = [DateTime]::Parse('2026-11-13T15:00:00.000Z').ToUniversalTime()

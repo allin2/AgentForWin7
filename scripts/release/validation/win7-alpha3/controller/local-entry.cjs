@@ -44,7 +44,8 @@ function check(ctx, options, reserve) {
   } else {
     authority.validateDevelopment(settings);
     const scope = settings.developmentScope;
-    need(scope && scope.schema_version === 1 && scope.authorization === 'A9-43/ENGINEERING_03-r2'
+    need(scope && scope.schema_version === 1 && (scope.authorization === 'A9-43/ENGINEERING_03-r2'
+      || scope.authorization === 'A9-76/ALPHA11-REHEARSAL')
       && scope.source_commit === ctx.facts.source_commit && scope.account_sid === ctx.budget.target_sid
       && scope.machine_name === ctx.budget.target_machine, 'DEV_SCOPE');
     need(now >= context.time(ctx.window.starts_at_utc, 'DEV_START') && now < context.time(ctx.window.expires_at_utc, 'DEV_END')

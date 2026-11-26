@@ -373,6 +373,10 @@ function runMigration(args,deps={}) {
   preflight_ssh:0,total_control_ssh:transport.counts.ssh,total_transport_sessions:transport.counts.ssh+transport.counts.sftp,formal_gate_a:false,formal_gate_b:false,automatic_retry:false,automatic_retry_scope:'PHASE_AND_CONTROL_SSH',sftp_resumptions:{upload:Math.max(0,transport.counts.upload-1),download:Math.max(0,transport.counts.download-1)},sftp_max_sessions_per_batch:3};write(path.join(where.out,'RUN_RESULT.json'),result);return result;
 }
 function channelCapacityLimit(ctx, at) {
+ // A9-76 Alpha.11 rehearsal (OWNER_REHEARSAL_DECISION): 120-minute window, holder a976-rehearsal, 37 GB.
+ const a9wStart=Date.parse(ctx.window&&ctx.window.starts_at_utc||0),a9wEnd=Date.parse(ctx.window&&ctx.window.expires_at_utc||0);
+ if(ctx.lockHolder==='a976-rehearsal'&&Number.isFinite(at)&&Number.isFinite(a9wStart)&&Number.isFinite(a9wEnd)
+  &&at>=a9wStart&&at<a9wEnd&&(a9wEnd-a9wStart)<=7200000)return 37000000000;
  const fifthStart=Date.parse('2026-10-31T01:16:21.000Z'),fifthEnd=Date.parse('2026-10-31T02:46:21.000Z');
  if(ctx.lockHolder==='a942-751c-7f41ca1c'&&Number.isFinite(at)&&at>=fifthStart&&at<fifthEnd
   &&Date.parse(ctx.window.expires_at_utc)<=fifthEnd)return 35000000000;
