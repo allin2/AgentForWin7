@@ -684,6 +684,7 @@ test('actual issue-request entry uses projected rehearsal and the same uploaded 
   const chainStub={verify:row=>row,waitFile:()=>({task:{pid:100},child:{pid:process.pid,ppid:process.ppid}})};
   const api={externalsNeeded:()=>['package_zip'],createRequest:input=>{
     assert.equal(input.target.account_name, b.target_machine + '\\agent');
+    assert.equal(input.ttlSeconds, b.p1.request_ttl_seconds);
     const originalName=path.win32.basename(input.externalFiles.package_zip.path);
     assert.throws(()=>packagedIntegrity.verifyZip(originalName,{},Buffer.alloc(0),[],{readFileSync(){throw Error('ZIP_READER_REACHED');}},[]),/^Error: ZIP_READER_REACHED$/);
     assert.equal(input.externalFiles.package_zip.path,zip);assert.equal(input.requestIndex,2);requestChecked=true;return input;
