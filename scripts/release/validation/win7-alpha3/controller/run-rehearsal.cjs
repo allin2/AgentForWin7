@@ -374,9 +374,10 @@ function runMigration(args,deps={}) {
 }
 function channelCapacityLimit(ctx, at) {
  // A9-76 Alpha.11 rehearsal (OWNER_REHEARSAL_DECISION): 120-minute window, holder a976-rehearsal, 37 GB.
- const a9wStart=Date.parse(ctx.window&&ctx.window.starts_at_utc||0),a9wEnd=Date.parse(ctx.window&&ctx.window.expires_at_utc||0);
- if(ctx.lockHolder==='a976-rehearsal'&&Number.isFinite(at)&&Number.isFinite(a9wStart)&&Number.isFinite(a9wEnd)
-  &&at>=a9wStart&&at<a9wEnd&&(a9wEnd-a9wStart)<=7200000)return 37000000000;
+ if(ctx.mode==='DEV_CHANNEL'&&ctx.lockHolder==='a976-rehearsal'){
+  const start=Date.parse(ctx.window?.starts_at_utc),end=Date.parse(ctx.window?.expires_at_utc);
+  if(end-start===7200000&&end<=Date.parse('2026-11-28T00:00:00Z')&&at>=start&&at<end)return 37000000000;
+ }
  const fifthStart=Date.parse('2026-10-31T01:16:21.000Z'),fifthEnd=Date.parse('2026-10-31T02:46:21.000Z');
  if(ctx.lockHolder==='a942-751c-7f41ca1c'&&Number.isFinite(at)&&at>=fifthStart&&at<fifthEnd
   &&Date.parse(ctx.window.expires_at_utc)<=fifthEnd)return 35000000000;

@@ -167,10 +167,12 @@ function extractFrozen(zipPath, scratchRoot, ctx) {
   must(needed.size === 0, 'ZIP_REQUIRED_ENTRY');
   const manifest = json(path.join(root, 'release-manifest.json'));
   must(sha(fs.readFileSync(path.join(root, 'release-manifest.json'))) === ctx.facts.builds[0].manifest_sha256, 'MANIFEST_HASH');
+  must(manifest.source_commit === ctx.facts.source_commit, 'MANIFEST_SOURCE_COMMIT');
   for (const name of ['validation/a9-batch2-package-integrity.cjs', 'validation/a9-batch2-fixtures.cjs', 'validation/a9-batch2-desktop-request.cjs', 'validation/a9-batch2-smoke.cjs']) {
     must(sha(fs.readFileSync(path.join(root, name))) === manifest.files.find(x => x.path === name).sha256, 'EXTRACT_HASH:' + name);
   }
   must(sha(fs.readFileSync(path.join(root, 'A9_BATCH2_VALIDATION_KIT.json'))) === ctx.facts.builds[0].kit_sha256, 'KIT_HASH');
+  must(json(path.join(root, 'A9_BATCH2_VALIDATION_KIT.json')).source_commit === ctx.facts.source_commit, 'KIT_SOURCE_COMMIT');
   const file = path.join(root, 'validation/a9-batch2-package-integrity.cjs');
   const mod = { exports: {} };
   vm.runInNewContext(fs.readFileSync(file, 'utf8') + '\nmodule.exports.verifyAuthority = verifyAuthority;\n',

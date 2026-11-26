@@ -392,3 +392,24 @@ test('A9-66/67 25 GB DEV_CHANNEL window grants only the approved holder/scope', 
  assert.throws(()=>checkCapacity(100e9,25e9,1,{holder,now:start}),/DISK_LIMIT/);
  assert.throws(()=>checkCapacity(50e9,0,1,{holder,now:start}),/DISK_LIMIT/);
 });
+
+test('A9-76 handover sends the approved holder and window and refuses out-of-window writes locally', async () => {
+  const start = '2026-11-26T03:00:00.000Z';
+  const env = { WIN7_DEV_HOLDER: 'a976-rehearsal', WIN7_A976_REHEARSAL_START: start };
+  assert.throws(() => configuration({ ...env, WIN7_DEV_HOLDER: 'other' }), /A976_WINDOW_INVALID/);
+  assert.throws(() => configuration({ ...env, WIN7_A976_REHEARSAL_START: '2026-11-27T23:00:00.000Z' }), /A976_WINDOW_INVALID/);
+  const fake = fakeTransport({ conflict: true });
+  const out = dir();
+  const script = path.join(out, 'handover.ps1');
+  fs.writeFileSync(script, '[void]0\n');
+  const channel = at => new DevChannel({ env, out, spawn: fake.spawn, now: () => new Date(at) });
+  await assert.rejects(channel(Date.parse(start) - 1).execute(['ps', script, '--steal']), /A976_WINDOW_INACTIVE/);
+  await assert.rejects(channel(Date.parse(start) + 7200000).execute(['ps', script, '--steal']), /A976_WINDOW_INACTIVE/);
+  await assert.rejects(channel(start).execute(['close']), /A976_COMMAND_OUTSIDE_SCOPE/);
+  assert.equal(fake.calls.length, 0);
+  await channel(start).execute(['ps', script, '--steal']);
+  assert.deepEqual(fake.calls.map(call => call.d.operation), ['acquire', 'ps', 'release']);
+  assert.equal(fake.calls[0].d.holder, 'a976-rehearsal');
+  assert.equal(fake.calls[0].d.a976_start, start);
+  assert.equal(fake.calls[0].d.steal, 'true');
+});

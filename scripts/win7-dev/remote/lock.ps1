@@ -2,19 +2,39 @@
 if ($D['operation'] -eq 'acquire') {
   if ($D['command'] -ne 'close' -and $D['command'] -ne 'stop') { Assert-Active }
   [void](Safe $Root)
-  if (-not [IO.Directory]::Exists($Root)) { Make-Dir $Root }
+  if (-not [IO.Directory]::Exists($Root)) {
+    if ($D['holder'] -ceq 'a976-rehearsal') { throw 'TAKEOVER_ROOT_MISSING' }
+    Make-Dir $Root
+  }
   $file = Safe ($Root + '\LOCK')
-  $stream = [IO.File]::Open($file,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+  $a976Handover = $D['holder'] -ceq 'a976-rehearsal' -and $D['steal'] -ceq 'true'
+  $openMode = [IO.FileMode]::OpenOrCreate
+  if ($a976Handover) {
+    Assert-Active
+    if ($D['command'] -cne 'ps') { throw 'TAKEOVER_SCOPE_INVALID' }
+    $openMode = [IO.FileMode]::Open
+  }
+  $stream = [IO.File]::Open($file,$openMode,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
   try {
     if ($stream.Length -gt 4096) { throw 'LOCK_FORMAT_UNKNOWN' }
     $bytes = New-Object byte[] ([int]$stream.Length)
     $read = $stream.Read($bytes,0,$bytes.Length)
     if ($read -ne $bytes.Length) { throw 'LOCK_READ_FAILED' }
+    if ($a976Handover -and $bytes.Length -eq 0) { throw 'LOCK_FORMAT_UNKNOWN' }
     if ($bytes.Length -gt 0) {
       # ReadAllLines accepts CRLF and LF; acquisition/release must accept the same delimiters.
       # Keep the trailing empty token when an invocation has released its lease.
       $raw = $Utf8.GetString($bytes); $rawRows = $raw.Replace("`r`n","`n").Split("`n")
       if ($rawRows.Length -ne 5 -or $rawRows[0] -ne '1') { throw 'LOCK_FORMAT_UNKNOWN' }
+      if ($a976Handover) {
+        if ($rawRows[1] -cne 'a9staging-real' -or $rawRows[3] -cne '' -or $rawRows[4] -cne '') { throw 'LOCK_CONFLICT' }
+        $related = @(Get-WmiObject Win32_Process -ErrorAction Stop | Where-Object {
+          ($_.ExecutablePath -and $_.ExecutablePath.StartsWith(($Root + '\'),[StringComparison]::OrdinalIgnoreCase)) -or
+          ($_.CommandLine -and $_.CommandLine.IndexOf(($Root + '\'),[StringComparison]::OrdinalIgnoreCase) -ge 0)
+        })
+        if ($related.Count -ne 0 -or @(Dev-Tasks).Count -ne 0 -or [IO.File]::Exists((Safe ($Root + '\.channel\extraction-active')))) { throw 'TAKEOVER_LIFECYCLE_CHANGED' }
+        Assert-Active
+      }
       if ($D['holder'] -ceq 'a944-0f817a86' -and $D['steal'] -eq 'true') {
         # A9-44 §9.9 approves only the observed inactive historical holder.
         $a944Now = [DateTime]::UtcNow

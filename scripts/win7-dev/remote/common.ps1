@@ -52,7 +52,15 @@ function Assert-Identity {
   $users = @(Get-WmiObject Win32_UserAccount -Filter "LocalAccount=True AND Name='agent'" -ErrorAction Stop)
   if ($users.Count -ne 1 -or $users[0].SID -cne $AgentSid) { throw 'AGENT_SID_NOT_BOUND' }
 }
+function A976-WindowActive([DateTime]$at) {
+  $text = [string]$D['a976_start']
+  if ($text -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$') { return $false }
+  $start = [DateTime]::ParseExact($text,'yyyy-MM-ddTHH:mm:ss.fffZ',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]'AssumeUniversal,AdjustToUniversal')
+  $end = $start.AddMinutes(120)
+  return ($at -ge $start -and $at -lt $end -and $end -le [DateTime]::Parse('2026-11-28T00:00:00Z').ToUniversalTime())
+}
 function Assert-Active {
+  if ($D['holder'] -ceq 'a976-rehearsal' -and -not (A976-WindowActive ([DateTime]::UtcNow))) { throw 'A976_WINDOW_INACTIVE' }
   $expiry = [DateTime]::Parse('2026-11-28T00:00:00Z'); $expiry = $expiry.ToUniversalTime()
   if ([DateTime]::UtcNow -ge $expiry) { throw 'AUTHORIZATION_EXPIRED' }
 }
@@ -69,10 +77,7 @@ function Assert-Writer {
   if ($rows.Count -ne 4 -or $rows[1] -cne $D['holder'] -or $rows[3] -cne $D['token']) { throw 'LOCK_NOT_OWNED' }
 }
 function Development-Root-Limit([string]$holder, [DateTime]$at) {
-  # A9-76 Alpha.11 rehearsal (OWNER_REHEARSAL_DECISION): 120-minute window, holder a976-rehearsal, 37 GB.
-  $a976Start = [DateTime]::Parse('2026-11-26T03:15:00.000Z').ToUniversalTime()
-  $a976End = [DateTime]::Parse('2026-11-26T05:15:00.000Z').ToUniversalTime()
-  if ($holder -ceq 'a976-rehearsal' -and $at -ge $a976Start -and $at -lt $a976End) { return [long]37000000000 }
+  if ($holder -ceq 'a976-rehearsal' -and (A976-WindowActive $at)) { return [long]37000000000 }
   # A9-66/67 2026-11-13: owner-approved 25 GB DEV_CHANNEL window, exact holder.
   $a9667Start = [DateTime]::Parse('2026-11-13T11:00:00.000Z').ToUniversalTime()
   $a9667End = [DateTime]::Parse('2026-11-13T15:00:00.000Z').ToUniversalTime()

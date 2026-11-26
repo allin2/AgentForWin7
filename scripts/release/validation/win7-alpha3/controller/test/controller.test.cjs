@@ -747,3 +747,17 @@ test('fifth-window projected capacity remains holder and deadline bound', () => 
  assert.equal(run.channelCapacityLimit({...ctx,lockHolder:'other'},start),20000000000);
  assert.equal(run.channelCapacityLimit({...ctx,window:{expires_at_utc:new Date(end+1).toISOString()}},start),20000000000);
 });
+
+test('A9-76 capacity applies only to its development holder and exact two-hour window', () => {
+ const start=Date.parse('2026-11-26T03:00:00.000Z'),end=start+7200000;
+ const ctx={mode:'DEV_CHANNEL',lockHolder:'a976-rehearsal',
+  window:{starts_at_utc:new Date(start).toISOString(),expires_at_utc:new Date(end).toISOString()}};
+ const limit=require('../run-rehearsal.cjs').channelCapacityLimit;
+ assert.equal(limit(ctx,start),37000000000);
+ assert.equal(limit(ctx,end-1),37000000000);
+ assert.equal(limit(ctx,start-1),20000000000);
+ assert.equal(limit(ctx,end),20000000000);
+ assert.equal(limit({...ctx,mode:'FORMAL_GATE_A'},start),20000000000);
+ assert.equal(limit({...ctx,lockHolder:'other'},start),20000000000);
+ assert.equal(limit({...ctx,window:{...ctx.window,expires_at_utc:new Date(end+1).toISOString()}},start),20000000000);
+});
