@@ -10,6 +10,9 @@ test('alpha.11 binds WIN7-65 while preserving the approved native inputs', () =>
   assert.equal(profile.task, 'A9-76');
   assert.equal(profile.candidate, 'WIN7-65');
   assert.equal(profile.version, '0.3.0-alpha.11');
+  assert.equal(profile.sourceLockFile, 'a9-alpha11-input-lock.json');
+  assert.equal(profile.lockFile, 'a9-batch2-input-lock.json');
+  assert.equal(profile.kitFile, 'A9_BATCH2_VALIDATION_KIT.json');
   assert.equal(packageApplicationName(profile), 'win7-coding-agent-a9-alpha11');
   assert.deepEqual(lock.inputs, alpha4Lock.inputs);
   assert.deepEqual(lock.runtime_profiles, alpha4Lock.runtime_profiles);
