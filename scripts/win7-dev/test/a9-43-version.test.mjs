@@ -45,7 +45,7 @@ test('the new text journey crosses actual Runtime, Gateway, Workspace and SQLite
     runtime.setMode('full_access');
     await runtime.configureProvider({baseUrl:url,model:'a943-text-fixture',skipProbe:true,imageInputEnabled:false});
     const result=await runtime.submitTurn('a943:tools:off');
-    assert.ok(['completed','completed_with_warnings'].includes(result.result?.outcome),JSON.stringify(result));
+    assert.ok(['completed','completed_with_warnings'].includes(result.result?.outcome), JSON.stringify({ result, fixtureErrors: server.state.errors }));
     assert.equal(server.state.errors.length,0,server.state.errors.join(','));
     assert.equal(server.state.lightweight?.done,true);
     assert.equal(server.state.lightweight.results.length,6);
