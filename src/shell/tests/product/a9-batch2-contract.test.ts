@@ -107,10 +107,16 @@ describe('ADR-0260 driver managed-process refresh', () => {
     ts.forEachChild(node, visit);
   };
   visit(tree);
-  function harness(statuses: string[] = ['exited'], failure?: string, blocked = false) {
+  function harness(statuses: string[] = ['exited'], failure?: string, blocked = false, picker?: 'opened' | 'ambiguous') {
     let now = 0; let snapshotIndex = 0; let activeId = 'before';
     const order: string[] = []; const out = jest.fn();
-    const create = { disabled: true, click: jest.fn(() => { order.push('click'); activeId = 'after'; }) };
+    const other = { dataset: { value: '__default__' }, disabled: false, click: jest.fn() };
+    const selected = { dataset: { value: 'ws-fixture' }, disabled: false, click: jest.fn(() => { activeId = 'after'; }) };
+    const dialog = { open: false, hidden: false, querySelectorAll: () => picker === 'ambiguous' ? [selected, selected] : [other, selected] };
+    const create = { disabled: true, click: jest.fn(() => {
+      order.push('click');
+      if (picker) dialog.open = true; else activeId = 'after';
+    }) };
     const stop = { hidden: false, click: jest.fn() };
     const refreshSnapshot = jest.fn(async () => {
       order.push('refresh'); await Promise.resolve();
@@ -123,16 +129,18 @@ describe('ADR-0260 driver managed-process refresh', () => {
     const exec = jest.fn(async (code: string) => {
       if (failure === 'exec') throw new Error('renderer execution failed');
       return vm.runInNewContext(code, { window: { win7AgentA9Workbench: { refreshSnapshot } },
-        document: { getElementById: (id: string) => id === 'conversation-new' ? create : stop } });
+        document: { getElementById: (id: string) => id === 'conversation-new' ? create : id === 'conversation-new-dialog' ? dialog : stop } });
     });
     const writeJson = jest.fn(); const driverProcess = { exitCode: 1 }; const quit = jest.fn();
     const box: any = { exec, out, Date: { now: () => now }, env: {}, MODE: 'TEST_ONLY', ownsExit: false, p2Case: false,
       results: [], evidenceIndex: [], ipcLog: [], dialogLog: [], startedAt: 0, resultFile: 'TEST_ONLY', driverExitCode: 1,
       writeJson, process: driverProcess, app: { quit },
       sleep: jest.fn(async (ms: number) => { now += ms; }), conversationId: async () => activeId,
-      snapshot: jest.fn(async () => ({ managedProcesses: [{ lastProbeStatus: statuses[Math.min(snapshotIndex++, statuses.length - 1)] }] })) };
+      snapshot: jest.fn(async () => ({ scope: { workspaceId: 'ws-fixture' },
+        managedProcesses: [{ lastProbeStatus: statuses[Math.min(snapshotIndex++, statuses.length - 1)] }] })) };
     vm.runInNewContext(`${declarations.join('\n')}\n${Object.values(functions).join('\n')}\nthis.api = { newConversation, stopAllManaged, finish };`, box);
-    return { ...box.api, out, refreshSnapshot, create, stop, order, exec, writeJson, driverProcess, quit, snapshot: box.snapshot, sleep: box.sleep, time: () => now };
+    return { ...box.api, out, refreshSnapshot, create, stop, order, exec, writeJson, driverProcess, quit, selected, other,
+      snapshot: box.snapshot, sleep: box.sleep, time: () => now };
   }
   test.each([['exited'], ['running', 'starting', 'exited']])('stopAllManaged refreshes once before returning after %j', async (...statuses: string[]) => {
     const run = harness(statuses);
@@ -148,6 +156,19 @@ describe('ADR-0260 driver managed-process refresh', () => {
     expect(run.order).toEqual(['refresh', 'refreshed', 'click']);
     expect(run.refreshSnapshot).toHaveBeenCalledTimes(1); expect(run.refreshSnapshot).toHaveBeenCalledWith();
     expect(run.create.click).toHaveBeenCalledTimes(1); expect(run.out).not.toHaveBeenCalled();
+  });
+  test('newConversation selects the active workspace when the picker opens', async () => {
+    const run = harness(['exited'], undefined, false, 'opened');
+    expect(await run.newConversation()).toBe('after');
+    expect(run.create.click).toHaveBeenCalledTimes(1);
+    expect(run.selected.click).toHaveBeenCalledTimes(1);
+    expect(run.other.click).not.toHaveBeenCalled();
+  });
+  test('newConversation will not choose an ambiguous picker entry or reopen the picker', async () => {
+    const run = harness(['exited'], undefined, false, 'ambiguous');
+    await expect(run.newConversation()).rejects.toThrow('A9_BATCH2_DRIVER_WORKSPACE_PICKER_ENTRY');
+    expect(run.create.click).toHaveBeenCalledTimes(1);
+    expect(run.selected.click).not.toHaveBeenCalled();
   });
   describe.each(['stopAllManaged', 'newConversation'])('%s', (operation) => {
     test.each(['throw', 'null', 'undefined', 'long', 'exec'])('a %s refresh failure writes bounded evidence and stops the driver', async (failure) => {

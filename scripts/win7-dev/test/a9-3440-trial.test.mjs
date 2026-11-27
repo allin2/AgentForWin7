@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import vm from 'node:vm';
 
 const require = createRequire(import.meta.url);
 const trial = require('../a9-3440-trial.cjs');
@@ -15,6 +16,26 @@ const root = { pid: 10, parent: 1, created: stamp, image: 'C:\\A9-DEV\\electron.
 const child = { ...root, pid: 11, parent: 10, created: '20261028010001.000000-420', image: 'C:\\A9-DEV\\cmd.exe', name: 'cmd.exe' };
 const sgtool = { ...child, image: 'C:\\Program Files (x86)\\SogouInput\\16.7.0.4673\\SGTool.exe',
   imageSource: 'executable_path', name: 'SGTool.exe' };
+
+test('the portable and recovery UI helper selects only the active workspace', async () => {
+  const clicks = [];
+  const picker = { open: false, hidden: false, querySelectorAll: () => [
+    { id: 'conversation-workspace-option-0', dataset: { value: '__default__' } },
+    { id: 'conversation-workspace-option-2', dataset: { value: 'active' }, disabled: false },
+  ] };
+  const window = { win7Agent: { a9: { activateWorkspace() { assert.fail('must use the visible UI control'); } } } };
+  const evaluate = code => vm.runInNewContext(code, { window, document: { getElementById: () => picker } });
+  const click = async selector => {
+    clicks.push(selector);
+    if (selector === '#conversation-new') picker.open = true;
+  };
+  await trial.createConversationInWorkspace(evaluate, click, 'active');
+  assert.deepEqual(clicks, ['#conversation-new', '#conversation-workspace-option-2']);
+  delete window.win7Agent.a9.activateWorkspace;
+  clicks.length = 0;
+  await trial.createConversationInWorkspace(evaluate, click);
+  assert.deepEqual(clicks, ['#conversation-new']);
+});
 
 test('observed process instances require identity and never turn query failure into absence', () => {
   assert.throws(() => trial.parseProcesses(''), /PROCESS_QUERY_EMPTY/);

@@ -1611,10 +1611,23 @@ async function runDriver() {
     let clickError = null;
     // The page can still show the last busy state after a fast Turn has ended. Wait for the real control; never bypass it or click twice.
     await refreshWorkbenchSnapshot('newConversation');
+    const workspaceId = (await snapshot()).scope?.workspaceId || null;
     return waitFor(async () => {
       if (clickError) throw clickError;
       if (!clicked) {
-        try { clicked = await exec('(() => { const b = document.getElementById("conversation-new"); if (!b || b.disabled) return false; b.click(); return true; })()'); }
+        try { clicked = await exec(`(() => {
+          const button = document.getElementById('conversation-new');
+          if (!button || button.disabled) return false;
+          button.click();
+          const picker = document.getElementById('conversation-new-dialog');
+          if (picker && picker.open && !picker.hidden) {
+            const workspace = ${JSON.stringify(workspaceId)};
+            const options = Array.from(picker.querySelectorAll('.project-picker-item')).filter(item => item.dataset.value === workspace);
+            if (!workspace || options.length !== 1 || options[0].disabled) throw new Error('A9_BATCH2_DRIVER_WORKSPACE_PICKER_ENTRY');
+            options[0].click();
+          }
+          return true;
+        })()`); }
         catch (error) { clickError = error || new Error('A9_BATCH2_DRIVER_CONVERSATION_CLICK_UNCONFIRMED'); throw clickError; }
       }
       if (!clicked) return null;
