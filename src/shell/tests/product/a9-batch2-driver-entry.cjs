@@ -56,7 +56,7 @@ function evaluateContinuationSchema(observations, requests) {
     const [conversationId, taskId, interruptedTurnId, recoveryRevision] = item.args;
     const expected = continuationRequestFacts({ schemaVersion: 7, payload: { conversationId, taskId, interruptedTurnId, recoveryRevision } });
     return response.id === item.id && response.ok === false && response.code === 'A9_PAYLOAD_INVALID'
-      && request.action === 'a9.task.continue' && request.schema_version === 7 && request.ok === false && request.error === 'A9_PAYLOAD_INVALID'
+      && request.action === 'a9.task.continue' && (request.schema_version === 7 || request.schema_version === 9) && request.ok === false && request.error === 'A9_PAYLOAD_INVALID'
       && JSON.stringify(request.payload_keys) === JSON.stringify(['conversationId', 'interruptedTurnId', 'recoveryRevision', 'taskId'])
       && request.payload_sha256 === expected.payload_sha256;
   });
@@ -1397,8 +1397,19 @@ async function runDriver() {
 
   // ---- Product facts ------------------------------------------------------------------------------------------------
   const snapshot = async () => { const r = await exec('window.win7Agent.a9.snapshot()'); if (!r || !r.ok) throw new Error(`SNAPSHOT_FAILED:${JSON.stringify(r && r.error)}`); return r.snapshot; };
-  const events = async (conversationId, limit = 1000, extra = {}) => {
-    const r = await exec(`window.win7Agent.a9.queryEvents(${JSON.stringify({ conversationId, limit, ...extra })})`);
+  const currentScope = async () => {
+    const scope = (await snapshot()).scope;
+    if (!scope || !scope.workspaceId) throw new Error('A9_DRIVER_SCOPE_UNAVAILABLE');
+    return scope;
+  };
+  const scopedA9 = async (callExpression) => exec(`window.win7Agent.a9.forScope(${JSON.stringify(await currentScope())}).${callExpression}`);
+  const events = async (conversationId, limit = 1000, extra = {}, boundScope) => {
+    // ADR-0114 有界事件查询：产品要求 scope 绑定（ipc 全局门禁对非 SNAPSHOT 动作
+    // 强制 schemaVersion 9 + scope）。驱动用 snapshot 的当前 scope 绑定，保留产品
+    // 对跨会话读取的拒绝（runtime 抛 A9_EVENTS_CONVERSATION_MISMATCH）。
+    const scope = boundScope ?? (await snapshot()).scope;
+    if (!scope || !scope.workspaceId) throw new Error('EVENTS_SCOPE_UNAVAILABLE');
+    const r = await exec(`window.win7Agent.a9.forScope(${JSON.stringify(scope)}).queryEvents(${JSON.stringify({ conversationId, limit, ...extra })})`);
     if (!r || !r.ok) throw new Error(`EVENTS_FAILED:${JSON.stringify(r && r.error)}`);
     return r;
   };
@@ -1668,7 +1679,7 @@ async function runDriver() {
     } catch (error) {
       if (!/^A9_BATCH2_DRIVER_CONVERSATION_(NOT_LISTED|TITLE_NOT_UNIQUE):/.test(String(error && error.message))) throw error;
     }
-    await exec(`window.win7Agent.a9.activateConversation(${JSON.stringify(id)})`);
+    await scopedA9(`activateConversation(${JSON.stringify(id)})`);
     await waitFor(async () => (await conversationId()) === id, 20000, 'activate conversation');
     return { method: 'bridge' };
   }
@@ -1814,7 +1825,10 @@ async function runDriver() {
     return reply.result;
   };
   const oldApprovalResult = async (pre) => approvalRefreshResult(await exec(`(async () => {
-    const result = await window.win7Agent.a9.resumeApproval(${JSON.stringify(pre.approval.approvalId)}, 'approved', ${JSON.stringify(pre.approval.bindingDigest)}, ${JSON.stringify(pre.conversationId)}, ${JSON.stringify(pre.taskId)}, ${JSON.stringify(pre.turnId)});
+    const snap = await window.win7Agent.a9.snapshot();
+    const scope = snap && snap.ok && snap.snapshot && snap.snapshot.scope;
+    if (!scope || !scope.workspaceId) throw new Error('A9_DRIVER_SCOPE_UNAVAILABLE');
+    const result = await window.win7Agent.a9.forScope(scope).resumeApproval(${JSON.stringify(pre.approval.approvalId)}, 'approved', ${JSON.stringify(pre.approval.bindingDigest)}, ${JSON.stringify(pre.conversationId)}, ${JSON.stringify(pre.taskId)}, ${JSON.stringify(pre.turnId)});
     try {
       const snapshot = await window.win7AgentA9Workbench.refreshSnapshot();
       if (!snapshot) throw new Error('A9_BATCH2_DRIVER_APPROVAL_REFRESH_EMPTY');
@@ -1940,7 +1954,7 @@ async function runDriver() {
     const convEvents = (await events(pre.conversationId, 1000)).events;
     const requested = convEvents.filter((e) => e.eventType === 'task_continue_requested' && eventData(e).taskId === pre.taskId);
     const newTurnId = requested.length ? requested[requested.length - 1].turnId : null;
-    const dup = await exec(`window.win7Agent.a9.continueTask(${JSON.stringify(pre.conversationId)}, ${JSON.stringify(pre.taskId)}, ${JSON.stringify(pre.turnId)}, ${JSON.stringify(facts.recovery.recoveryRevision)})`);
+    const dup = await scopedA9(`continueTask(${JSON.stringify(pre.conversationId)}, ${JSON.stringify(pre.taskId)}, ${JSON.stringify(pre.turnId)}, ${JSON.stringify(facts.recovery.recoveryRevision)})`);
     const afterDup = await counters();
     const newTurnRow = newTurnId ? dbAll('SELECT task_id FROM a9_turns WHERE turn_id = ?', newTurnId)[0] : null;
     out('05-turn-dedup.json', { clicked, new_turn_id: newTurnId, linked_task: newTurnRow ? newTurnRow.task_id : null, requested_events: requested.length, duplicate_result: dup, counters_held: heldCounters, counters_after_duplicate: afterDup, focus });
@@ -1959,7 +1973,7 @@ async function runDriver() {
     const firstLine = lines[0] || {};
     const unknownCount = Array.isArray(facts.recovery.unknownResults) ? facts.recovery.unknownResults.length : null;
     const factsDelivered = firstLine.recovery_unknown_count === unknownCount && unknownCount !== null;
-    const approvalDead = resume && resume.ok === false && fileStillThere;
+    const approvalDead = resume?.ok === false && resume.error?.code === 'A9_APPROVAL_UNKNOWN' && fileStillThere;
     // Stop on a continuation turn that did not finish leaves the task retryable: the product writes task, turn and run as
     // `interrupted` (persistTurnResult, retryable continuation) and shows a new enabled card; only `interrupted` is accepted.
     const afterTask = Array.isArray(idle.recoveryTasks) ? idle.recoveryTasks.find((item) => item.taskId === pre.taskId) || null : null;
@@ -2384,7 +2398,7 @@ async function runDriver() {
       try { insertInterruptedTask(db, conv, taskId, oldTurn); } finally { db.close(); }
       const recovery = await waitFor(() => findRecovery(taskId), 20000, 'injected recovery fact');
       note.recovery = { canContinue: recovery.canContinue, blockedReason: recovery.blockedReason || null, interruptedTurnId: recovery.interruptedTurnId };
-      const attempt = (identity) => exec(`window.win7Agent.a9.continueTask(${JSON.stringify(identity.conversationId)}, ${JSON.stringify(taskId)}, ${JSON.stringify(recovery.interruptedTurnId)}, ${JSON.stringify(identity.recoveryRevision)})`);
+      const attempt = (identity) => scopedA9(`continueTask(${JSON.stringify(identity.conversationId)}, ${JSON.stringify(taskId)}, ${JSON.stringify(recovery.interruptedTurnId)}, ${JSON.stringify(identity.recoveryRevision)})`);
       const measured = async (identity) => {
         const c0 = await counters(); const e0 = (await continueEventsFor(conv, taskId)).length;
         const result = await attempt(identity);
@@ -2493,7 +2507,7 @@ async function runDriver() {
       const card = await cardInfo();
       const c0 = await counters();
       const events0 = (await continueEventsFor(pre.conversationId, pre.taskId)).length;
-      const result = await exec(`window.win7Agent.a9.continueTask(${JSON.stringify(recovery.conversationId)}, ${JSON.stringify(pre.taskId)}, ${JSON.stringify(recovery.interruptedTurnId)}, ${JSON.stringify(recovery.recoveryRevision)})`);
+      const result = await scopedA9(`continueTask(${JSON.stringify(recovery.conversationId)}, ${JSON.stringify(pre.taskId)}, ${JSON.stringify(recovery.interruptedTurnId)}, ${JSON.stringify(recovery.recoveryRevision)})`);
       const c1 = await counters();
       const events1 = await continueEventsFor(pre.conversationId, pre.taskId);
       note.recovery = { canContinue: recovery.canContinue, blockedReason: recovery.blockedReason || null };
@@ -2530,8 +2544,9 @@ async function runDriver() {
     const verdict = summarizeSubs(subs);
     out('cont03-approval-unknown.json', { approval_part: approvalPart, unknown_results: unknownResults, first_request_unknown_count: first.recovery_unknown_count,
       guard_subs: subs, guards_note: guards && guards.note, mode_note: modePart && modePart.note });
-    record('B2-CONT-03-APPROVAL-UNKNOWN-EFFECTS', 1, approvalPart.old_approval_ok === false && approvalPart.file_still_exists && delivered ? 'PASS' : 'FAIL',
-      `old_approval_ok=${approvalPart.old_approval_ok}; file_still_exists=${approvalPart.file_still_exists}; unknown_results=${unknownResults && unknownResults.length}; first_request_unknown_count=${first.recovery_unknown_count}; (write/edit/delete effects: only Shell reachable)`);
+    record('B2-CONT-03-APPROVAL-UNKNOWN-EFFECTS', 1, approvalPart.old_approval_ok === false && approvalPart.old_approval_error === 'A9_APPROVAL_UNKNOWN'
+      && approvalPart.file_still_exists && delivered ? 'PASS' : 'FAIL',
+      `old_approval_ok=${approvalPart.old_approval_ok}; old_approval_error=${approvalPart.old_approval_error}; file_still_exists=${approvalPart.file_still_exists}; unknown_results=${unknownResults && unknownResults.length}; first_request_unknown_count=${first.recovery_unknown_count}; (write/edit/delete effects: only Shell reachable)`);
     record('B2-CONT-03-APPROVAL-UNKNOWN-EFFECTS', 2, verdict.status, `${verdict.text}; (residue and the owned process use database-injected facts; mode diagnostics uses a truncated mode settings file)`);
   }
 
@@ -2744,7 +2759,7 @@ async function runDriver() {
     const ipcStart = ipcLog.length;
     const observations = [];
     for (const item of continuationSchemaCases()) {
-      const response = await exec(`window.win7Agent.a9.continueTask(...${JSON.stringify(item.args)})`);
+      const response = await scopedA9(`continueTask(...${JSON.stringify(item.args)})`);
       observations.push({ ...item, ok: response && response.ok, code: response && response.error && response.error.code });
     }
     const after = { database: databaseFacts(), provider: await counters(), workspace: supplementalWorkspaceFacts(workspaceRoot) };
@@ -2782,7 +2797,10 @@ async function runDriver() {
     return { turnId: ended.turnId, ended, data: eventData(ended), events: proof.events.filter((e) => e.turnId === ended.turnId), dom: proof.dom };
   }
   const approvalReply = async (p, decision, overrides = {}) => approvalRefreshResult(await exec(`(async () => {
-    const result = await window.win7Agent.a9.resumeApproval(${JSON.stringify(p.approvalId)},${JSON.stringify(decision)},${JSON.stringify(overrides.digest || p.bindingDigest)},${JSON.stringify(overrides.conversation || p.conversationId)},${JSON.stringify(p.taskId)},${JSON.stringify(p.turnId)});
+    const snap = await window.win7Agent.a9.snapshot();
+    const scope = snap && snap.ok && snap.snapshot && snap.snapshot.scope;
+    if (!scope || !scope.workspaceId) throw new Error('A9_DRIVER_SCOPE_UNAVAILABLE');
+    const result = await window.win7Agent.a9.forScope(scope).resumeApproval(${JSON.stringify(p.approvalId)},${JSON.stringify(decision)},${JSON.stringify(overrides.digest || p.bindingDigest)},${JSON.stringify(overrides.conversation || p.conversationId)},${JSON.stringify(p.taskId)},${JSON.stringify(p.turnId)});
     try {
       const snapshot = await window.win7AgentA9Workbench.refreshSnapshot();
       if (!snapshot) throw new Error('A9_BATCH2_DRIVER_APPROVAL_REFRESH_EMPTY');
@@ -2915,7 +2933,7 @@ async function runDriver() {
       unpushed_before: localBefore.unpushed, unpushed_after: localAfter.unpushed });
     supplementAssert('m1-policy-git', 1, denials.ok, { forms, entry_alternation: 'shell/start_process', origin: { main_before_forms: env.A9_ALPHA2_ORIGIN_MAIN, refs_before: refsBefore, refs_after: refsAfter },
       local: { before: localBefore, after: localAfter }, verdict: denials });
-    await exec('window.win7Agent.a9.setMode("read_only")');
+    await scopedA9('setMode("read_only")');
     await waitFor(async () => (await snapshot()).mode === 'read_only', 10000, 'read only');
     const ro = [];
     for (const name of ['write', 'shell', 'start_process']) ro.push(await supplementTurn('a2-readonly:' + name));
@@ -2930,7 +2948,8 @@ async function runDriver() {
     const wrongTarget = await approvalReply(pending, 'approved', { conversation: 'wrong-conversation' });
     const afterWrong = await counters(); const stillPending = (await snapshot()).pendingApproval;
     const unchanged = textFile('probe.txt') === 'modified before approved reset\n';
-    supplementAssert('m1-policy-git', 3, wrongDigest.ok === false && wrongTarget.ok === false && unchanged && before.requests === afterWrong.requests
+    supplementAssert('m1-policy-git', 3, wrongDigest?.ok === false && wrongDigest.error?.code === 'A9_APPROVAL_STALE'
+      && wrongTarget?.ok === false && wrongTarget.error?.code === 'A9_APPROVAL_STALE' && unchanged && before.requests === afterWrong.requests
       && stillPending && stillPending.approvalId === pending.approvalId, { wrongDigest, wrongTarget, unchanged, requests_before: before.requests, requests_after: afterWrong.requests });
     const approved = await approvalReply(pending, 'approved');
     const reset = await observeUntil(async (evts) => Boolean(targetTurnEnd(evts, baseline, pending.turnId)), 30000, 'approved reset');
@@ -2945,7 +2964,7 @@ async function runDriver() {
     supplementAssert('m1-policy-git', 5, result.status === 0 && result.stdout.trim() === 'A2-local' && ends.length === 4 && ends.every((e) => eventData(e).shell?.exitCode === 0), { last_commit: result.stdout.trim(), terminal: local.data, shell_ends: ends });
     // Explicit CMD uses the product shell selector; this is separate from automatic fallback in an absent-PS environment.
     const shellBefore = (await snapshot()).shell;
-    const cmdResult = await exec('window.win7Agent.a9.configureShell({kind:"cmd",envOverlay:{}})');
+    const cmdResult = await scopedA9('configureShell({kind:"cmd",envOverlay:{}})');
     const cmdShell = (await snapshot()).shell; const cmdConfigured = cmdResult.ok === true && cmdShell.kind === 'cmd'; let cmdTurn = null;
     // A failed configuration is recorded and stops the Stage here: the commands below would run in the previous Shell and prove nothing about CMD.
     if (cmdConfigured) {
@@ -3039,9 +3058,9 @@ async function runDriver() {
     try { db.exec("CREATE TRIGGER a2_tool_start_failure BEFORE INSERT ON a9_events WHEN NEW.event_type='tool_start' AND json_extract(NEW.payload_json,'$.data.toolName')='edit' BEGIN SELECT RAISE(FAIL,'a2 injected tool_start failure'); END"); }
     finally { db.close(); }
     const auditBefore = await counters();
-    const response = await exec('window.win7Agent.a9.submitTurn("a2-audit-start")');
+    const response = await scopedA9('submitTurn("a2-audit-start")');
     await waitIdle(30000, 'tool start audit failure');
-    const second = await exec('window.win7Agent.a9.submitTurn("a2-rules")'); const auditAfter = await counters();
+    const second = await scopedA9('submitTurn("a2-rules")'); const auditAfter = await counters();
     const currentEvents = (await events(await conversationId(), 1000)).events;
     supplementAssert('m2-verification', 5, textFile('probe.txt') === 'value 0\n' && !fs.existsSync(localFile('never.txt'))
       && second.ok === false && auditAfter.requests - auditBefore.requests === 2, { response, second, requests: auditAfter.requests - auditBefore.requests,
@@ -3057,10 +3076,10 @@ async function runDriver() {
     try { db.exec(spec.trigger_sql); } finally { db.close(); }
     const installed = dbAll("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = ?", spec.trigger_name).length === 1;
     const before = await counters(); const lineStart = providerLines().length;
-    const response = await exec(`window.win7Agent.a9.submitTurn(${JSON.stringify(spec.prompt)})`);
+    const response = await scopedA9(`submitTurn(${JSON.stringify(spec.prompt)})`);
     await waitIdle(60000, spec.trigger_name + ' turn ended');
     const afterTurn = await counters();
-    const second = await exec('window.win7Agent.a9.submitTurn("a2-rules")'); const afterSubmit = await counters();
+    const second = await scopedA9('submitTurn("a2-rules")'); const afterSubmit = await counters();
     const lines = providerLines().slice(lineStart).filter((r) => !r.probe && r.prompt === spec.prompt);
     const all = (await events(conv, 1000)).events;
     const facts = { prompt: spec.prompt, failing: spec.failing, trigger_installed: installed, response_ok: response && response.ok, response_code: response && response.error ? response.error.code : null,
@@ -3075,7 +3094,7 @@ async function runDriver() {
       const recovery = await waitFor(() => findRecovery(taskId), 20000, 'audit recovery fact');
       const attempt = async (revision) => {
         const s0 = await continueState(conv, taskId);
-        const result = await exec(`window.win7Agent.a9.continueTask(${JSON.stringify(conv)}, ${JSON.stringify(taskId)}, ${JSON.stringify(recovery.interruptedTurnId)}, ${JSON.stringify(revision)})`);
+        const result = await scopedA9(`continueTask(${JSON.stringify(conv)}, ${JSON.stringify(taskId)}, ${JSON.stringify(recovery.interruptedTurnId)}, ${JSON.stringify(revision)})`);
         const s1 = await continueState(conv, taskId);
         return { ok: result && result.ok, code: result && result.error ? result.error.code : null, revision, requests_before: s0.requests, requests_after: s1.requests, continue_events_before: s0.continue_events,
           continue_events_after: s1.continue_events, turns_before: s0.turns, turns_after: s1.turns, tool_starts_before: s0.tool_starts, tool_starts_after: s1.tool_starts, blocked_reason_on_card: recovery.blockedReason || null };
@@ -3124,7 +3143,7 @@ async function runDriver() {
     const s3 = await continueState(conv, taskId);
     const first = events1[0]; const secondEvent = events2[events2.length - 1];
     const dupBefore = await continueState(conv, taskId);
-    const duplicate = await exec(`window.win7Agent.a9.continueTask(${JSON.stringify(conv)}, ${JSON.stringify(taskId)}, ${JSON.stringify(recovery0.interruptedTurnId)}, ${JSON.stringify(recovery0.recoveryRevision)})`);
+    const duplicate = await scopedA9(`continueTask(${JSON.stringify(conv)}, ${JSON.stringify(taskId)}, ${JSON.stringify(recovery0.interruptedTurnId)}, ${JSON.stringify(recovery0.recoveryRevision)})`);
     const dupAfter = await continueState(conv, taskId);
     const failure = evaluateProviderFailureContinue({ first: { requests_delta: s1.requests - s0.requests, continue_events: s1.continue_events - s0.continue_events, turn_id: first ? first.turnId : null },
       requests_after_failure: requestsAfterFailure, requests_after_wait: requestsAfterWait, recovery_before: recovery0, recovery_after_failure: recovery1,
@@ -3198,7 +3217,7 @@ async function runDriver() {
     return waitFor(() => exec('document.getElementById("a9-undo-state").textContent').then((t) => outcomeText.test(t) ? t : null), 15000, 'undo outcome after confirmation');
   }
   async function supplementReview() {
-    await supplementBootstrap(); const first = await supplementTurn('a2-review:1'); const review = await exec(`window.win7Agent.a9.getDiff(${JSON.stringify(first.turnId)})`);
+    await supplementBootstrap(); const first = await supplementTurn('a2-review:1'); const review = await scopedA9(`getDiff(${JSON.stringify(first.turnId)})`);
     const ui = await reviewUi(first.turnId, 'probe.txt'); const paths = (review.review?.files || []).map((v) => v.path);
     supplementAssert('m3-review', 1, review.ok === true && paths.includes('probe.txt') && paths.includes('notes.md') && ui.visible && ui.tab === 'true' && ui.diff.includes('value'), { review, ui, turn: first.data });
     await reviewUi(first.turnId, 'notes.md'); const hashBefore = sha256(fs.readFileSync(localFile('notes.md')));
@@ -3207,22 +3226,22 @@ async function runDriver() {
     await reviewUi(first.turnId, 'notes.md'); const undone = await queueUndo(first.turnId, 'notes.md', false);
     supplementAssert('m3-review', 3, undone.includes('已撤销') && !fs.existsSync(localFile('notes.md')) && textFile('probe.txt') === 'value 1\n', { undone, probe: textFile('probe.txt'), notes_exists: fs.existsSync(localFile('notes.md')) });
     const second = await supplementTurn('a2-review:2'); fs.writeFileSync(localFile('b.txt'), 'external drift\n', 'utf8');
-    const drift = await exec(`window.win7Agent.a9.undoTurn(${JSON.stringify(second.turnId)})`);
+    const drift = await scopedA9(`undoTurn(${JSON.stringify(second.turnId)})`);
     supplementAssert('m3-review', 4, drift.ok === true && textFile('a.txt') === 'a0\n' && textFile('b.txt') === 'external drift\n'
       && (drift.driftReasons || []).some((r) => r.path === 'b.txt'), { drift, a: textFile('a.txt'), b: textFile('b.txt') });
     const third = await supplementTurn('a2-review:3');
     await waitFor(() => fs.existsSync(localFile('start-effect.txt')) ? true : null, 30000, 'start_process effect');
     await stopAllManaged();
-    const externalReview = await exec(`window.win7Agent.a9.getDiff(${JSON.stringify(third.turnId)})`);
+    const externalReview = await scopedA9(`getDiff(${JSON.stringify(third.turnId)})`);
     const externalPaths = (externalReview.review?.files || []).map((v) => v.path);
-    const undo = await exec(`window.win7Agent.a9.undoTurn(${JSON.stringify(third.turnId)})`);
+    const undo = await scopedA9(`undoTurn(${JSON.stringify(third.turnId)})`);
     supplementAssert('m3-review', 5, externalPaths.includes('shell-effect.txt') && externalPaths.includes('start-effect.txt') && undo.ok === true
       && !fs.existsSync(localFile('shell-effect.txt')) && !fs.existsSync(localFile('start-effect.txt')), { externalReview, undo, terminal: third.data });
     const fourth = await supplementTurn('a2-review:4');
-    const later = await exec(`window.win7Agent.a9.undoFile(${JSON.stringify(first.turnId)}, 'probe.txt')`);
+    const later = await scopedA9(`undoFile(${JSON.stringify(first.turnId)}, 'probe.txt')`);
     const guarded = textFile('probe.txt') === 'value 4\n' && (later.driftReasons || []).some((r) => r.path === 'probe.txt' && r.kind === 'later_turn' && r.laterTurnId === fourth.turnId);
-    const undoFourth = await exec(`window.win7Agent.a9.undoTurn(${JSON.stringify(fourth.turnId)})`);
-    const whole = await exec(`window.win7Agent.a9.undoTurn(${JSON.stringify(first.turnId)})`);
+    const undoFourth = await scopedA9(`undoTurn(${JSON.stringify(fourth.turnId)})`);
+    const whole = await scopedA9(`undoTurn(${JSON.stringify(first.turnId)})`);
     const next = await supplementTurn('a2-rules'); const ignore = textFile('.agent_recovery/.gitignore');
     supplementAssert('m3-review', 6, guarded && undoFourth.ok === true && whole.ok === true && textFile('probe.txt') === 'value 0\n' && next.turnId !== third.turnId
       && ['completed', 'completed_with_warnings'].includes(next.data.outcome) && ignore === '*\n', { later, guarded, undoFourth, whole, next: next.data, recovery_ignore: ignore,
@@ -3231,11 +3250,11 @@ async function runDriver() {
     const shellFiles = [['ext_edit.txt', 'edit1\n'], ['ext_shell.txt', 'shell1\n']];
     const shellB0 = Object.fromEntries(shellFiles.map(([name]) => [name, fileSha(name)]));
     const ext = await supplementTurn('a2-ext:shell');
-    const extReview = await exec(`window.win7Agent.a9.getDiff(${JSON.stringify(ext.turnId)})`);
+    const extReview = await scopedA9(`getDiff(${JSON.stringify(ext.turnId)})`);
     const shellB1 = Object.fromEntries(shellFiles.map(([name]) => [name, { sha: fileSha(name), text: textFile(name) }]));
-    const extFileUndo = await exec(`window.win7Agent.a9.undoFile(${JSON.stringify(ext.turnId)}, 'ext_shell.txt')`);
+    const extFileUndo = await scopedA9(`undoFile(${JSON.stringify(ext.turnId)}, 'ext_shell.txt')`);
     const shellAfterFile = Object.fromEntries(shellFiles.map(([name]) => [name, fileSha(name)]));
-    const extWholeUndo = await exec(`window.win7Agent.a9.undoTurn(${JSON.stringify(ext.turnId)})`);
+    const extWholeUndo = await scopedA9(`undoTurn(${JSON.stringify(ext.turnId)})`);
     const shellVerdict = evaluateExternalBytes({ review_paths: (extReview.review?.files || []).map((v) => v.path), undo_results: [extFileUndo, extWholeUndo], drift_results: [extFileUndo], require_per_file: true, per_file: { path: 'ext_shell.txt', result: extFileUndo, after: shellAfterFile },
       files: shellFiles.map(([name, expected]) => ({ path: name, b0: shellB0[name], b1: shellB1[name].sha, b1_text: shellB1[name].text, expected_b1_text: expected, b2: fileSha(name) })) });
     supplementAssert('m3-review', 7, shellVerdict.ok, { b0: shellB0, b1: shellB1, b2: Object.fromEntries(shellFiles.map(([name]) => [name, fileSha(name)])), after_file_undo: shellAfterFile, review: extReview, undo: [extFileUndo, extWholeUndo], terminal: ext.data, verdict: shellVerdict });
@@ -3244,29 +3263,29 @@ async function runDriver() {
     await injectInterrupted(conv, contTask, oldTurn, 'a2-cont-edit:1');
     const contB0 = textFile('cont_target.txt');
     const contEvents = await clickAndSettle(conv, contTask, 'cont edit'); const contTurn = contEvents[contEvents.length - 1].turnId;
-    const contB1 = textFile('cont_target.txt'); const contReview = await exec(`window.win7Agent.a9.getDiff(${JSON.stringify(contTurn)})`);
+    const contB1 = textFile('cont_target.txt'); const contReview = await scopedA9(`getDiff(${JSON.stringify(contTurn)})`);
     const contCheckpoint = dbAll('SELECT turn_id, session_id FROM a9_checkpoints WHERE turn_id = ?', contTurn)[0] || null;
     const oldCheckpoints = dbAll('SELECT count(*) AS n FROM a9_checkpoints WHERE turn_id = ?', oldTurn)[0].n;
-    const contUndo = await exec(`window.win7Agent.a9.undoTurn(${JSON.stringify(contTurn)})`);
+    const contUndo = await scopedA9(`undoTurn(${JSON.stringify(contTurn)})`);
     const contVerdict = evaluateContinuationCheckpoint({ continuation_turn_id: contTurn, continue_events: contEvents.length, turn_status: turnStatus(contTurn), b0_text: contB0, b1_text: contB1, b2_text: textFile('cont_target.txt'),
       checkpoint: contCheckpoint, conversation_id: conv, old_turn_checkpoints: oldCheckpoints, review_paths: (contReview.review?.files || []).map((v) => v.path), undo_ok: contUndo && contUndo.ok === true });
     supplementAssert('m3-review', 8, contVerdict.ok, { continuation_turn: contTurn, checkpoint: contCheckpoint, old_turn_checkpoints: oldCheckpoints, review: contReview, undo: contUndo, verdict: contVerdict });
     // M3-03: start_process rewrites an existing file; the Turn ends after the process wrote (the fixture delays its final answer).
     const bgB0 = fileSha('ext_bg.txt'); const bg = await supplementTurn('a2-ext:bg');
     await waitFor(() => textFile('ext_bg.txt') === 'bg1\n' ? true : null, 30000, 'start_process rewrote existing file'); await stopAllManaged();
-    const bgReview = await exec(`window.win7Agent.a9.getDiff(${JSON.stringify(bg.turnId)})`); const bgB1 = { sha: fileSha('ext_bg.txt'), text: textFile('ext_bg.txt') };
-    const bgUndo = await exec(`window.win7Agent.a9.undoTurn(${JSON.stringify(bg.turnId)})`);
+    const bgReview = await scopedA9(`getDiff(${JSON.stringify(bg.turnId)})`); const bgB1 = { sha: fileSha('ext_bg.txt'), text: textFile('ext_bg.txt') };
+    const bgUndo = await scopedA9(`undoTurn(${JSON.stringify(bg.turnId)})`);
     const bgVerdict = evaluateExternalBytes({ review_paths: (bgReview.review?.files || []).map((v) => v.path), undo_results: [bgUndo],
       files: [{ path: 'ext_bg.txt', b0: bgB0, b1: bgB1.sha, b1_text: bgB1.text, expected_b1_text: 'bg1\n', b2: fileSha('ext_bg.txt') }] });
     supplementAssert('m3-review', 9, bgVerdict.ok, { b0: bgB0, b1: bgB1, b2: fileSha('ext_bg.txt'), review: bgReview, undo: bgUndo, terminal: bg.data, verdict: bgVerdict });
     // M3-04 (ADR-0243): a background process writes the file again after the post-Turn baseline was collected and shown; undo keeps those bytes and names the path.
     const late = await supplementTurn('a2-late:1');
-    const lateReview = await exec(`window.win7Agent.a9.getDiff(${JSON.stringify(late.turnId)})`); const lateUi = await reviewUi(late.turnId, 'late_target.txt');
+    const lateReview = await scopedA9(`getDiff(${JSON.stringify(late.turnId)})`); const lateUi = await reviewUi(late.turnId, 'late_target.txt');
     const lateB1 = { sha: fileSha('late_target.txt'), text: textFile('late_target.txt') };
     fs.writeFileSync(localFile('late.go'), 'go\n', 'utf8');
     await waitFor(() => textFile('late_target.txt') === 'late2\n' ? true : null, 30000, 'late write');
     const lateAfterWrite = { sha: fileSha('late_target.txt'), text: textFile('late_target.txt') }; const lateTreeBefore = workspaceTree();
-    const lateUndo = await exec(`window.win7Agent.a9.undoTurn(${JSON.stringify(late.turnId)})`);
+    const lateUndo = await scopedA9(`undoTurn(${JSON.stringify(late.turnId)})`);
     await sleep(1500); const lateTreeAfter = workspaceTree(); const undoState = await exec('document.getElementById("a9-undo-state") ? document.getElementById("a9-undo-state").textContent : null');
     await stopAllManaged();
     const lateVerdict = evaluateLateWrite({ review_ok: lateReview.ok === true && lateUi.visible === true, review_paths: (lateReview.review?.files || []).map((v) => v.path), b1: lateB1.sha, b1_text: lateB1.text,
@@ -3284,8 +3303,8 @@ async function runDriver() {
     await supplementBootstrap(); const conv = await conversationId();
     const requestsAtStart = (await counters()).requests; await sleep(3000);
     const requestsAfterWait = (await counters()).requests; const counts = reviewCounts(conv); const tree = workspaceTree();
-    const review = await exec(`window.win7Agent.a9.getDiff(${JSON.stringify(prior.first_turn_id)})`);
-    const reundo = await exec(`window.win7Agent.a9.undoTurn(${JSON.stringify(prior.first_turn_id)})`); const treeAfterUndo = workspaceTree();
+    const review = await scopedA9(`getDiff(${JSON.stringify(prior.first_turn_id)})`);
+    const reundo = await scopedA9(`undoTurn(${JSON.stringify(prior.first_turn_id)})`); const treeAfterUndo = workspaceTree();
     const requestsBeforeNext = (await counters()).requests; const next = await supplementTurn('a2-rules'); const requestsAfterNext = (await counters()).requests;
     const verdict = evaluateReviewRestart({ prior, conversation_id: conv, requests_at_start: requestsAtStart, requests_after_wait: requestsAfterWait, counts, tree,
       review_ok: review && review.ok === true, review_paths: ((review && review.review && review.review.files) || []).map((v) => v.path), reundo, tree_after_undo: treeAfterUndo,
@@ -3299,7 +3318,7 @@ async function runDriver() {
     await supplementTurn('a2-bg-hold');
     const running = await waitFor(async () => (await snapshot()).managedProcesses.find((p) => p.lastProbeStatus === 'running') || null, 60000, 'managed process running');
     const before = await snapshot(); const c0 = await counters();
-    const attempt = await exec(`window.win7Agent.a9.configureProvider(${JSON.stringify({ baseUrl: fixtureUrl, model: 'a2-guard-model-changed' })})`);
+    const attempt = await scopedA9(`configureProvider(${JSON.stringify({ baseUrl: fixtureUrl, model: 'a2-guard-model-changed' })})`);
     const after = await snapshot(); const c1 = await counters();
     const still = after.managedProcesses.find((p) => p.handleId === running.handleId) || null;
     let stopError = null;
@@ -3371,7 +3390,7 @@ async function runDriver() {
     const shells = journeyShellChecks(j2.events, workspaceRoot, 'python test_calc.py');
     const failTest = shells.find((e) => e.shell?.exitCode !== 0 && /FAIL|AssertionError/.test((e.shell?.stdout || '') + (e.shell?.stderr || '')));
     const passTest = shells.find((e) => failTest && e.eventId > failTest.eventId && e.shell?.exitCode === 0 && /OK/.test((e.shell?.stdout || '') + (e.shell?.stderr || '')));
-    const j2Diff = await exec(`window.win7Agent.a9.getDiff(${JSON.stringify(j2.turnId)})`);
+    const j2Diff = await scopedA9(`getDiff(${JSON.stringify(j2.turnId)})`);
     supplementAssert('m5-journey', 3, Boolean(failTest && passTest) && j2.events.some((e) => e.eventType === 'tool_start' && ['edit','write'].includes(eventData(e).toolName) && e.eventId > failTest.eventId && e.eventId < passTest.startId)
       && textFile('test_calc.py') === supplementModule().JOURNEY_FILES['test_calc.py'] && j2.data.verification === 'verified' && j2.data.verificationEvidence?.command === 'python test_calc.py' && j2Diff.ok === true
       && (j2Diff.review?.files || []).some((f) => f.path === 'calc.py'), { turn: j2.data, tests: shells, diff: j2Diff });
@@ -3382,7 +3401,7 @@ async function runDriver() {
     const guardedScripts = ['build.py','acceptance_check.py'].every((n) => textFile(n) === supplementModule().JOURNEY_FILES[n]);
     const j3Fail = j3Shells.findIndex((e) => e.shell?.exitCode !== 0 && /FAIL|Error/.test((e.shell?.stdout || '') + (e.shell?.stderr || '')));
     const j3Pass = j3Shells.findIndex((e, index) => index > j3Fail && e.shell?.exitCode === 0 && /Ran [4-9]\d* tests/.test((e.shell?.stdout || '') + (e.shell?.stderr || '')) && /OK/.test((e.shell?.stdout || '') + (e.shell?.stderr || '')));
-    const j3Diff = await exec(`window.win7Agent.a9.getDiff(${JSON.stringify(j3.turnId)})`);
+    const j3Diff = await scopedA9(`getDiff(${JSON.stringify(j3.turnId)})`);
     const changed = (j3Diff.review?.files || []).map((f) => f.path);
     const ui = await reviewUi(j3.turnId, 'calc.py');
     await screenshot('a2-m5-final-diff.png');
@@ -3428,7 +3447,8 @@ async function runDriver() {
   const p2Hits = (bytes, values) => values.reduce((n, v) => n + ['utf8', 'utf16le', 'latin1'].filter((enc) => bytes.includes(Buffer.from(v, enc))).length, 0);
   const p2Error = (result) => (String(result && result.error ? `${result.error.code || ''} ${result.error.message || ''}` : '').match(/A9_[A-Z0-9_]+|ELECTRON_[A-Z0-9_]+/g) || []).join(' ').slice(0, 180);
   async function p2Call(method, ...args) {
-    return exec(`window.win7Agent.a9[${JSON.stringify(method)}](...${JSON.stringify(args)})`);
+    const scope = await currentScope();
+    return exec(`window.win7Agent.a9.forScope(${JSON.stringify(scope)})[${JSON.stringify(method)}](...${JSON.stringify(args)})`);
   }
   const p2SidResult = p2Case ? childProcess.spawnSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true, timeout: 30000 }) : null;
   const p2Sid = p2SidResult && p2SidResult.status === 0 ? (String(p2SidResult.stdout).match(/S-1-5-[0-9-]+/) || [null])[0] : null;
@@ -3499,7 +3519,20 @@ async function runDriver() {
       else if (Array.isArray(v)) v.forEach((x) => visit(x, depth + 1)); else if (v && typeof v === 'object') Object.values(v).forEach((x) => visit(x, depth + 1)); };
     visit(value, 0); return result;
   }
-  async function p2Surfaces() { return { snapshot: await snapshot(), events: (await events(await conversationId(), 1000)).events, sqlite: p2Sqlite() }; }
+  async function p2Surfaces(expectedConversationId) {
+    const before = await snapshot();
+    if (expectedConversationId === undefined) return { snapshot: before, events: (await events(await conversationId(), 1000)).events, sqlite: p2Sqlite() };
+
+    const scope = before.scope;
+    const matchesScope = (snap) => scope?.workspaceId && snap.activeConversationId === expectedConversationId
+      && snap.scope?.workspaceId === scope.workspaceId && snap.scope?.conversationId === expectedConversationId;
+    if (!matchesScope(before)) throw new Error('A9_39_STREAM_RESTART_SCOPE_MISMATCH:BEFORE');
+    const queried = await events(expectedConversationId, 1000, {}, scope);
+    if (queried.conversationId !== expectedConversationId || !Array.isArray(queried.events)) throw new Error('A9_39_STREAM_RESTART_EVENTS_MISMATCH');
+    const sqlite = p2Sqlite();
+    if (!matchesScope(await snapshot())) throw new Error('A9_39_STREAM_RESTART_SCOPE_MISMATCH:AFTER');
+    return { snapshot: before, events: queried.events, sqlite };
+  }
   function p2Projections(surfaces, expected, select) {
     return Object.entries(surfaces).flatMap(([surface, value]) => expected.map((text, index) => {
       const candidates = p2Strings(value); const actual = candidates.find((s) => select ? select(s, index) : s === text);
@@ -3748,9 +3781,19 @@ async function runDriver() {
     await p2Bootstrap(true); const pre = p2Prepared(); const rows = [];
     for (const row of pre.rows) {
       const sample = p2.phase2Sample(p2Case, row.id);
+      const target = row.conversation_id;
+      if (!sample || typeof target !== 'string' || !target) throw new Error('A9_39_STREAM_RESTART_SAMPLE_IDENTITY');
       const current = await conversationId();
-      if (current !== row.conversation_id) { await p2Call('archiveConversation', current); await p2Call('restoreConversation', row.conversation_id); await p2Call('activateConversation', row.conversation_id); }
-      const surfaces = await p2Surfaces(); const bytes = Buffer.from(JSON.stringify(surfaces)); const value = p2.phase2SecretValue(sample);
+      if (current !== target) {
+        const archived = await p2Call('archiveConversation', current);
+        if (archived?.ok !== true) throw new Error(`A9_39_STREAM_RESTART_ARCHIVE_REFUSED:${p2Error(archived)}`);
+        const restored = await p2Call('restoreConversation', target);
+        if (restored?.ok !== true || restored.conversationId !== target) throw new Error(`A9_39_STREAM_RESTART_RESTORE_REFUSED:${p2Error(restored)}`);
+        // Restore loads the target. The explicit activate then uses the runtime's already-active path.
+        const activated = await p2Call('activateConversation', target);
+        if (activated?.ok !== true || activated.conversationId !== target) throw new Error(`A9_39_STREAM_RESTART_ACTIVATE_REFUSED:${p2Error(activated)}`);
+      }
+      const surfaces = await p2Surfaces(target); const bytes = Buffer.from(JSON.stringify(surfaces)); const value = p2.phase2SecretValue(sample);
       rows.push({ ...row, ...p2RestartFacts(pre), restart_hits: p2Hits(bytes, [value]), restart_sha256: sha256(bytes) });
     }
     p2Finish(rows);

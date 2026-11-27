@@ -421,7 +421,9 @@ async function ui(config, { startupDiagnostic = false } = {}) {
             if (id === 'S5') { cancelWatch = fs.watch(config.workspace_root, { recursive: true }, () => { cancelWriteEvents++; }); cancelWatch.on('error', () => { cancelWriteEvents++; }); }
             await click('#a9-question-card .a9-question-actions button:last-child');
             await wait(async () => !(await snapshot()).pendingQuestion, 10000, 'QUESTION_CANCELLED');
-            const late = await evaluate(`window.win7Agent.a9.replyQuestion(${JSON.stringify(question.conversationId)},${JSON.stringify(question.questionId)},${question.revision},'answered',${JSON.stringify(question.options && question.options[0] || '确认')})`);
+            const lateScope = (await snapshot()).scope;
+            need(lateScope && lateScope.workspaceId, 'LATE_REPLY_SCOPE_UNAVAILABLE');
+            const late = await evaluate(`window.win7Agent.a9.forScope(${JSON.stringify(lateScope)}).replyQuestion(${JSON.stringify(question.conversationId)},${JSON.stringify(question.questionId)},${question.revision},'answered',${JSON.stringify(question.options && question.options[0] || '确认')})`);
             lateRejected = lateReplyRejected(late); await delay(1500); requestAfter = guard.state.attempts;
           }
         }

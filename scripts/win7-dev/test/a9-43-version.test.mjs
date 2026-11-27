@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import vm from 'node:vm';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 const require=createRequire(import.meta.url);
 const plan=require('../../release/validation/win7-alpha3/version-plan.cjs');
 const fixture=require('./execution-binding-fixture.cjs');
@@ -85,4 +87,72 @@ test('image continuation keeps the latest textual control prompt and does not ro
  assert.equal(journey.step(state,{...parsed,messages:[...parsed.messages,{role:'user',content:'a942:office:new'}]}),null);
  const bad={lightweight:{kind:'on',next:1,index:1,pending:{id:'different'},results:[],done:false}};
  assert.throws(()=>journey.step(bad,parsed),/TOOLS_RESULT_BINDING/);
+});
+
+test('follow-on win7-dev drivers bind scope on every a9 action and verify real late-reply error codes', async () => {
+ const win7DevDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+ const driverPaths = [
+  'a9-3440-trial.cjs',
+  'journeys/lightweight.cjs',
+  'a9-42-office-journey.cjs',
+  'a9-42-real-model-trial.cjs',
+ ];
+ for (const rel of driverPaths) {
+  const src = fs.readFileSync(path.join(win7DevDir, rel), 'utf8');
+  const refs = [...src.matchAll(/window\.win7Agent\.a9(?:\.[A-Za-z0-9_]+|\[[^\]]+\]|\b)/g)].map(m => m[0]);
+  const allowed = new Set([
+   'window.win7Agent.a9',
+   'window.win7Agent.a9.snapshot',
+   'window.win7Agent.a9.forScope',
+   'window.win7Agent.a9.activateWorkspace',
+  ]);
+  const unexpected = refs.filter(r => !allowed.has(r));
+  assert.deepEqual(unexpected, [], `${rel} has unscoped a9 refs: ${unexpected.join(', ')}`);
+ }
+ const officeSrc = fs.readFileSync(path.join(win7DevDir, 'a9-42-office-journey.cjs'), 'utf8');
+ assert.match(officeSrc, /CANCEL_LATE_REPLY_NO_REDISPATCH[\s\S]*A9_QUESTION_REPLY_CONFLICT[\s\S]*A9_QUESTION_STALE/);
+
+ const productDir = path.resolve(win7DevDir, '../../src/shell/product');
+ const { createA9ProductRequestHandler } = require(path.join(productDir, 'a9-product-ipc.js'));
+ const { createA9WorkspaceRegistry } = require(path.join(productDir, 'a9-workspace-registry.js'));
+ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-followon-scope-'));
+ try {
+  const activeConversationId = 'conv-active';
+  const calls = [];
+  const runtime = {
+   status: 'ready',
+   getSnapshot: () => ({ status: 'ready', agentStatus: 'idle', activeConversationId }),
+   activateConversation: async (id) => { calls.push(['activate', id]); return { ok: true }; },
+   renameConversation: async (id, title) => { calls.push(['rename', id, title]); return { ok: true }; },
+   answerQuestion: async () => { throw Object.assign(new Error('问询已变化，请刷新后重试。'), { code: 'A9_QUESTION_STALE' }); },
+  };
+  const registry = createA9WorkspaceRegistry({ createRuntime: () => runtime });
+  registry.open(root);
+  registry.activate(root);
+  const handler = createA9ProductRequestHandler({ workspaceRegistry: registry, isValidRendererSender: () => true });
+  const window = {};
+  const invoke = (_channel, request) => handler({}, request);
+  vm.runInNewContext(fs.readFileSync(path.join(productDir, 'preload.js'), 'utf8'), {
+   require: () => ({
+    ipcRenderer: { invoke },
+    contextBridge: { exposeInMainWorld: (name, value) => { window[name] = value; } },
+   }),
+   process: { argv: [] }, setTimeout, setInterval, clearTimeout, clearInterval,
+  });
+
+  const snap = (await window.win7Agent.a9.snapshot()).snapshot;
+  assert.equal((await window.win7Agent.a9.activateConversation('conv-old')).error.code, 'A9_SCOPE_REQUIRED');
+  assert.equal((await window.win7Agent.a9.renameConversation(activeConversationId, journey.TITLE)).error.code, 'A9_SCOPE_REQUIRED');
+  assert.equal((await window.win7Agent.a9.replyQuestion(activeConversationId, 'q-1', 1, 'answered', 'ok')).error.code, 'A9_SCOPE_REQUIRED');
+  assert.deepEqual(calls, []);
+
+  assert.equal((await window.win7Agent.a9.forScope(snap.scope).activateConversation('conv-old')).ok, true);
+  assert.equal((await window.win7Agent.a9.forScope(snap.scope).renameConversation(activeConversationId, journey.TITLE)).ok, true);
+  const staleReply = await window.win7Agent.a9.forScope(snap.scope).replyQuestion(activeConversationId, 'q-1', 1, 'answered', 'ok');
+  assert.equal(staleReply.ok, false);
+  assert.equal(staleReply.error.code, 'A9_QUESTION_STALE');
+  assert.deepEqual(calls, [['activate', 'conv-old'], ['rename', activeConversationId, journey.TITLE]]);
+ } finally {
+  fs.rmSync(root, { recursive: true, force: true });
+ }
 });

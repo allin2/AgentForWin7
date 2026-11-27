@@ -88,7 +88,8 @@ function step(state, parsed) {
 }
 async function workbench({ win, evaluate, click, wait, snapshot }) {
   const initial = await snapshot();
-  const renamed = await evaluate(`window.win7Agent.a9.renameConversation(${JSON.stringify(initial.activeConversationId)},${JSON.stringify(TITLE)})`);
+  need(initial.scope && initial.scope.workspaceId, 'LONG_TITLE_SCOPE_UNAVAILABLE');
+  const renamed = await evaluate(`window.win7Agent.a9.forScope(${JSON.stringify(initial.scope)}).renameConversation(${JSON.stringify(initial.activeConversationId)},${JSON.stringify(TITLE)})`);
   need(renamed && renamed.ok, 'LONG_TITLE_RENAME');
   await evaluate('window.win7AgentA9Workbench.refreshSnapshot()');
   await wait(() => evaluate(`Array.from(document.querySelectorAll('#conversation-list button')).some(b=>b.title.includes(${JSON.stringify(TITLE)}))`), 5000, 'LONG_TITLE_VISIBLE');

@@ -1008,9 +1008,13 @@ async function ui(config) {
     await click('#a9-question-card .a9-question-actions button:last-child');
     await wait(async () => !(await snapshot()).pendingQuestion, 10000, 'QUESTION_CANCELLED');
     // A late reply uses the real preload and strict IPC; no Runtime reference is obtained.
-    const late = await evaluate(`window.win7Agent.a9.replyQuestion(${JSON.stringify(cancel.conversationId)},${JSON.stringify(cancel.questionId)},${cancel.revision},'answered','小样本')`);
+    const lateScope = (await snapshot()).scope;
+    need(lateScope && lateScope.workspaceId, 'LATE_REPLY_SCOPE_UNAVAILABLE');
+    const late = await evaluate(`window.win7Agent.a9.forScope(${JSON.stringify(lateScope)}).replyQuestion(${JSON.stringify(cancel.conversationId)},${JSON.stringify(cancel.questionId)},${cancel.revision},'answered','小样本')`);
     await delay(1200);
-    check('CANCEL_LATE_REPLY_NO_REDISPATCH', late && late.ok === false && fixture.state.requests === beforeCancel
+    check('CANCEL_LATE_REPLY_NO_REDISPATCH', late && late.ok === false
+      && Boolean(late.error && ['A9_QUESTION_REPLY_CONFLICT', 'A9_QUESTION_STALE'].includes(late.error.code))
+      && fixture.state.requests === beforeCancel
       && !fs.existsSync(path.join(config.workspace_root, FILES.poison)));
     check('NO_FIXTURE_ERRORS', fixture.state.errors.length === 0);
     check('RENDERER_ISOLATED', await evaluate('typeof require==="undefined"&&typeof process==="undefined"'));

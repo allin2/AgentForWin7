@@ -632,7 +632,9 @@ async function ui(config, mode) {
       check('INDEPENDENT_PID_ABSENCE', absence.pid === previous.handle.pid && !processRows().some((row) => row.pid === absence.pid));
       await waitFor(async () => (await snapshot()).activeConversationId, 20000, 'RESTORED_WORKSPACE');
       if (mode === 'reopen') {
-        const activate = await evaluate(`window.win7Agent.a9.activateConversation(${JSON.stringify(previous.conversation_id)})`);
+        const current = await snapshot();
+        need(current.scope && current.scope.workspaceId, 'REOPEN_SCOPE_UNAVAILABLE');
+        const activate = await evaluate(`window.win7Agent.a9.forScope(${JSON.stringify(current.scope)}).activateConversation(${JSON.stringify(previous.conversation_id)})`);
         check('REOPEN_ACTIVATION', activate && activate.ok === true);
       }
       const snap = await snapshot();
