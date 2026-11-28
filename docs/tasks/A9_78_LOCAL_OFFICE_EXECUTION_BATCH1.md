@@ -63,3 +63,10 @@ Win7-Validation: NOT_PERFORMED
 - [Excel 消费者](../../src/shell/tests/product/a9-78-excel-consumer.cjs) 在 Electron 22.3.27 / Node 16.17.1 使用 macOS Python 3.9.6、三个哈希锁定 wheel 与 ABI 110 SQLite 3.43.1 通过。XLS 的全文索引命中、缓存复用和内容漂移刷新通过。混合 XLS/XLSX 的三方差额准确，另一 Turn 的批准失败，来源改变时拒绝生成，输出人工修改时保留，恢复相同字节后重开撤销成功。七个办公作业目录均已回收。首次测试中 xlrd 的旧 BIFF 警告混入结构化诊断，已隔离库日志。首次索引夹具因数据库名不符合生产格式被拒绝，已用生产命名复验。
 - 同一开发机完成定向回归。Core 329 项、Workspace 73 项、Runner 54 项、State 67 项、Shell 104 项通过。Python 引擎 3 项通过。Electron 撰写区、模型切换和资料检索消费者通过。文档检查及 Git 差异检查通过。
 - 下一装包输入为按新源码 SHA 构建并记录的 D-017 helper，以及在 `resources/native/office` 按现锁装配的 Python、BusyBox 及许可证闭包。新锁须覆盖 helper、办公 manifest 与内置 Python 脚本。加载器消费审核通过的新输入后再启用，原 A9-31 构建套件不能重绑此源码。PDFium 静态工件是独立准入项。
+
+### D-017 构建准备（2026-11-28）
+
+- Codex Sol 6.2 Max 生成离线构建套件 `a9-78-office-r1`。套件绑定源码 `0ef6d316f4a7481a7ab9dc7814c77f878c626d85`，两次本地导出 ZIP 一致。ZIP SHA-256 为 `8299d53b292af134c68106759162c001139941732647d696d36022dd271c68a5`。已派 AGY Gemini 4 Neon High 独立复核这份输入。
+- 六份办公离线输入已在开发机按锁核验并验证可装配，生成的 258 个装配文件用于本地检查。负责人指定 Win10 构建地址 `192.168.1.15`。该地址尚无匹配的本机 SSH 信任记录，Windows 构建身份、工具链预检及实际构建为 `NOT_PERFORMED`。
+- AGY Gemini 4 Neon High 对 r1 的独立结论为 `BLOCKED`，绑定上述 ZIP 及源码。返回核验器在开发机放过 13 类证据错配。拒绝用例缺少区分性和 Python 覆盖。构建夹具未规范化可能以 8.3 形式提供的 `%TEMP%`。Codex Sol 6.2 Max 按原边界修复，后继套件需重新绑定源码、回放同一反例并交独立复核。r1 ZIP 和原验证器保留为前版证据。
+- r2 绑定原生源码 `628c61c9decbd674b23015a58ded50da1a767ea8`，ZIP SHA-256 为 `d718d84b018721643e71ee55ad9c108df3b1daa021c2f3438c59f2ca8c52c8df`。Mac 已复算 ZIP、锁与清单。两版核验器都接受同一健康合成双返回，r1 放过的 74 个错配由 r2 全部拒绝，另有 7 项 r2 专属反例通过。开发机定向验证 178 项通过，2 项 Windows PowerShell 5.1 相关用例为 `NOT_PERFORMED`。r2 已交 AGY Gemini 4 Neon High 独立复核。Win10 实编、实际 8.3 `%TEMP%`、Win7 验证为 `NOT_PERFORMED`。
