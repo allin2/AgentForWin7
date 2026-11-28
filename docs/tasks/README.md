@@ -7,6 +7,18 @@
 历史合同保留原状态与未关闭义务；不构成当前实施授权，也不改判原候选。
 任务书路径保持稳定，不通过移动文件表达生命周期。
 
+本轮 A9-76 Alpha.11 正式验收与发布 为 `APPROVED_FOR_IMPLEMENTATION`。负责人明确选择正式验收。
+实际分支 `release/a9-alpha11`，发布基线 `f2ee0f7a…`。范围为版本打包、同包全阶段 Win7 预演、双干净构建、冻结、独立审核、正式门 A/B 和同字节发布。
+沿用已锁定原生输入与现有权限边界。目标窗口、容量例外与模型预算按对应授权执行。门 A/B 与准确产物发布保持逐次签发。
+
+负责人批准 R14 `p07-safe` 观察器本地修复，状态为 `APPROVED_FOR_IMPLEMENTATION`。实际分支 `release/a9-alpha11`，基线 `8309a6d9…`。
+范围限候选外写入者观察器。仅在定向回查确认同一进程实例且补齐字段后继续注册，沿用归属、句柄和故障闭锁判据。
+验证包括 PowerShell 定向反例和健康对照、控制器测试及 Batch2 合同回归。身份无法确认时保持停止。实机复验、释放锁和恢复 Alpha.10 另行授权。
+
+负责人批准 A9-76 写入者观察器回查的定向取证，状态为 `APPROVED_FOR_IMPLEMENTATION`。实际分支 `release/a9-alpha11`，基线 `9a030905…`。
+范围为在现有首败记录加入固定原因码。沿用回查顺序、拒绝、故障闭锁和证据回收判据。验证使用 PowerShell 拒绝反例和健康对照，并运行控制器回归。实机诊断使用另行批准的窗口。
+负责人同意以 `A37-01` 和 `A38-03` 的真实 Electron 驱动作为定向诊断样本。范围包括独立 `DEV_CHANNEL` 启动材料和本地核验，沿用现有包、进程身份校验及退出判据。开发机验证覆盖包闭包、隔离目录、回环模型夹具、范围拒绝和管理脚本解析。实机派发及收尾绑定单独批准的窗口和 run。
+
 本轮 State/Shell 修复合入私有 Staging（负责人指令“按照建议直接推进”）为 `APPROVED_FOR_IMPLEMENTATION`。
 实际分支 `box/staging-state-shell-integration`，基线 `9c7d1ad3…`。移植 `95055739…` 相对 `c6ce8d68…` 的六个 State/Shell 源码和测试文件，并登记 [ADR-0364](../DECISIONS.md#adr-0364-staging-state-与-shell-修复合入)。沿用主线的 Workspace 修复 `76d8327a…`。
 保留 SQLite Schema 4、IPC 9、单写锁接管及批准和审计边界。PID 复用导致的接管问题为 `BLOCKED`，另行裁定。
@@ -116,6 +128,7 @@ A9-74 为收件箱与提醒的主线任务号。源分支 box/a9-72-inbox-remind
 
 | 任务书 | 类型 | 状态 | Phase-Gate | Win7 验证 |
 |---|---|---|---|---|
+| [A9-76（Alpha.11 正式验收与发布）](A9_76_ALPHA11_RELEASE.md) | PRODUCT_RELEASE | APPROVED_FOR_IMPLEMENTATION | NOT_PERFORMED | NOT_PERFORMED |
 | [A9-74（收件箱与提醒，原功能分支 A9-72，ADR-0358）](A9_72_INBOX_REMINDERS.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_74_DEVELOPER_VERIFIED | NOT_PERFORMED |
 | [A9-71（同目录一写多只读并行对话，ADR-0357）](A9_71_SAME_WORKSPACE_READONLY_CONCURRENCY.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_71_DEVELOPER_VERIFIED | NOT_PERFORMED |
 | [A9-70（第一批办公场景改造：文件整理、模板套打与只读邮箱接口；文件整理及配对转移后端已实施，开发机检查中）](A9_70_OFFICE_WORKFLOW_BATCH1.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_70_IMPLEMENTATION_AUTHORIZED | NOT_PERFORMED |

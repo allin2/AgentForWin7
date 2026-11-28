@@ -52,9 +52,12 @@ function verify(plan) {
   need(['DEV_CHANNEL','FORMAL_GATE_A_EXECUTION'].includes(plan.evidence_class),'CLASS');
   need(plan.limits.max_wall_seconds===24300&&plan.limits.max_windows===5&&plan.limits.max_real_model_requests===60,'LIMITS');
   need(plan.stages.length===STAGES.length,'STAGE_COUNT');
-  const execution={schema_version:1,kind:'WIN7_56_EXECUTION_BINDING',evidence_class:plan.evidence_class,
+  const execution={schema_version:1,kind:null,evidence_class:plan.evidence_class,
     run_id:plan.stages[0].run_id,formal_input_lock_sha256:plan.formal_input_lock_sha256,approval_registry:plan.approval_registry,
     candidate:plan.candidate,target:{machine_name:plan.target.machine_name,account_sid:plan.target.account_sid}};
+  execution.kind = authority.EXECUTION_KINDS.find(kind =>
+    sha(encode({...execution, kind})) === plan.stages[0].execution_binding_sha256);
+  need(execution.kind !== undefined, 'BINDING_SHA');
   authority.validateExecutionBinding(execution);
   const seen=new Set();
   for(let i=0;i<STAGES.length;i++){

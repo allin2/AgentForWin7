@@ -11,7 +11,7 @@ export const ROOT = 'C:\\A9-DEV';
 export const EVIDENCE_CLASS = 'DEV_CHANNEL';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '../..');
-const EXPIRY = Date.parse('2026-11-28T00:00:00Z');
+const EXPIRY = Date.parse('2026-11-30T00:00:00Z');
 const COMMANDS = ['status', 'put', 'get', 'ps', 'agent-run', 'cand', 'stop', 'close'];
 const READ_ONLY = new Set(['status', 'get']);
 const SECRET_PATTERNS = [
@@ -43,7 +43,13 @@ export function configuration(env = process.env) {
   const options = ['-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes',
     '-o', `UserKnownHostsFile=${knownHosts}`, '-o', `HostKeyAlias=${alias}`, '-o', 'ConnectTimeout=20',
     '-o', 'ConnectionAttempts=1', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=6', '-i', identity];
-  return { host: `${user}@${host}`, holder, options, identity };
+  const a976Start = env.WIN7_A976_REHEARSAL_START;
+  if (a976Start !== undefined) {
+    need(holder === 'a976-rehearsal' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(a976Start)
+      && Number.isFinite(Date.parse(a976Start)) && new Date(a976Start).toISOString() === a976Start
+      && Date.parse(a976Start) + 7200000 <= EXPIRY, 'A976_WINDOW_INVALID');
+  }
+  return { host: `${user}@${host}`, holder, options, identity, ...(a976Start ? { a976Start } : {}) };
 }
 
 // CLI remote paths are relative. Both slash conventions are parsed as Windows paths.
@@ -353,6 +359,7 @@ export class DevChannel {
   }
   async ps(step, file, values = {}, options = {}) {
     const data = { holder: this.config.holder, token: this.token, command: this.command, operation: step, ...values };
+    if (this.config.a976Start) data.a976_start = this.config.a976Start;
     const parameters = {};
     for (const key of ['path', 'stage', 'sha256', 'bytes', 'incoming', 'name', 'wait', 'executable', 'steal', 'run_id', 'run_prefix8', 'run_root', 'task_prefix']) if (data[key] !== undefined) parameters[key] = data[key];
     if (options.custom) parameters.script_sha256 = createHash('sha256').update(options.custom, 'utf8').digest('hex');
@@ -393,6 +400,14 @@ export class DevChannel {
   async execute(argv) {
     const parsed = parseArgs(argv); this.command = parsed.command;
     const { command, args, steal, wait, runId } = parsed;
+    if (this.config.holder === 'a976-rehearsal') {
+      need(command !== 'close' && (!steal || command === 'ps'), 'A976_COMMAND_OUTSIDE_SCOPE');
+      if (!READ_ONLY.has(command) && command !== 'stop') {
+        const start = Date.parse(this.config.a976Start);
+        const at = this.now().getTime();
+        need(at >= start && at < start + 7200000, 'A976_WINDOW_INACTIVE');
+      }
+    }
     // Finish all local validation before the first possible connection.
     let input; let manifest; let script;
     if (['put', 'ps', 'cand'].includes(command)) { input = localFile(args[0]); rejectIdentityInput(input, this.config.identity); }
@@ -420,6 +435,7 @@ export class DevChannel {
       } else if (command === 'agent-run') {
         const values = { name: args[0], ...splitCommand(args[1]), wait };
         const data = { ...values, holder: this.config.holder, token: this.token, operation: 'agent-run' };
+        if (this.config.a976Start) data.a976_start = this.config.a976Start;
         const wrapper = `$D = @{${Object.entries(data).map(([k, v]) => `${psString(k)}=${from64(String(v))}`).join(';')}}\n${remoteSource('common.ps1')}\n${remoteSource('agent-wrapper.ps1')}`;
         const xml = remoteSource('agent-task.xml').replaceAll('@@NAME@@', args[0]).replaceAll('@@TOKEN@@', this.token);
         result = await this.ps('agent-run', 'agent-run.ps1', { ...values, wrapper: b64(wrapper), xml: b64(xml) }, { timeout: wait + 60 });

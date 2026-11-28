@@ -12,12 +12,17 @@ function same(a, b) {
   if (!a || !b) return false;
   return Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => a[k] === b[k]);
 }
+function expectedKind(ctx) {
+  const zipTop = ctx.facts.builds[0].zip_top;
+  return zipTop === 'Win7CodingAgent-0.3.0-alpha.11-win7-x64'
+    ? 'WIN7_65_EXECUTION_BINDING' : 'WIN7_56_EXECUTION_BINDING';
+}
 function verify(bytes, expectedSha256, ctx, now = Date.now()) {
   need(Buffer.isBuffer(bytes) && bytes.length <= 65536, 'BYTES');
   need(/^[a-f0-9]{64}$/.test(expectedSha256 || '') && sha(bytes) === expectedSha256, 'REQUEST_SHA');
   const a = require('./rehearsal-gate.cjs').parseJSON(bytes);
   fields(a, ['schema_version', 'kind', 'evidence_class', 'run_id', 'formal_input_lock_sha256', 'approval_registry', 'candidate', 'target'], 'FIELDS');
-  need(a.schema_version === 1 && a.kind === 'WIN7_56_EXECUTION_BINDING', 'KIND');
+  need(a.schema_version === 1 && a.kind === expectedKind(ctx), 'KIND');
   const d = ctx.descriptor; context.validate(d);
   need(a.run_id === d.run_id && a.evidence_class === d.evidence_class && context.CLASSES.includes(a.evidence_class), 'RUN_CLASS');
   fields(a.candidate, ['source_commit', 'package_sha256', 'manifest_sha256', 'kit_sha256', 'helper_sha256'], 'CANDIDATE_FIELDS');
@@ -38,4 +43,4 @@ function verify(bytes, expectedSha256, ctx, now = Date.now()) {
   need(Number.isFinite(now) && now >= start && now < end, 'WINDOW');
   return a;
 }
-module.exports = { verify, sha };
+module.exports = { verify, sha, expectedKind };

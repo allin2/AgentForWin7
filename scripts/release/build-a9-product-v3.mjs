@@ -33,6 +33,20 @@ const repositoryRoot = path.resolve(scriptDirectory, '..', '..');
 const RUNTIME_MODULES = ['core', 'gateway', 'git-adapter', 'runner', 'shell', 'state', 'workspace'];
 
 const RELEASE_PROFILES = {
+  'A9-ALPHA11-INPUTS-D013-V26-MANAGED': {
+    task: 'A9-76', candidate: 'WIN7-65', candidateTentative: true, batch2: true,
+    releaseId: 'WIN7-CODING-AGENT-A9-ALPHA11', version: '0.3.0-alpha.11',
+    taskBook: 'docs/tasks/A9_76_ALPHA11_RELEASE.md',
+    sourceLockFile: 'a9-alpha11-input-lock.json',
+    lockFile: 'a9-batch2-input-lock.json', kitFile: 'A9_BATCH2_VALIDATION_KIT.json',
+    validationDoc: 'A9_BATCH2_WIN7_VALIDATION.md',
+    integrityCommand: 'RUN_A9_BATCH2_INTEGRITY.cmd', smokeCommand: 'RUN_A9_BATCH2_SMOKE.cmd',
+    reportCommand: 'RUN_A9_BATCH2_REPORT_VERIFY.cmd',
+    integrityScript: 'a9-batch2-package-integrity.cjs', reportScript: 'a9-batch2-report.cjs',
+    smokeScript: 'a9-batch2-smoke.cjs', fixturesScript: 'a9-batch2-fixtures.cjs',
+    requestScript: 'a9-batch2-desktop-request.cjs', controllerScript: 'a9-batch2-desktop-controller.ps1',
+    driverFile: 'a9-batch2-driver.cjs', evidenceDirectory: 'a9-batch2-evidence',
+  },
   'A9-ALPHA10-INPUTS-D013-V26-MANAGED': {
     task: 'A9-73', candidate: 'WIN7-64', candidateTentative: true, batch2: true,
     releaseId: 'WIN7-CODING-AGENT-A9-ALPHA10', version: '0.3.0-alpha.10',
@@ -383,7 +397,7 @@ const STALE_TOKEN_EXEMPT_CANDIDATES = new Set(['WIN7-29']);
 function assertNoStaleCandidateTokens(root, stage, profile) {
   if (STALE_TOKEN_EXEMPT_CANDIDATES.has(profile.candidate)) return;
 
-  const lockPath = path.join(root, 'release', 'win7-product-v3', profile.lockFile);
+  const lockPath = path.join(root, 'release', 'win7-product-v3', profile.sourceLockFile ?? profile.lockFile);
   const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
   const kitPath = path.join(stage, profile.kitFile);
   const kit = fs.existsSync(kitPath) ? JSON.parse(fs.readFileSync(kitPath, 'utf8')) : null;

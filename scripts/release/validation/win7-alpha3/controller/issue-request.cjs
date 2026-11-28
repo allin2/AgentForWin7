@@ -69,6 +69,7 @@ function run(prep, phase, observedFile) {
   const externalFiles = Object.fromEntries(api.externalsNeeded(fixtures.phaseById(phase)).map(key => [key,
     { path: externalPaths[key], sha256: gate.sha(fs.readFileSync(externalPaths[key])) }]));
   const request = api.createRequest({ runId: a.run_id, phase, requestIndex: ledger.filter(x => x.state === 'CONSUMED').length + 1,
+    ttlSeconds: a.rehearsal.request_ttl_seconds,
     sourceCommit: a.candidate.source_commit, packageSha256: a.candidate.package_sha256, manifestSha256: a.candidate.manifest_sha256,
     kitSha256: a.candidate.kit_sha256, releaseAuthoritySha256: gate.sha(bytes), candidateRoot: b.candidate_root, evidenceRoot: b.evidence_root,
     target: buildTarget(observed, b.target_record.account_name), externalFiles });

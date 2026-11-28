@@ -26,8 +26,8 @@ function temp() {
 process.on('exit', () => {
   for (const dir of temporary) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } }
 });
-function fixture(evidenceClass = 'DEV_CHANNEL', id = crypto.randomUUID()) {
-  const d = c.descriptor(id, evidenceClass), roots = c.roots(d);
+function fixture(evidenceClass = 'DEV_CHANNEL', id = crypto.randomUUID(), sshHost) {
+  const d = c.descriptor(id, evidenceClass, sshHost), roots = c.roots(d);
   const budget = {
     run_id: id, new_remote_root: roots.run_root, ...Object.fromEntries(Object.entries(roots).filter(([k]) => /_root$/.test(k))),
     target_machine: 'TEST-ONLY-HOST', target_sid: 'S-1-5-21-1-2-3-1001',
@@ -191,6 +191,31 @@ test('binding rejects tampering, old CANDIDATE/release authority identity, stale
   assert.throws(() => target.verify(bytes, hash(bytes), f.ctx, now), /CANDIDATE_BINDING/);
   assert.throws(() => target.verify(f.bytes, hash(f.bytes), f.ctx, Date.parse(f.ctx.window.expires_at_utc)), /WINDOW/);
   assert.throws(() => gate.parseJSON('{"kind":1,"k\\u0069nd":2}'), /DUPLICATE_KEY/);
+});
+
+test('Alpha.11 preparation accepts WIN7-65 and rejects mismatched candidate bindings', () => {
+  const f = fixture();
+  const kind = 'WIN7_65_EXECUTION_BINDING';
+  const corrected = c.encode({ ...f.binding, kind });
+  assert.throws(() => target.verify(corrected, hash(corrected), f.ctx, now), /KIND/);
+
+  f.ctx.facts.builds[0].zip_top = 'Win7CodingAgent-0.3.0-alpha.11-win7-x64';
+  f.ctx.executionBindingSha256 = hash(corrected);
+  assert.equal(gate.validateExecution(corrected, f.ctx, 'FULL', now).authority.kind, kind);
+  assert.throws(() => target.verify(f.bytes, hash(f.bytes), f.ctx, now), /KIND/);
+  const options = localOptions(f);
+  f.ctx.window.expires_at_utc = '2026-10-30T13:00:00.000Z';
+  const boundInputs = inputOptions(f);
+  const correctedOptions = {
+    ...options, ...boundInputs, executionBindingBytes: corrected, lockHolder: 'a976-rehearsal',
+    developmentScope: { ...options.developmentScope, execution_inputs: boundInputs.inputBindings,
+      expires_at_utc: f.ctx.window.expires_at_utc, authorization: 'A9-76/ALPHA11-REHEARSAL' },
+  };
+  assert.equal(local.validate(f.ctx, correctedOptions).authority.execution_binding.kind, kind);
+  assert.throws(() => local.validate(f.ctx, {
+    ...correctedOptions, lockHolder: 'unrelated-holder',
+    developmentScope: { ...correctedOptions.developmentScope, authorization: 'A9-43/ENGINEERING_03-r2' },
+  }), /A976_OWNER_SCOPE/);
 });
 
 test('old W46 roots, traversal, ADS, prefix lookalikes and relay hosts are refused', () => {
@@ -517,6 +542,13 @@ test('fixed admin stdin grammar and code are shared; no embedded run data or PS3
   const raw=reader.split('\n').find(x=>x.trimStart().startsWith('$pattern = ')).trim().slice(12,-1);
   const regex=new RegExp(raw.replace('\\A','^').replace('\\z','(?![\\s\\S])'));
   const input=runner.adminBody(a.ctx,'R2').toString();assert.equal(regex.test(input),true);
+  const alternate = fixture('DEV_CHANNEL', crypto.randomUUID(), '192.168.1.4');
+  alternate.ctx.lockHolder = a.ctx.lockHolder;
+  const alternateInput = runner.adminBody(alternate.ctx, 'R1').toString();
+  assert.equal(JSON.parse(alternateInput).target_ip, '192.168.1.4');
+  assert.equal(regex.test(alternateInput), true);
+  assert.equal(regex.test(alternateInput.replace('192.168.1.4', '192.168.1.6')), false);
+  assert.throws(() => c.descriptor(crypto.randomUUID(), 'DEV_CHANNEL', '192.168.1.6'), /SSH_HOST/);
   assert.equal(regex.test(input+'Start-Process anything'),false);
   assert.equal(regex.test(input.replace('"schema_version":1','"schema_version":1,"schema_version":1')),false);
   const ps=runner.adminScript(a.ctx).toString();assert.doesNotMatch(ps,/ConvertFrom-Json|ConvertTo-Json|ForEach-Object\s+-Parallel|\[ordered\]/);
@@ -652,6 +684,7 @@ test('actual issue-request entry uses projected rehearsal and the same uploaded 
   const chainStub={verify:row=>row,waitFile:()=>({task:{pid:100},child:{pid:process.pid,ppid:process.ppid}})};
   const api={externalsNeeded:()=>['package_zip'],createRequest:input=>{
     assert.equal(input.target.account_name, b.target_machine + '\\agent');
+    assert.equal(input.ttlSeconds, b.p1.request_ttl_seconds);
     const originalName=path.win32.basename(input.externalFiles.package_zip.path);
     assert.throws(()=>packagedIntegrity.verifyZip(originalName,{},Buffer.alloc(0),[],{readFileSync(){throw Error('ZIP_READER_REACHED');}},[]),/^Error: ZIP_READER_REACHED$/);
     assert.equal(input.externalFiles.package_zip.path,zip);assert.equal(input.requestIndex,2);requestChecked=true;return input;
@@ -739,4 +772,18 @@ test('fifth-window projected capacity remains holder and deadline bound', () => 
  assert.equal(run.channelCapacityLimit(ctx,end),20000000000);
  assert.equal(run.channelCapacityLimit({...ctx,lockHolder:'other'},start),20000000000);
  assert.equal(run.channelCapacityLimit({...ctx,window:{expires_at_utc:new Date(end+1).toISOString()}},start),20000000000);
+});
+
+test('A9-76 capacity applies only to its development holder and exact two-hour window', () => {
+ const start=Date.parse('2026-11-26T03:00:00.000Z'),end=start+7200000;
+ const ctx={mode:'DEV_CHANNEL',lockHolder:'a976-rehearsal',
+  window:{starts_at_utc:new Date(start).toISOString(),expires_at_utc:new Date(end).toISOString()}};
+ const limit=require('../run-rehearsal.cjs').channelCapacityLimit;
+ assert.equal(limit(ctx,start),37000000000);
+ assert.equal(limit(ctx,end-1),37000000000);
+ assert.equal(limit(ctx,start-1),20000000000);
+ assert.equal(limit(ctx,end),20000000000);
+ assert.equal(limit({...ctx,mode:'FORMAL_GATE_A'},start),20000000000);
+ assert.equal(limit({...ctx,lockHolder:'other'},start),20000000000);
+ assert.equal(limit({...ctx,window:{...ctx.window,expires_at_utc:new Date(end+1).toISOString()}},start),20000000000);
 });

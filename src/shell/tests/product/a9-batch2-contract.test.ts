@@ -29,6 +29,242 @@ const smoke = require(path.join(releaseDir, 'a9-batch2-smoke.cjs')) as any;
 const driver = require(path.resolve(__dirname, 'a9-batch2-driver-entry.cjs')) as any;
 const { createA9AgentRuntime } = require('../../product/a9-agent-runtime') as any;
 
+function driverSection(start: string, end: string) {
+  const source = fs.readFileSync(path.join(__dirname, 'a9-batch2-driver-entry.cjs'), 'utf8');
+  const first = source.indexOf(start);
+  const last = source.indexOf(end, first + start.length);
+  if (first < 0 || last < 0) throw new Error(`Driver section not found: ${start} → ${end}`);
+  return source.slice(first, last);
+}
+
+type DispatchBatch2Request = (request: any) => Promise<any>;
+function batch2RuntimeBridge(root: string, intercept = (request: any, dispatch: DispatchBatch2Request) => dispatch(request)) {
+  const { createA9ProductRequestHandler } = require('../../product/a9-product-ipc');
+  const { createA9WorkspaceRegistry } = require('../../product/a9-workspace-registry');
+  const workspaceRoot = path.join(root, 'ws');
+  const dataRoot = path.join(root, 'data');
+  fs.mkdirSync(workspaceRoot, { recursive: true });
+  const databases: InstanceType<typeof Database>[] = [];
+  const registry = createA9WorkspaceRegistry({ createRuntime: (workspace: string, options: any) => createA9AgentRuntime({
+    ...options, workspaceRoot: workspace, dataRoot,
+    openDatabase: (file: string, opts?: { readonly?: boolean }) => {
+      const db = new Database(file, opts);
+      databases.push(db);
+      return db;
+    },
+  }) });
+  const handler = createA9ProductRequestHandler({ workspaceRegistry: registry, isValidRendererSender: () => true });
+  const window: Record<string, any> = {};
+  const invoke = jest.fn((_channel: string, request: any) => intercept(request, (next) => handler({}, next)));
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../product/preload.js'), 'utf8'), {
+    require: () => ({
+      ipcRenderer: { invoke },
+      contextBridge: { exposeInMainWorld: (name: string, value: any) => { window[name] = value; } },
+    }),
+    process: { argv: [] }, setTimeout, setInterval, clearTimeout, clearInterval,
+  });
+  async function close() {
+    try { expect(await registry.shutdown()).toMatchObject({ unresolved: [], leftToSystem: [] }); }
+    finally { for (const db of databases.splice(0)) db.close(); }
+  }
+  return { workspaceRoot, dataRoot, invoke, a9: window.win7Agent.a9,
+    open: () => registry.activate(workspaceRoot).runtime, close,
+    exec: (source: string) => vm.runInNewContext(source, { window }) };
+}
+
+test('Batch2 driver reads active Turn events through the scoped preload and main handler', async () => {
+  const product = path.resolve(__dirname, '../../product');
+  const { createA9ProductRequestHandler } = require(path.join(product, 'a9-product-ipc.js'));
+  const { createA9WorkspaceRegistry } = require(path.join(product, 'a9-workspace-registry.js'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'win7-agent-batch2-scope-'));
+  try {
+    const conversationId = 'batch2-active-conversation';
+    const storedEvent = { eventId: 1, eventType: 'turn_started', turnId: 'batch2-turn' };
+    const queryEvents = jest.fn(async () => ({ ok: true, conversationId, events: [storedEvent] }));
+    const runtime = {
+      status: 'ready',
+      getSnapshot: () => ({ status: 'ready', agentStatus: 'running', activeConversationId: conversationId }),
+      queryEvents,
+    };
+    const registry = createA9WorkspaceRegistry({ createRuntime: () => runtime });
+    const entry = registry.open(root);
+    registry.activate(root);
+    const handler = createA9ProductRequestHandler({ workspaceRegistry: registry, isValidRendererSender: () => true });
+    const window: Record<string, any> = {};
+    const invoke = jest.fn((_channel: string, request: object) => handler({}, request));
+    vm.runInNewContext(fs.readFileSync(path.join(product, 'preload.js'), 'utf8'), {
+      require: () => ({
+        ipcRenderer: { invoke },
+        contextBridge: { exposeInMainWorld: (name: string, value: any) => { window[name] = value; } },
+      }),
+      process: { argv: [] }, setTimeout, setInterval, clearTimeout, clearInterval,
+    });
+    const exec = (source: string) => vm.runInNewContext(source, { window });
+    const source = fs.readFileSync(path.join(__dirname, 'a9-batch2-driver-entry.cjs'), 'utf8');
+    const eventsSource = source.slice(source.indexOf('const snapshot = async'), source.indexOf('const domState ='));
+    const events = vm.runInNewContext(`${eventsSource}\nevents;`, { exec });
+    const payload = { conversationId, limit: 1000, beforeEventId: 17 };
+
+    const denied = await window.win7Agent.a9.queryEvents(payload);
+    expect(denied).toMatchObject({ ok: false, error: { code: 'A9_SCOPE_REQUIRED' } });
+    expect(queryEvents).not.toHaveBeenCalled();
+    expect(await events(conversationId, 1000, { beforeEventId: 17 })).toMatchObject({ events: [storedEvent] });
+    expect(invoke).toHaveBeenLastCalledWith('product:a9-request', {
+      schemaVersion: 9, action: 'a9.events.query', scope: { workspaceId: entry.workspaceId, conversationId }, payload,
+    });
+    expect(queryEvents).toHaveBeenCalledTimes(1);
+    const stale = await window.win7Agent.a9.forScope({ workspaceId: entry.workspaceId, conversationId: 'old' }).queryEvents(payload);
+    expect(stale).toMatchObject({ ok: false, error: { code: 'A9_SCOPE_STALE' } });
+    expect(queryEvents).toHaveBeenCalledTimes(1);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+describe('Batch2 driver scope binding', () => {
+  const source = fs.readFileSync(path.resolve(__dirname, 'a9-batch2-driver-entry.cjs'), 'utf8');
+  const product = path.resolve(__dirname, '../../product');
+
+  test('a9-batch2-driver-entry.cjs contains zero unscoped window.win7Agent.a9 action calls', () => {
+    const matches = [...source.matchAll(/window\.win7Agent\.a9(?:\.[A-Za-z0-9_]+|\[[^\]]+\]|\b)/g)].map((m) => m[0]);
+    expect(matches.length).toBeGreaterThan(0);
+    const allowed = new Set(['window.win7Agent.a9', 'window.win7Agent.a9.snapshot', 'window.win7Agent.a9.forScope']);
+    const disallowed = matches.filter((m) => !allowed.has(m));
+    expect(disallowed).toEqual([]);
+    const bare = [...source.matchAll(/window\.win7Agent\.a9(?!\.snapshot\b|\.forScope\()/g)].map((m) => {
+      const idx = m.index ?? 0;
+      return source.slice(Math.max(0, idx - 20), idx + 40);
+    });
+    expect(bare).toHaveLength(1);
+    expect(bare[0]).toContain('Object.keys(window.win7Agent.a9).sort()');
+  });
+
+  test('scopedA9 and p2Call bind snapshot.scope through real preload and main handler', async () => {
+    const { createA9ProductRequestHandler } = require(path.join(product, 'a9-product-ipc.js'));
+    const { createA9WorkspaceRegistry } = require(path.join(product, 'a9-workspace-registry.js'));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'win7-agent-batch2-scoped-all-'));
+    try {
+      const conversationId = 'batch2-scoped-conversation';
+      const getDiff = jest.fn(async (turnId: string) => ({ ok: true, review: { turnId, files: [] } }));
+      const listCheckpoints = jest.fn(async (opts: any) => ({ ok: true, checkpoints: [{ turnId: 't1', opts }] }));
+      let scopePresent = true;
+      const runtime = {
+        status: 'ready',
+        getSnapshot: () => ({ status: 'ready', agentStatus: 'idle', activeConversationId: conversationId }),
+        getDiff,
+        listCheckpoints,
+      };
+      const registry = createA9WorkspaceRegistry({ createRuntime: () => runtime });
+      const entry = registry.open(root);
+      registry.activate(root);
+      const handler = createA9ProductRequestHandler({ workspaceRegistry: registry, isValidRendererSender: () => true });
+      const window: Record<string, any> = {};
+      const invoke = jest.fn((_channel: string, request: any) => {
+        if (!scopePresent && request.action === 'a9.snapshot.get') return { ok: true, snapshot: { status: 'ready', activeConversationId: conversationId } };
+        return handler({}, request);
+      });
+      vm.runInNewContext(fs.readFileSync(path.join(product, 'preload.js'), 'utf8'), {
+        require: () => ({
+          ipcRenderer: { invoke },
+          contextBridge: { exposeInMainWorld: (name: string, value: any) => { window[name] = value; } },
+        }),
+        process: { argv: [] }, setTimeout, setInterval, clearTimeout, clearInterval,
+      });
+      const exec = (code: string) => vm.runInNewContext(code, { window });
+      const scopedSource = source.slice(source.indexOf('const snapshot = async'), source.indexOf('const events = async'));
+      const p2CallSource = source.slice(source.indexOf('  async function p2Call('), source.indexOf('  const p2SidResult'));
+      const api = vm.runInNewContext(`${scopedSource}\n${p2CallSource}\n({ snapshot, currentScope, scopedA9, p2Call });`, { exec });
+
+      expect(await window.win7Agent.a9.getDiff('t1')).toMatchObject({ ok: false, error: { code: 'A9_SCOPE_REQUIRED' } });
+      expect(await window.win7Agent.a9.listCheckpoints({})).toMatchObject({ ok: false, error: { code: 'A9_SCOPE_REQUIRED' } });
+      expect(getDiff).not.toHaveBeenCalled();
+      expect(listCheckpoints).not.toHaveBeenCalled();
+
+      expect(await api.scopedA9('getDiff("t1")')).toMatchObject({ ok: true, review: { turnId: 't1' } });
+      expect(invoke).toHaveBeenLastCalledWith('product:a9-request', {
+        schemaVersion: 9, action: 'a9.diff.get', scope: { workspaceId: entry.workspaceId, conversationId }, payload: { turnId: 't1' },
+      });
+      expect(await api.p2Call('listCheckpoints', {})).toMatchObject({ ok: true, checkpoints: [{ turnId: 't1' }] });
+      expect(invoke).toHaveBeenLastCalledWith('product:a9-request', {
+        schemaVersion: 9, action: 'a9.checkpoint.list', scope: { workspaceId: entry.workspaceId, conversationId }, payload: {},
+      });
+      expect(getDiff).toHaveBeenCalledTimes(1);
+      expect(listCheckpoints).toHaveBeenCalledTimes(1);
+
+      scopePresent = false;
+      const invokeCountBefore = invoke.mock.calls.length;
+      await expect(api.scopedA9('getDiff("t1")')).rejects.toThrow('A9_DRIVER_SCOPE_UNAVAILABLE');
+      await expect(api.p2Call('listCheckpoints', {})).rejects.toThrow('A9_DRIVER_SCOPE_UNAVAILABLE');
+      expect(invoke.mock.calls.slice(invokeCountBefore).every((c: any[]) => c[1].action === 'a9.snapshot.get')).toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('continuationSchemaCases pass evaluateContinuationSchema via forScope (schemaVersion 9) and reject unscoped v7', async () => {
+    const { createA9ProductRequestHandler } = require(path.join(product, 'a9-product-ipc.js'));
+    const { createA9WorkspaceRegistry } = require(path.join(product, 'a9-workspace-registry.js'));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'win7-agent-batch2-cont-schema-'));
+    try {
+      const conversationId = 'batch2-schema-conversation';
+      const continueTask = jest.fn(async () => ({ ok: true }));
+      const runtime = {
+        status: 'ready',
+        getSnapshot: () => ({ status: 'ready', agentStatus: 'idle', activeConversationId: conversationId }),
+        continueTask,
+      };
+      const registry = createA9WorkspaceRegistry({ createRuntime: () => runtime });
+      const entry = registry.open(root);
+      registry.activate(root);
+      const handler = createA9ProductRequestHandler({ workspaceRegistry: registry, isValidRendererSender: () => true });
+      const window: Record<string, any> = {};
+      const requests: any[] = [];
+      const invoke = jest.fn(async (_channel: string, request: any) => {
+        const result = await handler({}, request);
+        requests.push({
+          action: request.action,
+          ...driver.continuationRequestFacts(request),
+          payload_keys: request.payload && typeof request.payload === 'object' ? Object.keys(request.payload).sort() : [],
+          ok: result && result.ok,
+          error: result && result.error ? String(result.error.code || '').slice(0, 80) : null,
+        });
+        return result;
+      });
+      vm.runInNewContext(fs.readFileSync(path.join(product, 'preload.js'), 'utf8'), {
+        require: () => ({
+          ipcRenderer: { invoke },
+          contextBridge: { exposeInMainWorld: (name: string, value: any) => { window[name] = value; } },
+        }),
+        process: { argv: [] }, setTimeout, setInterval, clearTimeout, clearInterval,
+      });
+
+      const observations: any[] = [];
+      for (const item of driver.continuationSchemaCases()) {
+        const result = await window.win7Agent.a9.forScope({ workspaceId: entry.workspaceId, conversationId }).continueTask(...item.args);
+        observations.push({ id: item.id, ok: result && result.ok, code: result && result.error && result.error.code });
+      }
+      expect(continueTask).not.toHaveBeenCalled();
+      expect(observations.every((o) => o.ok === false && o.code === 'A9_PAYLOAD_INVALID')).toBe(true);
+      expect(requests.every((r) => r.schema_version === 9 && r.error === 'A9_PAYLOAD_INVALID')).toBe(true);
+      expect(driver.evaluateContinuationSchema(observations, requests)).toBe(true);
+      expect(driver.evaluateContinuationSchema(observations, requests.map((r, i) => (i === 0 ? { ...r, schema_version: 6 } : r)))).toBe(false);
+      expect(driver.evaluateContinuationSchema(observations, requests.map((r, i) => (i === 0 ? { ...r, schema_version: 8 } : r)))).toBe(false);
+
+      requests.length = 0;
+      const unscopedObs: any[] = [];
+      for (const item of driver.continuationSchemaCases()) {
+        const result = await window.win7Agent.a9.continueTask(...item.args);
+        unscopedObs.push({ id: item.id, ok: result && result.ok, code: result && result.error && result.error.code });
+      }
+      expect(continueTask).not.toHaveBeenCalled();
+      expect(unscopedObs.every((o) => o.ok === false && o.code === 'A9_SCOPE_REQUIRED')).toBe(true);
+      expect(driver.evaluateContinuationSchema(unscopedObs, requests)).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('ADR-0259 driver approval refresh', () => {
   const source = fs.readFileSync(path.resolve(__dirname, 'a9-batch2-driver-entry.cjs'), 'utf8');
   const ts = require('typescript');
@@ -38,7 +274,7 @@ describe('ADR-0259 driver approval refresh', () => {
   const visit = (node: any) => {
     if (ts.isVariableDeclaration(node) && node.name.getText(tree) === 'approvalRefreshResult') resultHandler = `const ${node.getText(tree)};`;
     if (ts.isCallExpression(node) && node.expression.getText(tree) === 'exec'
-      && node.arguments[0]?.getText(tree).includes('window.win7Agent.a9.resumeApproval(')) {
+      && node.arguments[0]?.getText(tree).includes('window.win7Agent.a9.forScope(scope).resumeApproval(')) {
       let declaration = node.parent;
       while (declaration && !ts.isVariableDeclaration(declaration)) declaration = declaration.parent;
       if (!declaration) throw new Error('approval exec must have a testable declaration');
@@ -48,28 +284,40 @@ describe('ADR-0259 driver approval refresh', () => {
   };
   visit(tree);
   const approval = { approvalId: 'approval-"1', bindingDigest: 'digest-1', conversationId: 'conversation-1', taskId: 'task-1', turnId: 'turn-1' };
-  const harness = (site: { name: string; code: string }, resumeApproval: any, refreshSnapshot: any) => {
+  const scope = { workspaceId: 'ws-approval-1', conversationId: approval.conversationId };
+  const harness = (site: { name: string; code: string }, resumeApproval: any, refreshSnapshot: any, snapshotReply?: any) => {
     const out = jest.fn();
-    const exec = jest.fn((code: string) => vm.runInNewContext(code, { window: { win7Agent: { a9: { resumeApproval } }, win7AgentA9Workbench: { refreshSnapshot } } }));
+    const unscoped = jest.fn(() => { throw new Error('unscoped resumeApproval must not be called'); });
+    const forScope = jest.fn((received: any) => { expect(received).toEqual(scope); return { resumeApproval }; });
+    const snapshot = jest.fn(async () => (snapshotReply !== undefined ? snapshotReply : { ok: true, snapshot: { scope } }));
+    const exec = jest.fn((code: string) => vm.runInNewContext(code, {
+      window: {
+        win7Agent: { a9: { snapshot, forScope, resumeApproval: unscoped } },
+        win7AgentA9Workbench: { refreshSnapshot },
+      },
+    }));
     const box: any = { exec, out };
     vm.runInNewContext(`${resultHandler}\n${site.code}\nthis.reply = ${site.name};`, box);
     const args = site.name === 'oldApprovalResult' ? [{ ...approval, approval }] : [approval, 'denied', { digest: 'override-digest', conversation: 'override-conversation' }];
     const expected = [approval.approvalId, site.name === 'oldApprovalResult' ? 'approved' : 'denied',
       site.name === 'oldApprovalResult' ? approval.bindingDigest : 'override-digest',
       site.name === 'oldApprovalResult' ? approval.conversationId : 'override-conversation', approval.taskId, approval.turnId];
-    return { invoke: () => box.reply(...args), exec, out, expected };
+    return { invoke: () => box.reply(...args), exec, out, expected, forScope, unscoped };
   };
   test('every direct resumeApproval call is covered by a renderer execution regression', () => {
     expect(sites.map((site) => site.name).sort()).toEqual(['approvalReply', 'oldApprovalResult']);
-    expect(sites).toHaveLength((source.match(/window\.win7Agent\.a9\.resumeApproval\s*\(/g) || []).length);
+    expect(sites).toHaveLength((source.match(/window\.win7Agent\.a9\.forScope\([^)]+\)\.resumeApproval\s*\(/g) || []).length);
+    expect(source.match(/window\.win7Agent\.a9\.resumeApproval\s*\(/g) || []).toHaveLength(0);
   });
   describe.each(sites)('$name', (site) => {
     test.each([true, false])('returns the original ok=%s reply only after one refresh in the same execution', async (ok) => {
-      const calls: string[] = []; const result = { ok, error: ok ? undefined : { code: 'A9_APPROVAL_STALE' } };
+      const code = site.name === 'oldApprovalResult' ? 'A9_APPROVAL_UNKNOWN' : 'A9_APPROVAL_STALE';
+      const calls: string[] = []; const result = { ok, error: ok ? undefined : { code } };
       const resume = jest.fn(async () => { calls.push('resume'); await Promise.resolve(); calls.push('returned'); return result; });
       const refresh = jest.fn(async () => { calls.push('refresh'); await Promise.resolve(); calls.push('refreshed'); return { status: 'ready' }; });
       const run = harness(site, resume, refresh);
       expect(await run.invoke()).toBe(result);
+      expect(run.forScope).toHaveBeenCalledTimes(1); expect(run.forScope).toHaveBeenCalledWith(scope); expect(run.unscoped).not.toHaveBeenCalled();
       expect(resume).toHaveBeenCalledTimes(1); expect(resume).toHaveBeenCalledWith(...run.expected);
       expect(refresh).toHaveBeenCalledTimes(1); expect(refresh).toHaveBeenCalledWith();
       expect(calls).toEqual(['resume', 'returned', 'refresh', 'refreshed']); expect(run.exec).toHaveBeenCalledTimes(1); expect(run.out).not.toHaveBeenCalled();
@@ -90,6 +338,127 @@ describe('ADR-0259 driver approval refresh', () => {
       await expect(run.invoke()).rejects.toBe(error);
       expect(resume).toHaveBeenCalledTimes(1); expect(refresh).not.toHaveBeenCalled(); expect(run.out).not.toHaveBeenCalled();
     });
+    test('rejects with A9_DRIVER_SCOPE_UNAVAILABLE when snapshot lacks scope without calling resumeApproval or refreshSnapshot', async () => {
+      const resume = jest.fn(); const refresh = jest.fn();
+      const run = harness(site, resume, refresh, { ok: true, snapshot: {} });
+      await expect(run.invoke()).rejects.toThrow('A9_DRIVER_SCOPE_UNAVAILABLE');
+      expect(resume).not.toHaveBeenCalled(); expect(refresh).not.toHaveBeenCalled(); expect(run.unscoped).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('Batch2 approval verdicts require runtime rejection', () => {
+  type ApprovalIdentity = { approvalId: string; bindingDigest: string; conversationId: string; taskId: string; turnId: string };
+  let pending: ApprovalIdentity;
+  let live: Record<string, any>;
+  let restarted: Record<string, any>;
+
+  beforeAll(async () => {
+    const root = temporaryDirectory(path.join(os.tmpdir(), 'a9-b2-approval-'));
+    let requests = 0;
+    const server = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        requests += 1;
+        const delta = { tool_calls: [{ index: 0, id: 'delete-fixture', function: { name: 'delete', arguments: '{"path":"probe.txt","permanent":true}' } }] };
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: 'tool_calls' }] })}\n\ndata: [DONE]\n\n`);
+      });
+    });
+    let bridge = batch2RuntimeBridge(root);
+    const file = path.join(bridge.workspaceRoot, 'probe.txt');
+    const text = 'modified before approved reset\n';
+    try {
+      await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+      fs.writeFileSync(file, text, 'utf8');
+      const runtime = bridge.open();
+      runtime.setMode('full_access');
+      const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+      expect(await runtime.configureProvider({ baseUrl, model: 'fixture', skipProbe: true })).toMatchObject({ ok: true });
+      const scope = (await bridge.a9.snapshot()).snapshot.scope;
+      const turn = await bridge.a9.forScope(scope).submitTurn('Ask for approval for the disposable fixture');
+      expect(turn).toMatchObject({ ok: true, result: { outcome: 'needs_approval' } });
+      pending = turn.result.pendingApproval;
+
+      async function attempt(fault: 'required' | 'stale' | null, code: string, overrides: Partial<ApprovalIdentity> = {}) {
+        const currentScope = (await bridge.a9.snapshot()).snapshot.scope;
+        const bound = fault === 'required' ? undefined : fault === 'stale' ? { ...currentScope, conversationId: 'obsolete-scope' } : currentScope;
+        const current = bridge.open();
+        const resume = jest.spyOn(current, 'resumeApproval');
+        try {
+          const { approvalId, bindingDigest, conversationId, taskId, turnId } = { ...pending, ...overrides };
+          const reply = await bridge.a9.forScope(bound).resumeApproval(approvalId, 'approved', bindingDigest, conversationId, taskId, turnId);
+          expect(reply).toMatchObject({ ok: false, error: { code } });
+          expect(resume).toHaveBeenCalledTimes(fault ? 0 : 1);
+          return reply;
+        } finally { resume.mockRestore(); }
+      }
+
+      const wrongDigest = { bindingDigest: '0'.repeat(64) };
+      const wrongTarget = { conversationId: 'wrong-conversation' };
+      live = {
+        digest: await attempt(null, 'A9_APPROVAL_STALE', wrongDigest),
+        target: await attempt(null, 'A9_APPROVAL_STALE', wrongTarget),
+        required: await attempt('required', 'A9_SCOPE_REQUIRED', wrongDigest),
+        stale: await attempt('stale', 'A9_SCOPE_STALE', wrongTarget),
+      };
+      expect(runtime.getSnapshot().pendingApproval.approvalId).toBe(pending.approvalId);
+      await bridge.close();
+      bridge = batch2RuntimeBridge(root);
+      const reopened = bridge.open();
+      expect(reopened.getActiveConversationId()).toBe(pending.conversationId);
+      expect(reopened.getSnapshot().pendingApproval).toBeUndefined();
+      restarted = {
+        unknown: await attempt(null, 'A9_APPROVAL_UNKNOWN'),
+        required: await attempt('required', 'A9_SCOPE_REQUIRED'),
+        stale: await attempt('stale', 'A9_SCOPE_STALE'),
+      };
+      expect(requests).toBe(1);
+      expect(fs.readFileSync(file, 'utf8')).toBe(text);
+    } finally {
+      try { await bridge.close(); }
+      finally { if (server.listening) await new Promise<void>((done) => server.close(() => done())); }
+    }
+  });
+
+  test.each([
+    ['both runtime refusals', 'digest', 'target', true],
+    ['missing scope for the wrong digest', 'required', 'target', false],
+    ['stale scope for the wrong conversation', 'digest', 'stale', false],
+  ])('m1-policy-git A03 handles %s', async (_name, digestKey, targetKey, expected) => {
+    const supplementAssert = jest.fn();
+    const source = driverSection('    const before = await counters(); const wrongDigest', '    const approved = await approvalReply');
+    await vm.runInNewContext(`(async () => { ${source} })()`, {
+      pending, supplementAssert, counters: async () => ({ requests: 1 }), snapshot: async () => ({ pendingApproval: pending }),
+      textFile: () => 'modified before approved reset\n',
+      approvalReply: async (_approval: any, _decision: string, overrides: any) => overrides.digest ? live[digestKey] : live[targetKey],
+    });
+    expect(supplementAssert).toHaveBeenCalledWith('m1-policy-git', 3, expected,
+      expect.objectContaining({ wrongDigest: live[digestKey], wrongTarget: live[targetKey], unchanged: true }));
+  });
+
+  describe.each(['B2-CH-05-CONTINUE', 'B2-CONT-03-APPROVAL-UNKNOWN-EFFECTS'])('%s', (caseId) => {
+    test.each([['unknown', 'PASS'], ['required', 'FAIL'], ['stale', 'FAIL']])('classifies the old approval reply %s as %s', async (key, status) => {
+      const resume = restarted[key];
+      const record = jest.fn();
+      const facts = { recovery: { unknownResults: [{}], recoveryRevision: 'old-revision' } };
+      const firstRequest = { index: 2, recovery_unknown_count: 1 };
+      if (caseId === 'B2-CH-05-CONTINUE') {
+        const source = driverSection('    const firstLine = lines[0]', '\n  }\n\n  async function chainExit');
+        vm.runInNewContext(source, { ...driver, resume, record, lines: [firstRequest], facts, fileStillThere: true,
+          pre: pending, newStatus: 'interrupted', idle: { recoveryTasks: [{ taskId: pending.taskId, canContinue: true, interruptedTurnId: 'new-turn', recoveryRevision: 'new-revision' }] } });
+        expect(record).toHaveBeenCalledWith(caseId, 2, status, expect.stringContaining(`old_approval_error=${resume.error.code}`));
+      } else {
+        const source = driverSection('  async function continueUnknown()', '  // ---- Modes: safe rules');
+        const approvalPart = { old_approval_ok: resume.ok, old_approval_error: resume.error.code, file_still_exists: true };
+        const files: Record<string, any> = { 'cont-unknown-pre.json': { counters: { requests: 1 } }, 'cont03-part-approval.json': approvalPart,
+          'cont03-part-guards.json': { subs: [] }, 'cont03-part-mode.json': { subs: [] } };
+        await vm.runInNewContext(`${source}\ncontinueUnknown();`, { ...driver, record, out: jest.fn(), readJsonFile: (name: string) => files[name],
+          recoverFacts: async () => facts, setFixture: async () => undefined, counters: async () => ({ requests: 1 }),
+          clickContinue: async () => undefined, waitIdle: async () => undefined, providerLines: () => [firstRequest] });
+        expect(record).toHaveBeenCalledWith(caseId, 1, status, expect.any(String));
+      }
+    });
   });
 });
 
@@ -107,10 +476,16 @@ describe('ADR-0260 driver managed-process refresh', () => {
     ts.forEachChild(node, visit);
   };
   visit(tree);
-  function harness(statuses: string[] = ['exited'], failure?: string, blocked = false) {
+  function harness(statuses: string[] = ['exited'], failure?: string, blocked = false, picker?: 'opened' | 'ambiguous') {
     let now = 0; let snapshotIndex = 0; let activeId = 'before';
     const order: string[] = []; const out = jest.fn();
-    const create = { disabled: true, click: jest.fn(() => { order.push('click'); activeId = 'after'; }) };
+    const other = { dataset: { value: '__default__' }, disabled: false, click: jest.fn() };
+    const selected = { dataset: { value: 'ws-fixture' }, disabled: false, click: jest.fn(() => { activeId = 'after'; }) };
+    const dialog = { open: false, hidden: false, querySelectorAll: () => picker === 'ambiguous' ? [selected, selected] : [other, selected] };
+    const create = { disabled: true, click: jest.fn(() => {
+      order.push('click');
+      if (picker) dialog.open = true; else activeId = 'after';
+    }) };
     const stop = { hidden: false, click: jest.fn() };
     const refreshSnapshot = jest.fn(async () => {
       order.push('refresh'); await Promise.resolve();
@@ -123,16 +498,18 @@ describe('ADR-0260 driver managed-process refresh', () => {
     const exec = jest.fn(async (code: string) => {
       if (failure === 'exec') throw new Error('renderer execution failed');
       return vm.runInNewContext(code, { window: { win7AgentA9Workbench: { refreshSnapshot } },
-        document: { getElementById: (id: string) => id === 'conversation-new' ? create : stop } });
+        document: { getElementById: (id: string) => id === 'conversation-new' ? create : id === 'conversation-new-dialog' ? dialog : stop } });
     });
     const writeJson = jest.fn(); const driverProcess = { exitCode: 1 }; const quit = jest.fn();
     const box: any = { exec, out, Date: { now: () => now }, env: {}, MODE: 'TEST_ONLY', ownsExit: false, p2Case: false,
       results: [], evidenceIndex: [], ipcLog: [], dialogLog: [], startedAt: 0, resultFile: 'TEST_ONLY', driverExitCode: 1,
       writeJson, process: driverProcess, app: { quit },
       sleep: jest.fn(async (ms: number) => { now += ms; }), conversationId: async () => activeId,
-      snapshot: jest.fn(async () => ({ managedProcesses: [{ lastProbeStatus: statuses[Math.min(snapshotIndex++, statuses.length - 1)] }] })) };
+      snapshot: jest.fn(async () => ({ scope: { workspaceId: 'ws-fixture' },
+        managedProcesses: [{ lastProbeStatus: statuses[Math.min(snapshotIndex++, statuses.length - 1)] }] })) };
     vm.runInNewContext(`${declarations.join('\n')}\n${Object.values(functions).join('\n')}\nthis.api = { newConversation, stopAllManaged, finish };`, box);
-    return { ...box.api, out, refreshSnapshot, create, stop, order, exec, writeJson, driverProcess, quit, snapshot: box.snapshot, sleep: box.sleep, time: () => now };
+    return { ...box.api, out, refreshSnapshot, create, stop, order, exec, writeJson, driverProcess, quit, selected, other,
+      snapshot: box.snapshot, sleep: box.sleep, time: () => now };
   }
   test.each([['exited'], ['running', 'starting', 'exited']])('stopAllManaged refreshes once before returning after %j', async (...statuses: string[]) => {
     const run = harness(statuses);
@@ -148,6 +525,19 @@ describe('ADR-0260 driver managed-process refresh', () => {
     expect(run.order).toEqual(['refresh', 'refreshed', 'click']);
     expect(run.refreshSnapshot).toHaveBeenCalledTimes(1); expect(run.refreshSnapshot).toHaveBeenCalledWith();
     expect(run.create.click).toHaveBeenCalledTimes(1); expect(run.out).not.toHaveBeenCalled();
+  });
+  test('newConversation selects the active workspace when the picker opens', async () => {
+    const run = harness(['exited'], undefined, false, 'opened');
+    expect(await run.newConversation()).toBe('after');
+    expect(run.create.click).toHaveBeenCalledTimes(1);
+    expect(run.selected.click).toHaveBeenCalledTimes(1);
+    expect(run.other.click).not.toHaveBeenCalled();
+  });
+  test('newConversation will not choose an ambiguous picker entry or reopen the picker', async () => {
+    const run = harness(['exited'], undefined, false, 'ambiguous');
+    await expect(run.newConversation()).rejects.toThrow('A9_BATCH2_DRIVER_WORKSPACE_PICKER_ENTRY');
+    expect(run.create.click).toHaveBeenCalledTimes(1);
+    expect(run.selected.click).not.toHaveBeenCalled();
   });
   describe.each(['stopAllManaged', 'newConversation'])('%s', (operation) => {
     test.each(['throw', 'null', 'undefined', 'long', 'exec'])('a %s refresh failure writes bounded evidence and stops the driver', async (failure) => {
@@ -3048,12 +3438,23 @@ describe('A9-33 batch-2 smoke pieces', () => {
         events: async () => ({ events: [] }), toolEndsFor: () => [], settleResidue: async () => ({ residue: [], newFacts: [] }),
         exec: async (source: string) => {
           const result = vm.runInNewContext(source, { document: { readyState: 'complete', getElementById: node },
-            window: { win7AgentA9Workbench: { refreshSnapshot: async () => { render(); return { activeConversationId: activeId }; } } } });
+            window: {
+              win7Agent: { a9: { snapshot: async () => ({ ok: true, snapshot: { scope: { workspaceId: 'fixture-workspace' }, activeConversationId: activeId } }) } },
+              win7AgentA9Workbench: { refreshSnapshot: async () => { render(); return { activeConversationId: activeId }; } },
+            } });
           if (options.loseClickReply && clicks > 0) throw new Error('click reply unavailable');
           return result;
         },
         sleep: async (ms: number) => { now += ms; if (clickedAt !== null && now - clickedAt >= (options.switchAfter ?? 0)) activeId = 'after'; if (!options.staleDirectory) render(); } };
-      vm.runInNewContext(`${slice(driverSource, 'async function waitFor(condition, timeoutMs, label)', '  // ---- SQLite inspection')}\n${slice(driverSource, 'let workbenchRefreshFailure = null;', '  // A conversation switch')}\n${slice(driverSource, 'async function reloadRenderer()', '  // Samples DOM')}\n${slice(driverSource, 'const fastOutcome = async (token, label)', '    const fast = await fastOutcome')}\nthis.create = newConversation; this.fast = fastOutcome;`, driver);
+      const code = [
+        slice(driverSource, 'async function waitFor(condition, timeoutMs, label)', '  // ---- SQLite inspection'),
+        slice(driverSource, 'const snapshot = async', 'const currentScope = async'),
+        slice(driverSource, 'let workbenchRefreshFailure = null;', '  // A conversation switch'),
+        slice(driverSource, 'async function reloadRenderer()', '  // Samples DOM'),
+        slice(driverSource, 'const fastOutcome = async (token, label)', '    const fast = await fastOutcome'),
+        'this.create = newConversation; this.fast = fastOutcome;',
+      ].join('\n');
+      vm.runInNewContext(code, driver);
       return { create: driver.create, fast: driver.fast, clicks: () => clicks, time: () => now, reloads: () => reloads, submitted, button: node('conversation-new') };
     }
 
@@ -5597,7 +5998,7 @@ describe('A9-33 batch-2 rehearsal 6 fixes', () => {
     function stage(options: { followsClick?: boolean; titles?: string[]; active?: string; duplicateRowOf?: string; rowSource?: string } = {}) {
       const titles = options.titles || ['b2:s02', 'b2:bg-fast-exit'];
       const initial = options.active || 'conv-b';
-      const world: any = { active: initial, pageCurrent: initial, bridgeCalls: 0, clicks: 0 };
+      const world: any = { active: initial, pageCurrent: initial, bridgeCalls: 0, bridgeScopes: [] as any[], clicks: 0 };
       const conversations = titles.map((title, index) => ({ sessionId: index === 0 ? 'conv-a' : 'conv-b', title, state: 'active' }));
       // A row as the renderer builds it: the label is "<title>，<status>，更新于 <time>" and the title is the text of the <strong> element.
       const button = (conversation: any) => ({
@@ -5609,8 +6010,11 @@ describe('A9-33 batch-2 rehearsal 6 fixes', () => {
       const buttons = conversations.map(button);
       if (options.duplicateRowOf) buttons.push(button(conversations.find((item) => item.sessionId === options.duplicateRowOf)));
       const win: any = { win7Agent: { a9: {
-        snapshot: async () => ({ ok: true, snapshot: { activeConversationId: world.active, conversations } }),
-        activateConversation: async (id: string) => { world.bridgeCalls += 1; world.active = id; return { ok: true }; },
+        snapshot: async () => ({ ok: true, snapshot: { scope: { workspaceId: 'ws-1', conversationId: world.active }, activeConversationId: world.active, conversations } }),
+        forScope: (scope: any) => ({
+          activateConversation: async (id: string) => { world.bridgeScopes.push(scope); world.bridgeCalls += 1; world.active = id; return { ok: true }; },
+        }),
+        activateConversation: async () => { throw new Error('unscoped activateConversation must not be called'); },
       } } };
       const doc = { querySelectorAll: () => buttons };
       const exec = async (source: string) => vm.runInNewContext(source, { document: doc, window: win, Array, Boolean, String, JSON });
@@ -5644,7 +6048,7 @@ describe('A9-33 batch-2 rehearsal 6 fixes', () => {
     test('a title shared by two conversations falls back to the bridge call and says so', async () => {
       const { api, world } = stage({ titles: ['same', 'same'] });
       expect(await api.activateConversation('conv-a')).toEqual({ method: 'bridge' });
-      expect(world).toMatchObject({ clicks: 0, bridgeCalls: 1 });
+      expect(world).toMatchObject({ clicks: 0, bridgeCalls: 1, bridgeScopes: [{ workspaceId: 'ws-1', conversationId: 'conv-b' }] });
       await expect(stage({ titles: ['same', 'same'] }).api.switchConversationInUi('conv-a')).rejects.toThrow(/^A9_BATCH2_DRIVER_CONVERSATION_TITLE_NOT_UNIQUE:same:2/);
     });
 
@@ -6342,7 +6746,7 @@ describe('A9-33 batch-2 journey closures', () => {
       const outs: any[] = []; const records: any[][] = [];
       const count = options.continueEvents === undefined ? 1 : options.continueEvents;
       const box: any = {
-        readJsonFile: () => preFacts(), recoverFacts: async () => facts, oldApprovalResult: async () => ({ ok: false, error: { code: 'A9_APPROVAL_STALE' } }),
+        readJsonFile: () => preFacts(), recoverFacts: async () => facts, oldApprovalResult: async () => ({ ok: false, error: { code: 'A9_APPROVAL_UNKNOWN' } }),
         fs: { existsSync: () => true }, path, workspaceRoot: '/workspace', attemptDir: '/attempt', writeJson: () => undefined,
         counters: async () => ({ requests: 5 }), setFixture: async () => undefined, exec: async () => 'double-clicked', waitIdle: async () => ({}),
         events: async () => ({ events: Array.from({ length: count }, () => ({ eventType: 'task_continue_requested', turnId: 'turn-new', payload: { data: { taskId: 'task-1' } } })) }),
@@ -6945,6 +7349,122 @@ describe('A9-39 phase 2 fixed secrets contract', () => {
       const facts = positive('B2-A38-05'); Object.assign(facts.rows[0], patch);
       expect(driver.evaluatePhase2Case('B2-A38-05', facts).status).toBe('FAIL');
     }
+  });
+
+  describe('B2-A38-05 stream restart collection', () => {
+    const caseId = 'B2-A38-05';
+    const actions = ['archive', 'restore', 'activate'];
+    const code = [
+      driverSection('  const snapshot = async', '  const domState ='),
+      driverSection('  const conversationId = async', '  let workbenchRefreshFailure'),
+      driverSection('  const p2Hits =', '  const p2SidResult ='),
+      driverSection('  function p2Finish(', '  function p2Stage('),
+      driverSection('  function p2Sqlite(', '  function p2Strings('),
+      driverSection('  async function p2Surfaces(', '  function p2Projections('),
+      driverSection('  async function phase2StreamsRestart(', '  // Observe, do not substitute'),
+      'phase2StreamsRestart;',
+    ].join('\n');
+
+    async function collect(fault: string | null, expectRestart: (restart: () => Promise<void>, state: any) => Promise<void>) {
+      const root = temp('stream-restart');
+      const facts = positive(caseId);
+      const pre = batch2RuntimeBridge(root);
+      try {
+        const runtime = pre.open();
+        for (const [index, row] of facts.rows.entries()) {
+          row.conversation_id = runtime.getActiveConversationId();
+          if (index < facts.rows.length - 1) expect(runtime.archiveConversation(row.conversation_id).ok).toBe(true);
+        }
+      } finally { await pre.close(); }
+      const alreadyActive = facts.rows[facts.rows.length - 1].conversation_id;
+      if (fault === null) facts.rows.unshift(facts.rows.pop());
+      if (fault === 'missing-sample') facts.rows.pop();
+      let injected = false;
+      const bridge = batch2RuntimeBridge(root, async (request, dispatch) => {
+        if (!injected && fault && actions.includes(fault) && request.action === `a9.conversation.${fault}`) {
+          injected = true;
+          const refusal = await dispatch({ ...request, scope: { ...request.scope, conversationId: 'obsolete-scope' } });
+          expect(refusal).toMatchObject({ ok: false, error: { code: 'A9_SCOPE_STALE' } });
+          return refusal;
+        }
+        const reply = await dispatch(request);
+        if (!injected && ((fault === 'wrong-active' && request.action === 'a9.conversation.activate')
+          || (fault === 'scope-change' && request.action === 'a9.events.query'))) {
+          injected = true;
+          expect(reply).toMatchObject({ ok: true });
+          const create = await dispatch({ ...request, action: 'a9.conversation.create', payload: {} });
+          expect(create).toMatchObject({ ok: true });
+          expect(create.conversationId).not.toBe(request.scope.conversationId);
+        }
+        if (!injected && fault === 'wrong-events' && request.action === 'a9.events.query') {
+          injected = true;
+          return { ...reply, conversationId: 'other-conversation' };
+        }
+        return reply;
+      });
+      try {
+        const runtime = bridge.open();
+        expect(runtime.getActiveConversationId()).toBe(alreadyActive);
+        const out = jest.fn();
+        const record = jest.fn();
+        const runRestart = vm.runInNewContext(code, { Buffer, exec: bridge.exec, p2: fixtures, p2Case: caseId, sha256: driver.sha256,
+          p2Bootstrap: async () => undefined, p2Prepared: () => facts, p2RestartFacts: restart,
+          p2Envelope: (rows: any[]) => ({ ...facts, rows }), p2EvidenceName: () => 'a38-05.json', out, record, evaluatePhase2Case: driver.evaluatePhase2Case,
+          dbAll: (sql: string) => {
+            const db = new Database(path.join(bridge.dataRoot, 'a9-state.db'), { readonly: true, fileMustExist: true });
+            try { return db.prepare(sql).all(); } finally { db.close(); }
+          },
+        });
+        const requests = () => bridge.invoke.mock.calls.map(([, request]) => request).filter(({ action }) => action !== 'a9.snapshot.get');
+        await expectRestart(runRestart, { out, record, requests, rows: facts.rows });
+        if (fault && fault !== 'missing-sample') expect(injected).toBe(true);
+      } finally { await bridge.close(); }
+    }
+
+    test('reads each sample from its conversation after restart, including the one already active', async () => {
+      await collect(null, async (restart, { requests, rows, out, record }) => {
+        await restart();
+        const queried = (row: any) => ['a9.events.query', row.conversation_id, row.conversation_id];
+        expect(requests().map(({ action, scope, payload }: any) => [action, scope.conversationId, payload.conversationId])).toEqual([
+          queried(rows[0]), ...rows.slice(1).flatMap((row: any, index: number) => [
+            ['a9.conversation.archive', rows[index].conversation_id, rows[index].conversation_id],
+            ['a9.conversation.restore', expect.any(String), row.conversation_id],
+            ['a9.conversation.activate', row.conversation_id, row.conversation_id], queried(row),
+          ]),
+        ]);
+        expect(out).toHaveBeenCalledWith('a38-05.json', expect.objectContaining({ verdict: expect.objectContaining({ status: 'PASS' }) }));
+        expect(record.mock.calls.map(([, , status]: any[]) => status)).toEqual(['PASS', 'PASS']);
+      });
+    });
+
+    test.each(actions)('a rejected %s aborts collection before scanning', async (method) => {
+      await collect(method, async (restart, { requests, out, record }) => {
+        await expect(restart()).rejects.toThrow(`A9_39_STREAM_RESTART_${method.toUpperCase()}_REFUSED:A9_SCOPE_STALE`);
+        expect(requests().map(({ action }: any) => action)).toEqual(actions.slice(0, actions.indexOf(method) + 1).map((name) => `a9.conversation.${name}`));
+        expect(out).not.toHaveBeenCalled();
+        expect(record).not.toHaveBeenCalled();
+      });
+    });
+
+    test.each([
+      ['wrong-active', 'A9_39_STREAM_RESTART_SCOPE_MISMATCH:BEFORE'],
+      ['scope-change', 'A9_39_STREAM_RESTART_SCOPE_MISMATCH:AFTER'],
+      ['wrong-events', 'A9_39_STREAM_RESTART_EVENTS_MISMATCH'],
+    ])('%s cannot attach the scan to a sample', async (fault, error) => {
+      await collect(fault, async (restart, { requests, out, record }) => {
+        await expect(restart()).rejects.toThrow(error);
+        expect(requests().filter(({ action }: any) => action === 'a9.events.query')).toHaveLength(fault === 'wrong-active' ? 0 : 1);
+        expect(out).not.toHaveBeenCalled();
+        expect(record).not.toHaveBeenCalled();
+      });
+    });
+
+    test('an incomplete set of samples cannot pass', async () => {
+      await collect('missing-sample', async (restart, { record }) => {
+        await expect(restart()).rejects.toThrow(`A9_39_CASE_FAILED:${caseId}`);
+        expect(record.mock.calls.map(([, , status]: any[]) => status)).toEqual(['FAIL', 'FAIL']);
+      });
+    });
   });
 });
 

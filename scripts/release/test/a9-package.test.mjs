@@ -1793,7 +1793,7 @@ test('WIN7-37 carries A9-19 on the immutable WIN7-36 with a 21-case current-cand
   assert.ok(renderer.includes('function dismissNavigationDrawer()'));
   assert.ok(renderer.includes('function renderLivePreview(block, terminal)'));
   const runtime = fs.readFileSync(path.join(stage, 'resources', 'app', 'product', 'a9-agent-runtime.js'), 'utf8');
-  assert.ok(runtime.includes('liveModelPreview: computeLiveModelPreview()'));
+  assert.ok(runtime.includes('liveModelPreview: computeLiveModelPreview(session)'));
   assert.equal(manifest.source_dirty, false);
   assert.equal(manifest.external_acceptance_eligible, true);
   assert.equal(manifest.gates.win7, 'NOT_PERFORMED');

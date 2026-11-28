@@ -22,6 +22,15 @@ function seed(root, nativeImage) {
   const image = nativeImage.createFromBitmap(Buffer.alloc(1600 * 900 * 4, 255), { width: 1600, height: 900 });
   write(PNG, image.toPNG()); write(JPEG, image.toJPEG(80));
 }
+function systemBlock(messages, tag) {
+  const block = new RegExp('^<' + tag + '>\\n[\\s\\S]*?^</' + tag + '>$', 'm');
+  for (const message of messages) {
+    if (message.role !== 'system' || typeof message.content !== 'string') continue;
+    const match = block.exec(message.content);
+    if (match) return match[0];
+  }
+  return null;
+}
 function step(state, parsed) {
   // read_image appends a synthetic user message with image parts. It is not a new control prompt.
   const users = parsed.messages.filter(m => m.role === 'user' && typeof m.content === 'string'); const prompt = users.length ? users[users.length - 1].content : '';
@@ -40,11 +49,11 @@ function step(state, parsed) {
     need(extension.pending === null && (extension.kind === undefined || extension.done), 'TOOLS_SEQUENCE');
     extension.kind = kind; extension.next = 0; extension.done = false;
     need(kind === 'on' ? names.includes('read_image') : !names.includes('read_image'), 'IMAGE_CAPABILITY_GATE');
-    const env = parsed.messages.find(m => m.role === 'system' && typeof m.content === 'string' && m.content.startsWith('<environment_facts>'));
-    need(env && env.content.includes(os.release()) && env.content.includes(process.versions.node)
-      && Buffer.byteLength(env.content) < 1800, 'ENVIRONMENT_FACTS');
-    const catalog = parsed.messages.find(m => m.role === 'system' && typeof m.content === 'string' && m.content.startsWith('<skill_catalog>'));
-    need(catalog && catalog.content.includes(SKILL) && !catalog.content.includes(PRIVATE) && !catalog.content.includes('A943_INVALID_METADATA'), 'SKILL_CATALOG');
+    const env = systemBlock(parsed.messages, 'environment_facts');
+    need(env && env.includes(os.release()) && env.includes(process.versions.node)
+      && Buffer.byteLength(env) < 1800, 'ENVIRONMENT_FACTS');
+    const catalog = systemBlock(parsed.messages, 'skill_catalog');
+    need(catalog && catalog.includes(SKILL) && !catalog.includes(PRIVATE) && !catalog.includes('A943_INVALID_METADATA'), 'SKILL_CATALOG');
     if (kind === 'off') need(!JSON.stringify(parsed.messages).includes(PRIVATE), 'SKILL_BODY_EAGERLY_LEAKED');
   }
   if (extension.pending) {
@@ -79,7 +88,8 @@ function step(state, parsed) {
 }
 async function workbench({ win, evaluate, click, wait, snapshot }) {
   const initial = await snapshot();
-  const renamed = await evaluate(`window.win7Agent.a9.renameConversation(${JSON.stringify(initial.activeConversationId)},${JSON.stringify(TITLE)})`);
+  need(initial.scope && initial.scope.workspaceId, 'LONG_TITLE_SCOPE_UNAVAILABLE');
+  const renamed = await evaluate(`window.win7Agent.a9.forScope(${JSON.stringify(initial.scope)}).renameConversation(${JSON.stringify(initial.activeConversationId)},${JSON.stringify(TITLE)})`);
   need(renamed && renamed.ok, 'LONG_TITLE_RENAME');
   await evaluate('window.win7AgentA9Workbench.refreshSnapshot()');
   await wait(() => evaluate(`Array.from(document.querySelectorAll('#conversation-list button')).some(b=>b.title.includes(${JSON.stringify(TITLE)}))`), 5000, 'LONG_TITLE_VISIBLE');

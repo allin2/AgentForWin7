@@ -177,7 +177,7 @@ describe('A9-32 developer and A9-43 alpha.3 batch-2 package binding', () => {
   const BATCH2 = 'A9-BATCH2-INPUTS-D013-V26-MANAGED';
   const AUTHORITY = { formal_input_lock_sha256: 'b'.repeat(64), approval_registry_commit: 'c'.repeat(40), approval_registry_sha256: 'd'.repeat(64) };
 
-  function managed(kind: 'a9-32' | 'batch2' | 'alpha4' | 'alpha5' | 'alpha6' | 'alpha7' | 'alpha8' | 'alpha9' | 'alpha10' | 'alpha8-dev' | 'a9-31') {
+  function managed(kind: 'a9-32' | 'batch2' | 'alpha4' | 'alpha5' | 'alpha6' | 'alpha7' | 'alpha8' | 'alpha9' | 'alpha10' | 'alpha11' | 'alpha8-dev' | 'a9-31') {
     const env = fixture();
     const descriptorFile = path.join(env.productRoot, '..', 'a9-runtime.json');
     const manifestFile = path.join(env.releaseRoot, 'release-manifest.json');
@@ -283,6 +283,20 @@ describe('A9-32 developer and A9-43 alpha.3 batch-2 package binding', () => {
       try { mutate(env); env.save(); expect(() => load(env.productRoot)).toThrow('A9_PACKAGE_RUNTIME_CONFIG_INVALID'); }
       finally { env.cleanup(); }
     }
+  });
+
+  it('A9-76 starts alpha.11 and rejects the alpha.10 candidate identity', () => {
+    const env = managed('alpha11');
+    try {
+      expect(load(env.productRoot)).toMatchObject({
+        version: '0.3.0-alpha.11', releaseId: 'WIN7-CODING-AGENT-A9-ALPHA11',
+        runnerHelperProfile: MANAGED, runnerHelperProtocol: 3,
+      });
+      expect(env.descriptor.candidate).toBe('WIN7-65');
+      env.descriptor.candidate = env.manifest.candidate = 'WIN7-64';
+      env.save();
+      expect(() => load(env.productRoot)).toThrow('A9_PACKAGE_RUNTIME_CONFIG_INVALID');
+    } finally { env.cleanup(); }
   });
 
   it('A9-73 starts with the alpha.10 release input lock and rejects the retired candidate number', () => {

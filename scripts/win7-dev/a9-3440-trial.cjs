@@ -18,6 +18,21 @@ const save = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null,
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const need = (condition, code) => { if (!condition) throw new Error(code); };
 
+async function createConversationInWorkspace(evaluate, click, workspaceId) {
+  await click('#conversation-new');
+  if (!await evaluate('typeof window.win7Agent.a9.activateWorkspace === "function"')) return;
+  need(typeof workspaceId === 'string' && workspaceId.length > 0, 'CONVERSATION_WORKSPACE_UNBOUND');
+  const id = await waitFor(() => evaluate(`(() => {
+    const picker = document.getElementById('conversation-new-dialog');
+    if (!picker || !picker.open || picker.hidden) return null;
+    const matches = Array.from(picker.querySelectorAll('.project-picker-item'))
+      .filter(item => item.dataset.value === ${JSON.stringify(workspaceId)});
+    return matches.length === 1 && !matches[0].disabled ? matches[0].id : null;
+  })()`), 10000, 'CONVERSATION_WORKSPACE_PICKER');
+  need(/^conversation-workspace-option-[0-9]+$/.test(id), 'CONVERSATION_WORKSPACE_CONTROL');
+  await click('#' + id);
+}
+
 function inside(root, file) {
   const relative = path.win32.relative(root, file);
   return path.win32.isAbsolute(root) && path.win32.isAbsolute(file)
@@ -617,7 +632,9 @@ async function ui(config, mode) {
       check('INDEPENDENT_PID_ABSENCE', absence.pid === previous.handle.pid && !processRows().some((row) => row.pid === absence.pid));
       await waitFor(async () => (await snapshot()).activeConversationId, 20000, 'RESTORED_WORKSPACE');
       if (mode === 'reopen') {
-        const activate = await evaluate(`window.win7Agent.a9.activateConversation(${JSON.stringify(previous.conversation_id)})`);
+        const current = await snapshot();
+        need(current.scope && current.scope.workspaceId, 'REOPEN_SCOPE_UNAVAILABLE');
+        const activate = await evaluate(`window.win7Agent.a9.forScope(${JSON.stringify(current.scope)}).activateConversation(${JSON.stringify(previous.conversation_id)})`);
         check('REOPEN_ACTIVATION', activate && activate.ok === true);
       }
       const snap = await snapshot();
@@ -664,7 +681,7 @@ async function ui(config, mode) {
           && result.disposition_events[0].payload_json.includes('user_attested_after_restart'));
         check('DISPOSITION_ROW', readDb(config, mode, 'SELECT last_probe_status FROM a9_managed_processes WHERE handle_id=?',
           fact.handleId)[0].last_probe_status === 'user_dismissed');
-        await click('#conversation-new');
+        await createConversationInWorkspace(evaluate, click, (await snapshot()).scope?.workspaceId);
         await waitFor(async () => (await snapshot()).activeConversationId !== previous.conversation_id, 10000, 'NEW_CONVERSATION');
         await evaluate(`document.querySelector('input[name="a9-mode-choice"][value="read_only"]').checked=true;true`);
         await click('#a9-mode-apply');
@@ -867,7 +884,7 @@ async function portableUi(config) {
       && await evaluate('!document.getElementById("a9-mode-dialog").open'), 10000, 'READ_ONLY_SELECTED');
     check('INITIAL_PERMISSION_COMPLETED', true);
     await waitFor(() => evaluate('!document.getElementById("conversation-new").disabled'), 10000, 'NEW_CONVERSATION_ENABLED');
-    await click('#conversation-new');
+    await createConversationInWorkspace(evaluate, click, first.scope?.workspaceId);
     const next = await waitFor(async () => {
       const snap = await snapshot();
       return snap.activeConversationId && snap.activeConversationId !== first.activeConversationId ? snap : null;
@@ -900,7 +917,7 @@ async function portableUi(config) {
 }
 
 module.exports = { verifyExecution, admitConfig, inside, validateConfig, parseProcesses, observedTree, remainingInstances, isSgToolEnvironment, extendObservedTree,
-  processObservation, fixtureStep, startFixture, cleanEnvironment, prepareDriverRuntime, verifyPackage, ROOT, MODES };
+  processObservation, fixtureStep, startFixture, cleanEnvironment, prepareDriverRuntime, verifyPackage, createConversationInWorkspace, ROOT, MODES };
 if (require.main === module) {
   const args = process.argv.slice(2);
   const configFile = args[args.indexOf('--config') + 1];

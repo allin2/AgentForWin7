@@ -64,6 +64,7 @@ function adminBody(ctx,step,phase='',rows='',owned=false,deletes=[]) {
  need(/^[A-Za-z0-9_-]{1,64}$/.test(b.target_machine)&&/^S-1-5-21-[0-9-]+$/.test(b.target_sid),'ADMIN_IDENTITY');
  return Buffer.from(JSON.stringify({schema_version:1,step,phase,run_id:ctx.descriptor.run_id,
   session_id:b.p1.target_session_id,machine_name:b.target_machine,account_sid:b.target_sid,
+  target_ip:runContext.validate(ctx.descriptor).ssh_host,
   lock_holder:ctx.lockHolder,expires_at_utc:ctx.window.expires_at_utc,
   phase_seconds:p.dispatch.map(n=>p.seconds[n]),rows_base64:Buffer.from(rows).toString('base64'),
   owned,delete_phases:deletes.join(',')})+'\n','utf8');
@@ -372,6 +373,11 @@ function runMigration(args,deps={}) {
   preflight_ssh:0,total_control_ssh:transport.counts.ssh,total_transport_sessions:transport.counts.ssh+transport.counts.sftp,formal_gate_a:false,formal_gate_b:false,automatic_retry:false,automatic_retry_scope:'PHASE_AND_CONTROL_SSH',sftp_resumptions:{upload:Math.max(0,transport.counts.upload-1),download:Math.max(0,transport.counts.download-1)},sftp_max_sessions_per_batch:3};write(path.join(where.out,'RUN_RESULT.json'),result);return result;
 }
 function channelCapacityLimit(ctx, at) {
+ // A9-76 Alpha.11 rehearsal (OWNER_REHEARSAL_DECISION): 120-minute window, holder a976-rehearsal, 37 GB.
+ if(ctx.mode==='DEV_CHANNEL'&&ctx.lockHolder==='a976-rehearsal'){
+  const start=Date.parse(ctx.window?.starts_at_utc),end=Date.parse(ctx.window?.expires_at_utc);
+  if(end-start===7200000&&end<=Date.parse('2026-11-30T00:00:00Z')&&at>=start&&at<end)return 37000000000;
+ }
  const fifthStart=Date.parse('2026-10-31T01:16:21.000Z'),fifthEnd=Date.parse('2026-10-31T02:46:21.000Z');
  if(ctx.lockHolder==='a942-751c-7f41ca1c'&&Number.isFinite(at)&&at>=fifthStart&&at<fifthEnd
   &&Date.parse(ctx.window.expires_at_utc)<=fifthEnd)return 35000000000;

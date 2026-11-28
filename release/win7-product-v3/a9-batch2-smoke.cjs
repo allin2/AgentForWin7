@@ -410,6 +410,19 @@ function scanBytesForSecrets(bytes, extraLiterals) {
   for (const literal of extraLiterals || []) if (literal && (bytes.includes(Buffer.from(literal, 'utf8')) || bytes.includes(Buffer.from(literal, 'latin1')))) hits.push('configured-secret-literal');
   return hits;
 }
+function prepareLiteral(value, encoding) {
+  const needle = Buffer.from(value, encoding);
+  const prefix = needle.subarray(0, 8);
+  return { needle, prefix, key: prefix.toString('latin1') };
+}
+function includesPreparedLiteral(bytes, { needle, prefix, key }, prefixHits) {
+  // A missing byte prefix rules out every literal sharing it. A present prefix always needs an exact match.
+  if (!prefixHits.has(key)) prefixHits.set(key, bytes.includes(prefix));
+  return prefixHits.get(key) && (needle.length === prefix.length || bytes.includes(needle));
+}
+function includesPreparedByteLiteral(bytes, { utf8, latin1 }, prefixHits) {
+  return utf8.needle.length > 0 && (includesPreparedLiteral(bytes, utf8, prefixHits) || includesPreparedLiteral(bytes, latin1, prefixHits));
+}
 function listFilesRecursive(root, out = []) {
   if (!fs.existsSync(root)) return out;
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
@@ -435,7 +448,14 @@ function scanRun(runRoot, secretLiteral) {
   for (const sample of fixtures.SECRET_SAMPLES['B2-A38-03']) raw.push(`${fixtures.secretCredentials(sample.id).username}:${credentials.password}`);
   for (const id of ['B2-A38-04', 'B2-A38-08']) for (const sample of fixtures.SECRET_SAMPLES[id]) raw.push(fixtures.phase2Token(sample));
   const phase2Literals = [...new Set(raw.flatMap((value) => ['utf8', 'latin1'].flatMap((material) => fixtures.SECRET_FORMS.filter((form) => form !== 'path').map((form) => fixtures.secretForm(value, form, material)))))];
-  const phase2Controls = phase2Literals.map((value) => ({ sha256: sha256Bytes(Buffer.from(value)), detected: scanBytesForSecrets(Buffer.from(value), [value]).length > 0 }));
+  const phase2Needles = phase2Literals.map((value) => ({
+    utf8: prepareLiteral(value, 'utf8'), latin1: prepareLiteral(value, 'latin1'), utf16le: prepareLiteral(value, 'utf16le'),
+  }));
+  const phase2Controls = phase2Literals.map((value, index) => {
+    const bytes = Buffer.from(value);
+    const detected = includesPreparedByteLiteral(bytes, phase2Needles[index], new Map()) || scanBytesForSecrets(bytes, []).length > 0;
+    return { sha256: sha256Bytes(bytes), detected };
+  });
   const controlledInputs = [];
   let scanned = 0;
   for (const file of listFilesRecursive(runRoot)) {
@@ -449,8 +469,12 @@ function scanRun(runRoot, secretLiteral) {
       controlledInputs.push({ file: relative, size: bytes.length, sha256: sha256Bytes(bytes), reason: 'A37-03 baseline input created before secret registration; unsafe restore is refused' });
       continue;
     }
-    const hits = scanBytesForSecrets(bytes, [secretLiteral, ...phase2Literals]);
-    for (const literal of phase2Literals) if (bytes.includes(Buffer.from(literal, 'utf16le'))) { hits.push('phase2-utf16-secret'); break; }
+    const hits = scanBytesForSecrets(bytes, [secretLiteral]);
+    const prefixHits = new Map();
+    for (const literal of phase2Needles) {
+      if (includesPreparedByteLiteral(bytes, literal, prefixHits)) hits.push('configured-secret-literal');
+    }
+    if (phase2Needles.some(({ utf16le }) => includesPreparedLiteral(bytes, utf16le, prefixHits))) hits.push('phase2-utf16-secret');
     if (hits.length) findings.push({ file: path.relative(runRoot, file), hits });
   }
   return { positive_control_detected: controlHits.includes('configured-secret-literal') && controlHits.includes('bearer-token') && controlHits.includes('api-key-prefix'),
@@ -747,6 +771,8 @@ function killTree(pid, scope, reason) {
 
 // ADR-0264/0305. These are instance-bound fixture exceptions, never a general system-image allowlist.
 const CLEANUP_SID = 'S-1-5-21-1708701742-428676696-1831205153-1001';
+// ADR-0366: the assembled WIN7-65 contract authorizes only the measured agent desktop.
+const CLEANUP_SESSION_ID = fixtures.CONTRACT.candidate === 'WIN7-65' ? 1 : 2;
 const FIXTURE_IMAGES = Object.freeze({ cmd: 'C:\\Windows\\System32\\cmd.exe',
   powershell: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ping: 'C:\\Windows\\System32\\PING.EXE' });
 function cleanupInteger(value) { return (typeof value === 'number' || typeof value === 'string') && /^[1-9][0-9]*$(?![\s\S])/.test(String(value)) && Number.isSafeInteger(Number(value)); }
@@ -875,7 +901,7 @@ function createCleanupScope(ctx, runtime, mode, hooks = {}) {
     // ADR-0304/0305: one container per run; candidate (p) and evidence (e) are sibling roots inside it.
     const container = path.win32.join('C:\\A9-DEV\\run', String(ctx.runId || '').toLowerCase().slice(0, 8));
     if (!ctx.request || !ctx.request.target || ctx.request.target.account_sid !== CLEANUP_SID
-      || ctx.request.target.session_id !== 2 || String(ctx.request.target.machine_name).toLowerCase() !== 'dccs-chaizl-pc'
+      || ctx.request.target.session_id !== CLEANUP_SESSION_ID || String(ctx.request.target.machine_name).toLowerCase() !== 'dccs-chaizl-pc'
       || String((hooks.hostname || os.hostname)()).toLowerCase() !== 'dccs-chaizl-pc'
       || !Number.isFinite(expires) || Date.now() >= expires
       || !ctx.request.bindings || !/^[a-f0-9]{40}$/.test(ctx.request.bindings.source_commit || '')
@@ -904,7 +930,7 @@ function createCleanupScope(ctx, runtime, mode, hooks = {}) {
     if (!sameCleanupIdentity(driver, liveDriver && { ...liveDriver, sid: CLEANUP_SID }) || commands.failed) throw new Error('A9_BATCH2_CLEANUP_BINDING_NOT_OBSERVED');
     const descendants = liveDescendants(rows, [driver]);
     for (const item of b.instances) {
-      if (!cleanupInteger(item.pid) || !cleanupInteger(item.parent) || !cleanupStamp(item.created) || item.sid !== CLEANUP_SID || item.session !== 2
+      if (!cleanupInteger(item.pid) || !cleanupInteger(item.parent) || !cleanupStamp(item.created) || item.sid !== CLEANUP_SID || item.session !== CLEANUP_SESSION_ID
         || !Object.values(FIXTURE_IMAGES).some((image) => image.toLowerCase() === String(item.image).toLowerCase())) throw new Error('A9_BATCH2_CLEANUP_BOUND_IDENTITY_INVALID');
       const live = cleanupIdentity(rows.find((row) => Number(row.ProcessId) === item.pid));
       if (item.pid !== b.root_pid && !live) { tracked.set(`${item.pid}:${item.created}`, item); continue; }
@@ -931,7 +957,7 @@ function createCleanupScope(ctx, runtime, mode, hooks = {}) {
     if (commands.failed) throw new Error('A9_BATCH2_CLEANUP_PING_COMMAND_UNKNOWN');
     for (const child of liveDescendants(rows, parents)) {
       const item = cleanupIdentity(rows.find((row) => Number(row.ProcessId) === child.pid));
-      if (!item || item.image.toLowerCase() !== FIXTURE_IMAGES.ping.toLowerCase() || item.session !== 2
+      if (!item || item.image.toLowerCase() !== FIXTURE_IMAGES.ping.toLowerCase() || item.session !== CLEANUP_SESSION_ID
         || !/^"?(?:c:\\windows\\system32\\)?ping(?:\.exe)?"?\s+-n\s+2\s+127\.0\.0\.1\s*$(?![\s\S])/i.test(commands.byPid.get(String(child.pid)) || '')) throw new Error('A9_BATCH2_CLEANUP_PING_NOT_BOUND');
       const key = `${item.pid}:${item.created}`;
       if (!tracked.has(key)) { const facts = owner(item.pid); if (facts.status === 'ALREADY_ENDED') continue;
@@ -945,6 +971,7 @@ function createCleanupScope(ctx, runtime, mode, hooks = {}) {
     return !current || current.CreationDate !== identity.created;
   };
   const terminateOne = (item) => {
+    if (item.session !== CLEANUP_SESSION_ID || item.sid !== CLEANUP_SID) throw new Error('A9_BATCH2_CLEANUP_TARGET_NOT_AUTHORIZED');
     log({ action: 'TERMINATE_INTENT', identity: item });
     const result = owner(item.pid, item);
     if (result.status !== 'TERMINATED' && result.status !== 'ALREADY_ENDED') throw new Error('A9_BATCH2_CLEANUP_TERMINATE_UNKNOWN');
@@ -966,7 +993,7 @@ function createCleanupScope(ctx, runtime, mode, hooks = {}) {
   return {
     admit() {
       admission(); const facts = owner(process.pid); const groups = exec('whoami_groups');
-      if (facts.status !== 'FACTS' || facts.identity.session !== 2 || facts.identity.sid !== CLEANUP_SID
+      if (facts.status !== 'FACTS' || facts.identity.session !== CLEANUP_SESSION_ID || facts.identity.sid !== CLEANUP_SID
         || !rootImage(facts.identity.image) || groups.status !== 0 || groups.error || parseIntegrity(groups.stdout) !== 'Medium') throw new Error('A9_BATCH2_CLEANUP_RUNTIME_IDENTITY_UNKNOWN');
       if (typeof SharedArrayBuffer !== 'function' || typeof Atomics !== 'object' || typeof Atomics.wait !== 'function'
         || Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 0) !== 'timed-out') throw new Error('A9_BATCH2_CLEANUP_BOUNDED_WAIT_UNAVAILABLE');
@@ -976,7 +1003,7 @@ function createCleanupScope(ctx, runtime, mode, hooks = {}) {
     bind(pid) {
       admission(); const rows = snapshot(); const item = cleanupIdentity(rows.find((row) => Number(row.ProcessId) === pid));
       const facts = item && owner(pid);
-      if (!item || item.image.toLowerCase() !== String(runtime.electronPath).toLowerCase() || !facts || facts.status !== 'FACTS'
+      if (!item || item.session !== CLEANUP_SESSION_ID || item.image.toLowerCase() !== String(runtime.electronPath).toLowerCase() || !facts || facts.status !== 'FACTS'
         || !sameCleanupIdentity({ ...item, sid: CLEANUP_SID }, facts.identity)) throw new Error('A9_BATCH2_CLEANUP_DRIVER_NOT_BOUND');
       driver = facts.identity; log({ action: 'BIND_DRIVER', identity: driver });
     },
@@ -996,7 +1023,7 @@ function createCleanupScope(ctx, runtime, mode, hooks = {}) {
         const bound = tracked.get(`${item.pid}:${item.created}`);
         const inside = rootImage(item.image) && (connected.has(item.pid)
           || (item.image.toLowerCase().startsWith(`${path.win32.dirname(runtime.electronPath).toLowerCase()}\\`) && item.created >= driver.created));
-        if (item.session !== 2 || (!inside && (!bound || !sameCleanupIdentity(bound, { ...item, sid: CLEANUP_SID })))) throw new Error('A9_BATCH2_CLEANUP_TARGET_NOT_AUTHORIZED');
+        if (item.session !== CLEANUP_SESSION_ID || (!inside && (!bound || !sameCleanupIdentity(bound, { ...item, sid: CLEANUP_SID })))) throw new Error('A9_BATCH2_CLEANUP_TARGET_NOT_AUTHORIZED');
         const facts = owner(item.pid);
         if (facts.status === 'ALREADY_ENDED') continue;
         if (facts.status !== 'FACTS' || !sameCleanupIdentity({ ...item, sid: CLEANUP_SID }, facts.identity)) throw new Error('A9_BATCH2_CLEANUP_IDENTITY_CHANGED');

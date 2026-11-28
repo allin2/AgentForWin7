@@ -366,3 +366,5 @@
 | ADR-0361 | A9-70 配对转移 Windows 8.3 根目录别名边界与 CI 权限夹具登记 | Accepted |
 | ADR-0362 | 全项目体验与交互重构（复杂留给系统） | Accepted |
 | ADR-0364 | Staging State 与 Shell 修复合入 | Accepted |
+| ADR-0365 | A9-76 Alpha.11 发布身份与正式验收路径 | Accepted |
+| ADR-0366 | A9-76 WIN7-65 普通桌面清理会话绑定 | Accepted |

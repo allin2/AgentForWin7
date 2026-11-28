@@ -27,11 +27,12 @@ function check(ctx, options, reserve) {
   const planBytes=bytes(settings,'phasePlanBytes','phasePlanPath');
   need(same(gate.parseJSON(planBytes),require('./phase-plan.cjs').fromBudget(ctx.budget)),'PHASE_PLAN_BYTES');
   const raw = bytes(settings, 'executionBindingBytes', 'executionBindingPath'), sha256 = context.sha(raw);
-  target.verify(raw, sha256, ctx, now);
-  gate.presign(gate.parseJSON(raw), ctx, 'FULL');
+  const binding = target.verify(raw, sha256, ctx, now);
+  gate.presign(binding, ctx, 'FULL');
   const requested = { max_requests: ctx.budget.p1.max_phase_requests, max_wall_seconds: ctx.budget.p1.max_total_seconds,
     max_real_model_requests: ctx.budget.p1.max_real_model_requests };
   for (const n of Object.values(requested)) need(Number.isSafeInteger(n) && n >= 0, 'BUDGET');
+  if (settings.lockHolder === 'a976-rehearsal') need(settings.mode === 'DEV_CHANNEL', 'A976_REHEARSAL_ONLY');
   if (settings.mode === 'DEV_CHANNEL') {
     need(settings.developmentScope&&same(settings.inputBindings,settings.developmentScope.execution_inputs),'DEV_SCOPE_INPUT_BINDINGS');
   }
@@ -44,12 +45,22 @@ function check(ctx, options, reserve) {
   } else {
     authority.validateDevelopment(settings);
     const scope = settings.developmentScope;
-    need(scope && scope.schema_version === 1 && scope.authorization === 'A9-43/ENGINEERING_03-r2'
+    need(scope && scope.schema_version === 1 && (scope.authorization === 'A9-43/ENGINEERING_03-r2'
+      || scope.authorization === 'A9-76/ALPHA11-REHEARSAL')
       && scope.source_commit === ctx.facts.source_commit && scope.account_sid === ctx.budget.target_sid
       && scope.machine_name === ctx.budget.target_machine, 'DEV_SCOPE');
     need(now >= context.time(ctx.window.starts_at_utc, 'DEV_START') && now < context.time(ctx.window.expires_at_utc, 'DEV_END')
       && context.time(ctx.window.expires_at_utc, 'DEV_END') <= context.time(scope.expires_at_utc, 'DEV_SCOPE_END')
-      && context.time(scope.expires_at_utc, 'DEV_SCOPE_END') <= Date.parse('2026-11-28T00:00:00Z'), 'DEV_SCOPE_WINDOW');
+      && context.time(scope.expires_at_utc, 'DEV_SCOPE_END') <= Date.parse('2026-11-30T00:00:00Z'), 'DEV_SCOPE_WINDOW');
+    if (binding.kind === 'WIN7_65_EXECUTION_BINDING'
+      || scope.authorization === 'A9-76/ALPHA11-REHEARSAL' || settings.lockHolder === 'a976-rehearsal') {
+      const start = context.time(ctx.window.starts_at_utc, 'A976_START');
+      const end = context.time(ctx.window.expires_at_utc, 'A976_END');
+      need(binding.kind === 'WIN7_65_EXECUTION_BINDING'
+        && scope.authorization === 'A9-76/ALPHA11-REHEARSAL' && settings.lockHolder === 'a976-rehearsal'
+        && scope.expires_at_utc === ctx.window.expires_at_utc && end - start === 7200000
+        && scope.max_real_model_requests <= 24 && scope.max_wall_seconds <= 7200, 'A976_OWNER_SCOPE');
+    }
     for (const key of Object.keys(requested)) need(Number.isSafeInteger(scope[key]) && requested[key] <= scope[key], 'DEV_SCOPE_BUDGET');
   }
   const pins = runtime.sourcePins(), manifest = runtime.bind(ctx, pins, sha256);
