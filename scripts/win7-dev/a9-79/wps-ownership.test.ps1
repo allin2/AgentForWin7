@@ -197,6 +197,7 @@ Test-Case 'P1: a wrapped ROT miss retries and binds the new instance' {
 }
 
 Test-Case 'P1: PS 5.1 wrapped MethodInvocationException in catch body retries MK_E_UNAVAILABLE and rejects others' {
+    Assert-Equal $rotTry.CatchClauses[0].CatchTypes.Count 0
     $script:sleepCalls = 0
     function Start-Sleep([int]$Milliseconds) { $script:sleepCalls++ }
 

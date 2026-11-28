@@ -107,6 +107,7 @@ test('actual PowerShell gates all document operations behind exact process owner
   assert.match(ownership, /\$owner -ne \$Process\.Id.*\$Process\.HasExited/);
   assert.match(worker, /\$start\.UseShellExecute = \$false/);
   assert.match(worker, /GetActiveObject\(\$progId\)/);
+  assert.match(worker, /GetActiveObject\(\$progId\)\s*\}\s*catch\s*\{/);
   assert.doesNotMatch(worker, /taskkill|Stop-Process|\.Kill\(|GetProcessesByName|New-Object\s+-ComObject/i);
   const firstOwnership = worker.indexOf('Assert-Owner $process $app');
   const mainModuleCheck = worker.indexOf('$process.MainModule.FileName');

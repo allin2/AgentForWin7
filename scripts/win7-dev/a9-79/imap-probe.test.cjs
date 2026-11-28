@@ -290,3 +290,30 @@ test('EOF does not forgive incomplete replies, socket errors, excess bytes, or c
     }), { code: expected });
   }
 });
+
+test('STARTTLS OK followed immediately by orderly EOF fails closed without TLS upgrade', async () => {
+  const socket = new EventEmitter();
+  socket.destroy = () => {};
+  socket.write = line => {
+    const [tag, action] = line.trim().split(' ');
+    assert.equal(action, 'STARTTLS');
+    socket.emit('data', Buffer.from(tag + ' OK upgrade\r\n'));
+    socket.emit('end');
+    socket.emit('close', false);
+  };
+  await assert.rejects(probeImap({ host: HOST, mode: 'starttls' }, {
+    deadlineMs,
+    transport: {
+      tcp() {
+        setImmediate(() => {
+          socket.emit('connect');
+          setImmediate(() => socket.emit('data', Buffer.from('* OK fixture greeting\r\n')));
+        });
+        return socket;
+      },
+      tls() {
+        throw new Error('TLS_MUST_NOT_BE_CALLED');
+      },
+    },
+  }), { code: 'IMAP_CONNECTION_CLOSED' });
+});

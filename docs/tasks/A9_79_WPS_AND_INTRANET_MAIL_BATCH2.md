@@ -195,9 +195,9 @@ A9-70 的 `emailjs-mime-parser 2.0.7` 仍用于 EML。
 离线页面采用窄 MIME 扫描器，在根选择前跳过非根正文，限制 part 数和嵌套深度。
 采用无渲染的 HTML 提取器，输出中没有 DOM、HTML、属性、事件处理器、连接地址或附件字节。
 `<title>` 按 RCDATA 规则消费并整体丢弃，避免置于 `<body>` 内泄露标题文本或向 `<style>` 注入规则。
-移除常见隐藏属性、内联隐藏声明及可静态识别的内嵌样式规则；解析 `<style>` 前先剥离注释与带转义引号的 CSS 字符串字面量，防止字符串内 `{`/`}` 提前截断规则或伪造隐藏声明。
+移除常见隐藏属性、内联隐藏声明及可静态识别的内嵌样式规则；解析 `<style>` 前先剥离注释与带转义引号的 CSS 字符串字面量，分块与分号切分均跳过反斜杠转义（如 `\}`、`\7d `、`\7b `、`\;`）后再按声明逐条解码 CSS 转义，防止字符串或转义字符提前截断规则或伪造隐藏声明。
 支持标签、ID、类、简单后代选择器与 `@media`/`@supports` 嵌套静态规则，显式跳过 `@keyframes`/`@font-face`/`@page` 等非元素隐藏规则，并覆盖办公导出常见的零长度单位（`0pt`、`.0cm`、`0mm`、`0ch` 等）。
-声明隐藏但无法解释的选择器或隐藏性 CSS 嵌套规则返回 `PAGE_VISIBILITY_UNSUPPORTED`。
+声明隐藏但无法解释的选择器（含含 CSS 转义的隐藏选择器）或隐藏性 CSS 嵌套规则返回 `PAGE_VISIBILITY_UNSUPPORTED`。
 归档资源、外部样式表和动态 CSS 状态不参与布局。这里的结构化文字只代表静态提取结果。
 基于外部或运行时样式的隐藏状态为 `NOT_VERIFIED`。原页面和提取结果都不执行。
 
@@ -233,9 +233,9 @@ git diff --check
 用 AST 运行实际的归属检查函数、ROT 异常解包分支与生命周期收尾逻辑，用替身替代 User32 与 COM。
 PowerShell 5.1、真实 WPS、实机 D-013、企业邮箱、外部/动态 CSS 可见性、发布和门 A/B 保持 `NOT_PERFORMED` / `NOT_VERIFIED`。
 
-本轮修复后在 arm64 开发机直接执行了 19 项 JavaScript 测试（IMAP 6 项、离线页面 8 项、WPS 5 项）：
-本地 Node `v22.23.1` 与 Electron `22.3.27` 内置 Node `16.17.1` 各通过 19 项，离线页面 8 项均通过实际 Worker 入口；
-另以官方便携 PowerShell `7.4.21`（macOS arm64 安装包 SHA-256 `f1a3fe4e7b75c5220cfffc6ec0d1c1189610bed187537d3d7c4cfaebfff58f9e`）执行上述 PowerShell 夹具，对上一版 `c7bb7ec5` 复现 `5/9` 失败（RED），对当前版 `9/9` 通过（GREEN）。
+本轮修复后在 arm64 开发机直接执行了 21 项 JavaScript 测试（IMAP 7 项、离线页面 9 项、WPS 5 项）：
+本地 Node `v22.23.1` 与 Electron `22.3.27` 内置 Node `16.17.1` 各通过 21 项，离线页面 9 项均通过实际 Worker 入口；
+另在提交 `a4572054`（`wps-worker.ps1` 与当前提交逐字节一致）上以官方便携 PowerShell `7.4.21`（macOS arm64 安装包 SHA-256 `f1a3fe4e7b75c5220cfffc6ec0d1c1189610bed187537d3d7c4cfaebfff58f9e`）执行上述 PowerShell 夹具，对旧版 `c7bb7ec5` 复现 `5/9` 失败（RED），对修复版 `9/9` 通过（GREEN）；随后 `wps-ownership.test.ps1` 增补的 1 行 `CatchTypes.Count -eq 0` 断言未在本机 `pwsh` 重跑（对应无类型 `catch` 守卫已在 `wps-probe.test.cjs` 经 Node/Electron 实测通过）。
 代码与 PowerShell 测试产生的临时目录残留为 0。Electron 可执行文件 SHA-256 为
 `f30bba8002b233cc96f8998e4357da4165e2345ea4f47ca817e82341c6884fb8`。
 

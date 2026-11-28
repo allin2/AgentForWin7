@@ -148,6 +148,20 @@ function decodeHtml(bytes, mimeCharset) {
   }
 }
 
+function skipCssEscape(css, i) {
+  if (i + 1 >= css.length) return i + 1;
+  const next = css[i + 1];
+  if (next === '\n' || next === '\r' || next === '\f') return i + 1;
+  if (/[\da-f]/i.test(next)) {
+    let j = i + 2;
+    while (j < css.length && j - i <= 6 && /[\da-f]/i.test(css[j])) j++;
+    if (css[j] === '\r' && css[j + 1] === '\n') j += 2;
+    else if (/[\t\n\r\f ]/.test(css[j] || '')) j++;
+    return j;
+  }
+  return i + 2;
+}
+
 function stripCssCommentsAndStrings(css) {
   let out = '';
   for (let i = 0; i < css.length;) {
@@ -176,9 +190,10 @@ function stripCssCommentsAndStrings(css) {
       out += '""';
       continue;
     }
-    if (ch === '\\' && i + 1 < css.length) {
-      out += css.slice(i, i + 2);
-      i += 2;
+    if (ch === '\\') {
+      const next = skipCssEscape(css, i);
+      out += css.slice(i, next);
+      i = next;
       continue;
     }
     out += ch;
@@ -187,8 +202,8 @@ function stripCssCommentsAndStrings(css) {
   return out;
 }
 
-function cssText(css) {
-  return stripCssCommentsAndStrings(css).replace(/\\(?:([\da-f]{1,6})(?:\r\n|[\t\n\r\f ])?|([^\n\r\f]))/gi,
+function decodeCssEscapes(css) {
+  return css.replace(/\\(?:([\da-f]{1,6})(?:\r\n|[\t\n\r\f ])?|([^\n\r\f]))/gi,
     (whole, hex, char) => {
       if (!hex) return char;
       const code = parseInt(hex, 16);
@@ -196,14 +211,33 @@ function cssText(css) {
     });
 }
 
-function cssHides(css) {
-  const zero = '[+-]?(?:0+(?:\\.0*)?|\\.0+)';
-  const units = '(?:px|pt|pc|cm|mm|q|in|em|rem|ex|ch|lh|rlh|vw|vh|vi|vb|vmin|vmax|svw|svh|lvw|lvh|dvw|dvh|%)?';
-  return new RegExp(
-    '(?:^|;)\\s*(?:display\\s*:\\s*none|(?:visibility|content-visibility)\\s*:\\s*(?:hidden|collapse)|mso-hide\\s*:\\s*all|color\\s*:\\s*transparent|opacity\\s*:\\s*'
-    + zero + '%?|(?:font-size|width|height)\\s*:\\s*' + zero + units + ')(?=\\s*(?:!\\s*important\\b|;|$))',
-    'i'
-  ).test(css);
+const CSS_HIDE_DECL = new RegExp(
+  '^\\s*(?:display\\s*:\\s*none|(?:visibility|content-visibility)\\s*:\\s*(?:hidden|collapse)|mso-hide\\s*:\\s*all|color\\s*:\\s*transparent|opacity\\s*:\\s*[+-]?(?:0+(?:\\.0*)?|\\.0+)%?|'
+  + '(?:font-size|width|height)\\s*:\\s*[+-]?(?:0+(?:\\.0*)?|\\.0+)(?:px|pt|pc|cm|mm|q|in|em|rem|ex|ch|lh|rlh|vw|vh|vi|vb|vmin|vmax|svw|svh|lvw|lvh|dvw|dvh|%)?)'
+  + '(?=\\s*(?:!\\s*important\\s*$|$))',
+  'i',
+);
+
+function splitCssDeclarations(stripped) {
+  const decls = [];
+  let start = 0;
+  for (let i = 0; i < stripped.length;) {
+    if (stripped[i] === '\\') {
+      i = skipCssEscape(stripped, i);
+      continue;
+    }
+    if (stripped[i] === ';') {
+      decls.push(stripped.slice(start, i));
+      start = i + 1;
+    }
+    i++;
+  }
+  decls.push(stripped.slice(start));
+  return decls;
+}
+
+function cssHides(stripped) {
+  return splitCssDeclarations(stripped).some(decl => CSS_HIDE_DECL.test(decodeCssEscapes(decl)));
 }
 
 function parseHidingSelectors(prelude, selectors) {
@@ -224,52 +258,60 @@ function collectHidingRules(html) {
   const selectors = [];
   for (const { css } of tokenize(html)) {
     if (!css) continue;
-    const clean = cssText(css);
+    const stripped = stripCssCommentsAndStrings(css);
     let preludeStart = 0;
     const stack = [];
     const closeFrame = (frame, end) => {
       if (frame.kind === 'rule') {
-        frame.ownParts.push(clean.slice(frame.chunkStart, end));
+        frame.ownParts.push(stripped.slice(frame.chunkStart, end));
         if (frame.prelude && cssHides(frame.ownParts.join(';'))) parseHidingSelectors(frame.prelude, selectors);
       } else if (frame.kind === 'nested-rule') {
-        frame.ownParts.push(clean.slice(frame.chunkStart, end));
+        frame.ownParts.push(stripped.slice(frame.chunkStart, end));
         if (cssHides(frame.ownParts.join(';'))) fail('PAGE_VISIBILITY_UNSUPPORTED');
         const parent = stack[stack.length - 1];
         if (parent && (parent.kind === 'rule' || parent.kind === 'nested-rule')) parent.chunkStart = end + 1;
       }
     };
-    for (let i = 0; i < clean.length; i++) {
-      const ch = clean[i];
+    for (let i = 0; i < stripped.length;) {
+      const ch = stripped[i];
+      if (ch === '\\') {
+        i = skipCssEscape(stripped, i);
+        continue;
+      }
       if (ch === ';') {
         if (!stack.length || stack[stack.length - 1].kind === 'group') preludeStart = i + 1;
+        i++;
         continue;
       }
       if (ch === '{') {
         if (stack.length >= 32) fail('PAGE_STRUCTURE_LIMIT');
-        const prelude = clean.slice(preludeStart, i).trim();
+        const rawPrelude = stripped.slice(preludeStart, i).trim();
+        const atPrelude = rawPrelude.startsWith('@') ? decodeCssEscapes(rawPrelude).trim() : '';
         const top = stack[stack.length - 1];
         if (top?.kind === 'skip') {
           stack.push({ kind: 'skip' });
         } else if (top && (top.kind === 'rule' || top.kind === 'nested-rule')) {
-          top.ownParts.push(clean.slice(top.chunkStart, i));
+          top.ownParts.push(stripped.slice(top.chunkStart, i));
           stack.push({ kind: 'nested-rule', bodyStart: i + 1, ownParts: [], chunkStart: i + 1 });
-        } else if (/^@(?:-(?:webkit|moz|o|ms)-)?keyframes\b/i.test(prelude)
-            || /^@(?:font-face|page|counter-style|property|font-palette-values|font-feature-values)\b/i.test(prelude)) {
+        } else if (/^@(?:-(?:webkit|moz|o|ms)-)?keyframes\b/i.test(atPrelude)
+            || /^@(?:font-face|page|counter-style|property|font-palette-values|font-feature-values)\b/i.test(atPrelude)) {
           stack.push({ kind: 'skip' });
-        } else if (prelude.startsWith('@')) {
+        } else if (atPrelude) {
           stack.push({ kind: 'group' });
         } else {
-          stack.push({ kind: 'rule', prelude, ownParts: [], chunkStart: i + 1 });
+          stack.push({ kind: 'rule', prelude: rawPrelude, ownParts: [], chunkStart: i + 1 });
         }
         preludeStart = i + 1;
+        i++;
         continue;
       }
       if (ch === '}') {
         preludeStart = i + 1;
         if (stack.length) closeFrame(stack.pop(), i);
       }
+      i++;
     }
-    while (stack.length) closeFrame(stack.pop(), clean.length);
+    while (stack.length) closeFrame(stack.pop(), stripped.length);
   }
   return selectors;
 }
@@ -290,7 +332,7 @@ function hiddenElement(name, attrs) {
   return DROP.has(name) || Object.hasOwn(attrs, 'hidden') || Object.hasOwn(attrs, 'inert')
     || attrs['aria-hidden']?.trim().toLowerCase() === 'true'
     || ((name === 'details' || name === 'dialog') && !Object.hasOwn(attrs, 'open'))
-    || cssHides(cssText(attrs.style || ''));
+    || cssHides(stripCssCommentsAndStrings(attrs.style || ''));
 }
 
 function cleanText(value) {

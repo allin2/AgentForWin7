@@ -104,6 +104,34 @@ test('HTML title outside head is metadata and its raw text does not supply CSS',
   assert.equal((await parseOfflinePage(markup, '.html')).text, '可见正文');
 });
 
+test('CSS escapes cannot close rules early, fabricate declarations, or smuggle selectors', async () => {
+  const markup = utf8(`
+    <style>
+      .secret-brace { --x: \\}; display: none; }
+      .secret-hex { --x: \\7d ; display: none; }
+      .secret-open { --x: \\{; --y: \\7b ; display: none; }
+      .after-backslash { --x: \\\\}
+      .secret-after { display: none; }
+      .visible-semi { --x: \\; display: none; }
+      .secret-semi { --x: \\;; display: none; }
+      .w-1\\/2 { width: 50%; }
+    </style>
+    <p class="secret-brace">ESCAPED_BRACE</p>
+    <p class="secret-hex">ESCAPED_HEX_BRACE</p>
+    <p class="secret-open">ESCAPED_OPEN_BRACE</p>
+    <p class="after-backslash">可见反斜杠</p>
+    <p class="secret-after">AFTER_BACKSLASH</p>
+    <p class="visible-semi">可见分号</p>
+    <p class="secret-semi">分号后隐藏</p>
+    <p class="w-1/2">可见宽度</p>
+  `);
+  assert.equal((await parseOfflinePage(markup, '.html')).text, '可见反斜杠\n可见分号\n可见宽度');
+  await assert.rejects(
+    parseOfflinePage(utf8('<style>.a\\20 b { display: none; }</style><p class="a b">hidden</p>'), '.html'),
+    { code: 'PAGE_VISIBILITY_UNSUPPORTED' },
+  );
+});
+
 test('GBK metadata, GB2312 quoted-printable, and UTF-8 base64 use the right bytes', async () => {
   const html = Buffer.concat([utf8('<meta http-equiv="content-type" content="text/html; charset=GBK"><p>'), cn, utf8('</p>')]);
   assert.equal((await parseOfflinePage(html, '.htm')).text, '中文');
