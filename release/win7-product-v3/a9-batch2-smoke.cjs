@@ -410,6 +410,19 @@ function scanBytesForSecrets(bytes, extraLiterals) {
   for (const literal of extraLiterals || []) if (literal && (bytes.includes(Buffer.from(literal, 'utf8')) || bytes.includes(Buffer.from(literal, 'latin1')))) hits.push('configured-secret-literal');
   return hits;
 }
+function prepareLiteral(value, encoding) {
+  const needle = Buffer.from(value, encoding);
+  const prefix = needle.subarray(0, 8);
+  return { needle, prefix, key: prefix.toString('latin1') };
+}
+function includesPreparedLiteral(bytes, { needle, prefix, key }, prefixHits) {
+  // A missing byte prefix rules out every literal sharing it. A present prefix always needs an exact match.
+  if (!prefixHits.has(key)) prefixHits.set(key, bytes.includes(prefix));
+  return prefixHits.get(key) && (needle.length === prefix.length || bytes.includes(needle));
+}
+function includesPreparedByteLiteral(bytes, { utf8, latin1 }, prefixHits) {
+  return utf8.needle.length > 0 && (includesPreparedLiteral(bytes, utf8, prefixHits) || includesPreparedLiteral(bytes, latin1, prefixHits));
+}
 function listFilesRecursive(root, out = []) {
   if (!fs.existsSync(root)) return out;
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
@@ -435,7 +448,14 @@ function scanRun(runRoot, secretLiteral) {
   for (const sample of fixtures.SECRET_SAMPLES['B2-A38-03']) raw.push(`${fixtures.secretCredentials(sample.id).username}:${credentials.password}`);
   for (const id of ['B2-A38-04', 'B2-A38-08']) for (const sample of fixtures.SECRET_SAMPLES[id]) raw.push(fixtures.phase2Token(sample));
   const phase2Literals = [...new Set(raw.flatMap((value) => ['utf8', 'latin1'].flatMap((material) => fixtures.SECRET_FORMS.filter((form) => form !== 'path').map((form) => fixtures.secretForm(value, form, material)))))];
-  const phase2Controls = phase2Literals.map((value) => ({ sha256: sha256Bytes(Buffer.from(value)), detected: scanBytesForSecrets(Buffer.from(value), [value]).length > 0 }));
+  const phase2Needles = phase2Literals.map((value) => ({
+    utf8: prepareLiteral(value, 'utf8'), latin1: prepareLiteral(value, 'latin1'), utf16le: prepareLiteral(value, 'utf16le'),
+  }));
+  const phase2Controls = phase2Literals.map((value, index) => {
+    const bytes = Buffer.from(value);
+    const detected = includesPreparedByteLiteral(bytes, phase2Needles[index], new Map()) || scanBytesForSecrets(bytes, []).length > 0;
+    return { sha256: sha256Bytes(bytes), detected };
+  });
   const controlledInputs = [];
   let scanned = 0;
   for (const file of listFilesRecursive(runRoot)) {
@@ -449,8 +469,12 @@ function scanRun(runRoot, secretLiteral) {
       controlledInputs.push({ file: relative, size: bytes.length, sha256: sha256Bytes(bytes), reason: 'A37-03 baseline input created before secret registration; unsafe restore is refused' });
       continue;
     }
-    const hits = scanBytesForSecrets(bytes, [secretLiteral, ...phase2Literals]);
-    for (const literal of phase2Literals) if (bytes.includes(Buffer.from(literal, 'utf16le'))) { hits.push('phase2-utf16-secret'); break; }
+    const hits = scanBytesForSecrets(bytes, [secretLiteral]);
+    const prefixHits = new Map();
+    for (const literal of phase2Needles) {
+      if (includesPreparedByteLiteral(bytes, literal, prefixHits)) hits.push('configured-secret-literal');
+    }
+    if (phase2Needles.some(({ utf16le }) => includesPreparedLiteral(bytes, utf16le, prefixHits))) hits.push('phase2-utf16-secret');
     if (hits.length) findings.push({ file: path.relative(runRoot, file), hits });
   }
   return { positive_control_detected: controlHits.includes('configured-secret-literal') && controlHits.includes('bearer-token') && controlHits.includes('api-key-prefix'),
