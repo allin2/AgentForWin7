@@ -10,8 +10,9 @@ $ownsApp = $false
 $code = 'WPS_PREFLIGHT_FAILED'
 $phase = 'preflight'
 
-function Write-Result([string]$ResultCode, [string]$Phase, [int]$OwnedPid) {
+function Write-Result([string]$ResultCode, [string]$Phase, [int]$OwnedPid, [string]$CloseCode = '') {
     $value = @{ schemaVersion = 1; code = $ResultCode; phase = $Phase; ownedPid = $OwnedPid }
+    if ($CloseCode) { $value.closeCode = $CloseCode }
     [Console]::WriteLine(($value | ConvertTo-Json -Compress))
 }
 
@@ -89,8 +90,7 @@ namespace A9Probe {
     if ($null -eq $process) { throw 'PROCESS_START_FAILED' }
     # Open and hold the exact process object until the document and COM proxy close.
     $heldHandle = $process.Handle
-    if ($heldHandle -eq [IntPtr]::Zero -or $process.HasExited -or $process.SessionId -ne $self.SessionId -or
-        -not [string]::Equals($process.MainModule.FileName, $request.wpsPath, [StringComparison]::OrdinalIgnoreCase)) {
+    if ($heldHandle -eq [IntPtr]::Zero -or $process.HasExited -or $process.SessionId -ne $self.SessionId) {
         throw 'PROCESS_IDENTITY_MISMATCH'
     }
     $inJob = $false
@@ -103,13 +103,20 @@ namespace A9Probe {
         try {
             # ROT lookup only. COM activation could launch a process outside the D-013 Job.
             $app = [Runtime.InteropServices.Marshal]::GetActiveObject($progId)
-        } catch [Runtime.InteropServices.COMException] {
-            if ($_.Exception.HResult -ne -2147221021) { throw }
+        } catch {
+            $com = $_.Exception
+            while ($null -ne $com -and -not ($com -is [Runtime.InteropServices.COMException])) {
+                $com = $com.InnerException
+            }
+            if ($null -eq $com -or $com.HResult -ne -2147221021) { throw }
             Start-Sleep -Milliseconds 150
         }
     }
     if ($null -eq $app) { throw 'ACTIVE_OBJECT_UNAVAILABLE' }
     Assert-Owner $process $app
+    if (-not [string]::Equals($process.MainModule.FileName, $request.wpsPath, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'PROCESS_IDENTITY_MISMATCH'
+    }
     if (($request.kind -eq 'doc' -and $app.Documents.Count -ne 0) -or
         ($request.kind -eq 'ppt' -and $app.Presentations.Count -ne 0)) { throw 'INSTANCE_NOT_EMPTY' }
     $ownsApp = $true
@@ -148,29 +155,54 @@ namespace A9Probe {
 } catch {
     # COM exceptions may contain document names or contents. Report only the fixed phase.
 } finally {
+    $closeCode = ''
     if ($ownsApp) {
-        try {
-            Assert-Owner $process $app
-            if ($null -ne $document) {
-                if ($request.kind -eq 'doc') { $document.Close(0) }
-                else { $document.Saved = -1; $document.Close() }
+        if ($process.HasExited) {
+            $closeCode = 'WPS_EXIT_FAILED'
+        } else {
+            try {
+                Assert-Owner $process $app
+                if ($null -ne $document) {
+                    if ($request.kind -eq 'doc') { $document.Close(0) }
+                    else { $document.Saved = -1; $document.Close() }
+                }
+                Assert-Owner $process $app
+                if ($request.kind -eq 'doc') { $app.Quit(0) }
+                else { $app.Quit() }
+            } catch {
+                $closeCode = 'WPS_CLOSE_FAILED'
             }
-            Assert-Owner $process $app
-            if ($request.kind -eq 'doc') { $app.Quit(0) }
-            else { $app.Quit() }
-        } catch {
-            $code = 'WPS_CLOSE_FAILED'
-            $phase = 'close'
         }
     }
-    if ($null -ne $document) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($document) }
-    if ($null -ne $app) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($app) }
+    if ($null -ne $document) {
+        try { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($document) }
+        catch { if (-not $closeCode) { $closeCode = 'WPS_CLOSE_FAILED' } }
+    }
+    if ($null -ne $app) {
+        try { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($app) }
+        catch { if (-not $closeCode) { $closeCode = 'WPS_CLOSE_FAILED' } }
+    }
+    if ($ownsApp -and $null -ne $process) {
+        try {
+            if (-not $process.WaitForExit(5000)) {
+                if (-not $closeCode) { $closeCode = 'WPS_EXIT_UNCONFIRMED' }
+            } elseif ($process.ExitCode -ne 0) {
+                if (-not $closeCode) { $closeCode = 'WPS_EXIT_FAILED' }
+            }
+        } catch {
+            if (-not $closeCode) { $closeCode = 'WPS_EXIT_UNCONFIRMED' }
+        }
+    }
+    if ($closeCode -and $code -eq 'WPS_OK') {
+        $code = 'WPS_CLOSE_FAILED'
+        $phase = 'close'
+    }
     $ownedPid = 0
     if ($ownsApp) { $ownedPid = $process.Id }
     if ($null -ne $process) { $process.Dispose() }
     if ($null -ne $imageHandle) { $imageHandle.Dispose() }
     if ($code -eq 'WPS_OK') { $phase = 'complete' }
-    Write-Result $code $phase $ownedPid
+    Write-Result $code $phase $ownedPid $closeCode
 }
 if ($code -ne 'WPS_OK') { exit 1 }
 exit 0

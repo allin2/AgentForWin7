@@ -1,8 +1,8 @@
 'use strict';
 
 const VOID = new Set('area base br col embed hr img input link meta param source track wbr'.split(' '));
-const DROP = new Set('head script style iframe frame frameset object embed applet svg math template noscript audio video canvas textarea select button'.split(' '));
-const RAW = new Set('script style iframe xmp textarea noembed noframes noscript plaintext'.split(' '));
+const DROP = new Set('head title script style iframe frame frameset object embed applet svg math template noscript audio video canvas textarea select button'.split(' '));
+const RAW = new Set('title script style iframe xmp textarea noembed noframes noscript plaintext'.split(' '));
 const BLOCK = new Set('address article aside blockquote br dd div dl dt fieldset figcaption figure footer h1 h2 h3 h4 h5 h6 header hr li main nav ol p pre section table tbody td th thead tfoot tr ul'.split(' '));
 const ENTITIES = { amp: '&', apos: "'", quot: '"', lt: '<', gt: '>', nbsp: ' ', ensp: ' ', emsp: ' ', thinsp: ' ',
   ndash: '–', mdash: '—', hellip: '…', middot: '·', bull: '•', copy: '©', reg: '®', trade: '™',
@@ -148,17 +148,76 @@ function decodeHtml(bytes, mimeCharset) {
   }
 }
 
+function stripCssCommentsAndStrings(css) {
+  let out = '';
+  for (let i = 0; i < css.length;) {
+    const ch = css[i];
+    if (ch === '/' && css[i + 1] === '*') {
+      const end = css.indexOf('*/', i + 2);
+      i = end < 0 ? css.length : end + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      i++;
+      while (i < css.length) {
+        const cur = css[i];
+        if (cur === quote) {
+          i++;
+          break;
+        }
+        if (cur === '\n' || cur === '\r' || cur === '\f') break;
+        if (cur === '\\') {
+          i += css[i + 1] === '\r' && css[i + 2] === '\n' ? 3 : (i + 1 < css.length ? 2 : 1);
+          continue;
+        }
+        i++;
+      }
+      out += '""';
+      continue;
+    }
+    if (ch === '\\' && i + 1 < css.length) {
+      out += css.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 function cssText(css) {
-  return css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\\(?:([\da-f]{1,6})(?:\r\n|[\t\n\r\f ])?|([^\n\r\f]))/gi,
+  return stripCssCommentsAndStrings(css).replace(/\\(?:([\da-f]{1,6})(?:\r\n|[\t\n\r\f ])?|([^\n\r\f]))/gi,
     (whole, hex, char) => {
       if (!hex) return char;
       const code = parseInt(hex, 16);
-      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '�';
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '\uFFFD';
     });
 }
 
 function cssHides(css) {
-  return /(?:^|;)\s*(?:display\s*:\s*none|(?:visibility|content-visibility)\s*:\s*(?:hidden|collapse)|mso-hide\s*:\s*all|(?:font-size|opacity|width|height)\s*:\s*0(?:\.0*)?(?:px|em|rem|%)?|color\s*:\s*transparent)(?=\s*(?:!\s*important\b|;|$))/i.test(css);
+  const zero = '[+-]?(?:0+(?:\\.0*)?|\\.0+)';
+  const units = '(?:px|pt|pc|cm|mm|q|in|em|rem|ex|ch|lh|rlh|vw|vh|vi|vb|vmin|vmax|svw|svh|lvw|lvh|dvw|dvh|%)?';
+  return new RegExp(
+    '(?:^|;)\\s*(?:display\\s*:\\s*none|(?:visibility|content-visibility)\\s*:\\s*(?:hidden|collapse)|mso-hide\\s*:\\s*all|color\\s*:\\s*transparent|opacity\\s*:\\s*'
+    + zero + '%?|(?:font-size|width|height)\\s*:\\s*' + zero + units + ')(?=\\s*(?:!\\s*important\\b|;|$))',
+    'i'
+  ).test(css);
+}
+
+function parseHidingSelectors(prelude, selectors) {
+  for (const selector of prelude.split(/\s*,\s*/)) {
+    const terms = selector.trim().split(/\s+/);
+    if (terms.length > 5 || terms.some(term => !/^(?:[a-z][\w-]*|\*)?(?:[.#][\w-]+)*$/i.test(term) || !term)) {
+      fail('PAGE_VISIBILITY_UNSUPPORTED');
+    }
+    if (selectors.length >= 128) fail('PAGE_STRUCTURE_LIMIT');
+    selectors.push(terms.map(term => ({
+      tag: /^[a-z][\w-]*/i.exec(term)?.[0].toLowerCase(),
+      attributes: [...term.matchAll(/([.#])([\w-]+)/g)].map(([, kind, value]) => ({ kind, value })),
+    })));
+  }
 }
 
 function collectHidingRules(html) {
@@ -166,30 +225,51 @@ function collectHidingRules(html) {
   for (const { css } of tokenize(html)) {
     if (!css) continue;
     const clean = cssText(css);
-    let boundary = 0;
-    let prelude;
-    for (const marker of clean.matchAll(/[{}]/g)) {
-      const segment = clean.slice(boundary, marker.index);
-      boundary = marker.index + 1;
-      if (marker[0] === '{') {
-        prelude = segment.trim();
+    let preludeStart = 0;
+    const stack = [];
+    const closeFrame = (frame, end) => {
+      if (frame.kind === 'rule') {
+        frame.ownParts.push(clean.slice(frame.chunkStart, end));
+        if (frame.prelude && cssHides(frame.ownParts.join(';'))) parseHidingSelectors(frame.prelude, selectors);
+      } else if (frame.kind === 'nested-rule') {
+        frame.ownParts.push(clean.slice(frame.chunkStart, end));
+        if (cssHides(frame.ownParts.join(';'))) fail('PAGE_VISIBILITY_UNSUPPORTED');
+        const parent = stack[stack.length - 1];
+        if (parent && (parent.kind === 'rule' || parent.kind === 'nested-rule')) parent.chunkStart = end + 1;
+      }
+    };
+    for (let i = 0; i < clean.length; i++) {
+      const ch = clean[i];
+      if (ch === ';') {
+        if (!stack.length || stack[stack.length - 1].kind === 'group') preludeStart = i + 1;
         continue;
       }
-      const selectorList = prelude;
-      prelude = undefined;
-      if (!selectorList || !cssHides(segment)) continue;
-      for (const selector of selectorList.split(/\s*,\s*/)) {
-        const terms = selector.trim().split(/\s+/);
-        if (terms.length > 5 || terms.some(term => !/^(?:[a-z][\w-]*|\*)?(?:[.#][\w-]+)*$/i.test(term) || !term)) {
-          fail('PAGE_VISIBILITY_UNSUPPORTED');
+      if (ch === '{') {
+        if (stack.length >= 32) fail('PAGE_STRUCTURE_LIMIT');
+        const prelude = clean.slice(preludeStart, i).trim();
+        const top = stack[stack.length - 1];
+        if (top?.kind === 'skip') {
+          stack.push({ kind: 'skip' });
+        } else if (top && (top.kind === 'rule' || top.kind === 'nested-rule')) {
+          top.ownParts.push(clean.slice(top.chunkStart, i));
+          stack.push({ kind: 'nested-rule', bodyStart: i + 1, ownParts: [], chunkStart: i + 1 });
+        } else if (/^@(?:-(?:webkit|moz|o|ms)-)?keyframes\b/i.test(prelude)
+            || /^@(?:font-face|page|counter-style|property|font-palette-values|font-feature-values)\b/i.test(prelude)) {
+          stack.push({ kind: 'skip' });
+        } else if (prelude.startsWith('@')) {
+          stack.push({ kind: 'group' });
+        } else {
+          stack.push({ kind: 'rule', prelude, ownParts: [], chunkStart: i + 1 });
         }
-        if (selectors.length >= 128) fail('PAGE_STRUCTURE_LIMIT');
-        selectors.push(terms.map(term => ({
-          tag: /^[a-z][\w-]*/i.exec(term)?.[0].toLowerCase(),
-          attributes: [...term.matchAll(/([.#])([\w-]+)/g)].map(([, kind, value]) => ({ kind, value })),
-        })));
+        preludeStart = i + 1;
+        continue;
+      }
+      if (ch === '}') {
+        preludeStart = i + 1;
+        if (stack.length) closeFrame(stack.pop(), i);
       }
     }
+    while (stack.length) closeFrame(stack.pop(), clean.length);
   }
   return selectors;
 }

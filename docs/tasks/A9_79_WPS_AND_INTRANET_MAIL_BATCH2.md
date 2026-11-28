@@ -53,9 +53,9 @@ WPS 仅通过直接创建进程启动，在 D-013 Job 中继承 `TEMP` 和 `TMP`
 与本次启动无关的全部进程只能观察。退出与异常收尾由本次 Job 的句柄控制。
 Job 同一进程树按 30 秒固定 deadline 管理。未知归属不得使用 PID 或进程名终止。
 
-COM 仅通过 ROT 查询已运行对象。探针核对实际启动的文件、进程句柄、会话、Job、
-COM 窗口 PID 及空文档集合，再设置宏强制禁用与无告警模式并回读。没有自动化激活回退。
+COM 仅通过 ROT 查询已运行对象；轮询时兼容解包 Windows PowerShell 5.1 `MethodInvocationException` 内层 `COMException`（仅放行 `MK_E_UNAVAILABLE` `-2147221021` 重试）。探针先核对进程句柄、会话与 Job 成员身份，通过 ROT 取得对象并由 `Assert-Owner` 确认 COM 窗口 PID 归属，再核对 `$process.MainModule.FileName` 与空文档集合，随后才设置 `$ownsApp = $true`、宏强制禁用与无告警模式并回读。没有自动化激活回退。
 `.doc` 和 `.ppt` 均显式只读打开。关闭或另存前重新核对 COM 窗口归属。
+`finally` 收尾阶段按以下顺序执行：若已退出则跳过 COM 调用并记 `closeCode: 'WPS_EXIT_FAILED'`；未退出时重新校验归属后关闭文档并 `Quit`，释放 `ReleaseComObject` 代理，再通过 `$process.WaitForExit(5000)` 等待自然退出（超时记 `WPS_EXIT_UNCONFIRMED`、非零退出记 `WPS_EXIT_FAILED`），并保留既有的打开/转换原始阶段错误码（仅在原本 `WPS_OK` 时提升为 `WPS_CLOSE_FAILED`），最后仍由 D-013 `TerminateJobObject` 兜底回收。
 `.doc` 另存为临时 `.docx`，`.ppt` 另存为临时 `.pptx`。探针校验 OOXML 目录标记和
 可选夹具文本，返回输出哈希后丢弃临时文件。输入限制 16 MiB，输出限制 32 MiB。
 
@@ -73,8 +73,8 @@ Remove-Item Env:ELECTRON_RUN_AS_NODE
 
 `.ppt` 指定 `wpp.exe` 和对应夹具。仅健康夹具指定单一 XML 文本运行中的已知标记。
 Office COM 格式和冒烟参数来源于 Microsoft 的公开接口。WPS 对这些参数、
-`/Automation`、ROT 注册和 `AutomationSecurity` 的支持仍为 `UNKNOWN`。
-已装 WPS 不提供这些信号时，探针关闭该路径。参考
+`/Automation`、ROT 注册、`.Hwnd`、`AutomationSecurity`、`Presentations.Open` 对加密 `.ppt`（无口令参数）是否弹出模态密码框，以及 D-013 Job（`kJobProcessMemoryLimit = 512 MiB`）下 WPS 与 `Add-Type` 调用 `csc.exe`（中文/空格 `TEMP`）的内存与后台服务行为均仍为 `UNKNOWN`。
+已装 WPS 不提供这些信号或超限失控时，探针关闭该路径。参考
 [Windows Job](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) 和
 [GetWindowThreadProcessId](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid)。
 
@@ -127,17 +127,18 @@ Remove-Item Env:ELECTRON_RUN_AS_NODE
 ## 5. ImapMailAdapter v1 接入契约
 
 以下规格冻结本任务的设计输出。产品实现须另行取得范围批准和内网实测证据。
-A9-70 当前 [MailSourceAdapter](../../src/workspace/src/a9-office-mail.ts) 的 `kind` 和
-`evidenceClass` 是封闭联合类型。接入时显式增加 `kind: 'imap'`、`evidenceClass: 'LIVE_IMAP'`
-与上层 `source: 'imap'`。继续使用 `schemaVersion: 1` 及现有四方法的返回结构。
-`isSurrogate: false`。既有 `mock` / `eml` 及其证据语义保持兼容。
+A9-70 当前 [a9-office-mail.ts](../../src/workspace/src/a9-office-mail.ts)、[a9-workspace-service.ts](../../src/workspace/src/a9-workspace-service.ts) 与 [a9-office-workflow.js](../../src/shell/product/a9-office-workflow.js) 的多处联合类型与白名单均为封闭集合。接入时须同步扩展：
+- `MailSourceAdapter` 显式增加 `kind: 'imap'` 与 `evidenceClass: 'LIVE_IMAP'`（`isSurrogate: false`），继续使用 `schemaVersion: 1` 及现有四方法结构；
+- `SourcedMailTodo.evidenceClass` 与 `extractSourcedTodos(params.evidenceClass)` 同步扩展为 `'SURROGATE' | 'LOCAL_EML_EXPORT' | 'LIVE_IMAP'`；
+- `MailExtractPlanInput` / `MailExtractPlan` / `MailExtractApprovalBinding` / `MailExtractResult` 同步扩展 `source: 'mock' | 'eml' | 'imap'` 与 `evidenceClass`，`OfficeMailService` 增加可选 `imapAdapter` 并扩展 `adapterFor`、`list`、`read`（同步更新 `A9WorkspaceService` 的 `officeMailImapAdapter`、`listMailSource`、`readMailMessage`）；
+- `src/shell/product/a9-office-workflow.js` 的 `mail_source_list`、`mail_source_read`、`mail_extract_plan` 字段白名单及 `HELP`（`office_workflow_help`）同步放行 `imap` 过滤字段并拒绝 `source === 'imap'` 时传入 `emlDir`/`mockPath`。既有 `mock` / `eml` 及其证据语义保持兼容。
 
 | 方法 | 接口及绑定 |
 |---|---|
-| `listFolders(options?, signal?)` | 复用 `MailFolderInfo[]`。主进程为受控账户固定 `sourceId`。用 `LIST` 和只读 `STATUS (MESSAGES)` 读取可访问文件夹及计数，最多 50 项。返回不透明 `folderId`。无法验证的计数返回结构化错误 |
-| `listMessages(options?, signal?)` | IMAP 专用选项增加必填 `folder`、`since`、`before` 与至少一个 `from`、`subject`。保留原 `cursor`、`limit` 输入和结果字段。用 `EXAMINE` 与 `UID SEARCH` 建立有界快照，用 PEEK 获取摘要。按 UID 降序分页。游标绑定账户代次、文件夹、`UIDVALIDITY`、查询摘要和偏移，5 分钟过期 |
-| `readMessage(messageId, options?, signal?)` | 保留 `MailMessageDetail` 字段。消息 ID 只由主进程从当前有界查询签发，绑定账户代次、文件夹、`UIDVALIDITY` 与 UID。重验归属和读取预算。返回纯文本 `textBody` 和附件元数据，不返回 `htmlBody` |
-| `readAttachmentBytes(messageId, attachmentId, options?, signal?)` | 仅主进程邮件入口可调用。附件 ID 绑定上述消息身份及 MIME section。通过 PEEK 读取并计算 SHA-256。返回原契约的 `attachmentId`、`filename`、`contentType`、`bytes` 与 `sha256`。字节用于有界预览摘要及已确认计划的校验和落盘 |
+| `listFolders(options?, signal?)` | 复用 `MailFolderInfo[]`。主进程为受控账户固定 `sourceId`。用 `LIST` 和只读 `STATUS (MESSAGES)` 读取可访问文件夹及计数，最多 50 项。返回不透明 `folderId`。无法验证的计数返回结构化错误；按账户代次缓存 5 分钟，显式刷新或清除凭据时失效 |
+| `listMessages(options?, signal?)` | IMAP 专用选项增加必填 `folder`、`since`、`before` 与至少一个 `from`、`subject`，以及可选 `includeFolders` / `refreshFolders`。上述字段贯通 `MailSourceAdapter.listMessages`、`OfficeMailService.list`、`A9WorkspaceService.listMailSource` 与 `mail_source_list` 白名单。`OfficeMailService.list` 对 `imap` 不再无条件先调用 `listFolders`：仅当显式传 `includeFolders: true` / `refreshFolders: true`（或独立主进程文件夹入口）时刷新列表，`cursor` 翻页跳过 `listFolders`，避免重复 50 次 `STATUS` 冲击 30 秒单链路预算。用 `EXAMINE` 与 `UID SEARCH` 建立有界快照，用 PEEK 获取摘要，按 UID 降序分页；单独冻结 `imapMaxListLimit = 20`（保留 `OFFICE_MAIL_LIMITS.maxListLimit = 50` 供 `mock`/`eml`），超限显式报错不静默截断。游标绑定账户代次、文件夹、`UIDVALIDITY`、查询摘要和偏移，5 分钟过期 |
+| `readMessage(messageId, options?, signal?)` | 保留 `MailMessageDetail` 字段。消息 ID 只由主进程从当前有界查询签发，绑定账户代次、文件夹、`UIDVALIDITY` 与 UID。重验归属和读取预算。仅抓取正文 `BODY.PEEK[section]` 与附件 `BODYSTRUCTURE` 元数据，不预先下载全部附件字节；返回纯文本 `textBody`（不返回 `htmlBody`）与扩展后的 `MailAttachmentMeta`（`sha256?: string`、`hashStatus: 'computed' | 'deferred_until_plan'`；`mock`/`eml` 保持 `'computed'`） |
+| `readAttachmentBytes(messageId, attachmentId, options?, signal?)` | 仅主进程邮件入口可调用。附件 ID 绑定上述消息身份及 MIME section。通过 `BODY.PEEK[section]` 流式读取并计算解码 `sizeBytes` 与 `sha256`：1）预览计划阶段 `planExtract` 先按 `classifyAttachmentFilename` 与 `BODYSTRUCTURE` 估算大小过滤危险扩展名或 >16 MiB 附件（直接进 `blocked` 不下载），仅对合规候选拉取字节并计入预览链路 64 MiB 聚合预算，算毕即释放缓冲并写入 `MailExtractApprovalBinding`；2）批准后 `executeExtract` 在**独立 64 MiB 执行预算与 30 秒超时**内再次调用本方法重新校验 `UIDVALIDITY`、`UID`、精确 `sizeBytes` 与 `sha256` 后再写入临时文件（不跳过校验，也不把已释放的预览字节重复扣减执行预算；失配以 `MAIL_SOURCE_DRIFT` 中止） |
 
 ### 5.1 五条安全底线
 
@@ -163,9 +164,9 @@ A9-70 当前 [MailSourceAdapter](../../src/workspace/src/a9-office-mail.ts) 的 
    目标存在、重定向、身份不一致或危险扩展名拒绝执行。排他创建并保存恢复/审计记录。
 5. **有界拉取。** 时间范围最长 31 天，`before` 为排他上界。
    搜索至少包含一个受限发件人或主题谓词。同时指定时取交集。
-   一次查询最多 50 个匹配 UID，每页最多 20 封。超出时拒绝查询或要求操作员缩小条件。
+   一次查询最多 50 个匹配 UID，每页最多 20 封（`imapMaxListLimit = 20`）。超出时拒绝查询或要求操作员缩小条件。
    每个正文最多 64 KiB 字符，单邮件传输最多 16 MiB，附件最多 16 MiB 解码后且每计划最多 50 件。
-   每次运行及计划最多 64 MiB 聚合字节，分别在流入、解码和落盘前扣减。账户每次只运行一条读取链路。
+   `planExtract` 与 `executeExtract` 各按独立单次运行的 64 MiB 聚合字节上限在流入、解码和落盘前扣减。账户每次只运行一条读取链路。
    每条链路最多 30 秒。超限及取消时终止 socket 和 Worker，释放内存和自有暂存，返回固定错误码。
 
 筛选和文件夹参数通过验证后经长度受限的协议编码器构造，避免 IMAP 命令注入。
@@ -193,8 +194,10 @@ MHTML 按 `multipart/related` 的 `start` 或首 part 识别根页面，支持�
 A9-70 的 `emailjs-mime-parser 2.0.7` 仍用于 EML。
 离线页面采用窄 MIME 扫描器，在根选择前跳过非根正文，限制 part 数和嵌套深度。
 采用无渲染的 HTML 提取器，输出中没有 DOM、HTML、属性、事件处理器、连接地址或附件字节。
-移除常见隐藏属性、内联隐藏声明及可静态识别的内嵌样式规则。支持标签、ID、类和简单后代选择器。
-声明隐藏但无法解释的选择器返回 `PAGE_VISIBILITY_UNSUPPORTED`。
+`<title>` 按 RCDATA 规则消费并整体丢弃，避免置于 `<body>` 内泄露标题文本或向 `<style>` 注入规则。
+移除常见隐藏属性、内联隐藏声明及可静态识别的内嵌样式规则；解析 `<style>` 前先剥离注释与带转义引号的 CSS 字符串字面量，防止字符串内 `{`/`}` 提前截断规则或伪造隐藏声明。
+支持标签、ID、类、简单后代选择器与 `@media`/`@supports` 嵌套静态规则，显式跳过 `@keyframes`/`@font-face`/`@page` 等非元素隐藏规则，并覆盖办公导出常见的零长度单位（`0pt`、`.0cm`、`0mm`、`0ch` 等）。
+声明隐藏但无法解释的选择器或隐藏性 CSS 嵌套规则返回 `PAGE_VISIBILITY_UNSUPPORTED`。
 归档资源、外部样式表和动态 CSS 状态不参与布局。这里的结构化文字只代表静态提取结果。
 基于外部或运行时样式的隐藏状态为 `NOT_VERIFIED`。原页面和提取结果都不执行。
 
@@ -211,7 +214,7 @@ Win7 内存峰值、回收及真实工作区入口均为 `NOT_PERFORMED`。
 
 ```sh
 node --test scripts/win7-dev/a9-79/*.test.cjs
-ELECTRON_RUN_AS_NODE=1 A9_79_REQUIRE_ELECTRON=1 "$ELECTRON" scripts/win7-dev/a9-79/offline-page.test.cjs
+for f in scripts/win7-dev/a9-79/*.test.cjs; do ELECTRON_RUN_AS_NODE=1 A9_79_REQUIRE_ELECTRON=1 "$ELECTRON" "$f" || exit 1; done
 npm run docs:check
 git diff --check
 ```
@@ -226,16 +229,16 @@ git diff --check
 回归矩阵参考本地 Git 对象 `d6b60484` 中的 `docs/acceptance/REGRESSION_PREVENTION.md`。
 该文档未进入本轮 `origin/main`，本轮按对象阅读。
 
-开发机无 Windows PowerShell 5.1。额外的 [PowerShell 归属夹具](../../scripts/win7-dev/a9-79/wps-ownership.test.ps1)
-用 AST 运行实际的归属检查函数，用替身替代 User32。该项在可用 PowerShell 环境执行。
-真实 WPS、实机 D-013、企业邮箱、发布和门 A/B 保持 `NOT_PERFORMED`。
+开发机无 Windows PowerShell 5.1 Desktop x64 STA。额外的 [PowerShell 归属夹具](../../scripts/win7-dev/a9-79/wps-ownership.test.ps1)
+用 AST 运行实际的归属检查函数、ROT 异常解包分支与生命周期收尾逻辑，用替身替代 User32 与 COM。
+PowerShell 5.1、真实 WPS、实机 D-013、企业邮箱、外部/动态 CSS 可见性、发布和门 A/B 保持 `NOT_PERFORMED` / `NOT_VERIFIED`。
 
-本提交在 arm64 开发机直接执行了 13 项 JavaScript 测试。Node 20.17.0 和 Electron
-22.3.27 内置 Node 16.17.1 各通过 13 项。离线页面四项均通过实际 Worker 入口。
-代码测试产生的临时目录新增残留为 0。Electron 可执行文件 SHA-256 为
+本轮修复后在 arm64 开发机直接执行了 19 项 JavaScript 测试（IMAP 6 项、离线页面 8 项、WPS 5 项）：
+本地 Node `v22.23.1` 与 Electron `22.3.27` 内置 Node `16.17.1` 各通过 19 项，离线页面 8 项均通过实际 Worker 入口；
+另以官方便携 PowerShell `7.4.21`（macOS arm64 安装包 SHA-256 `f1a3fe4e7b75c5220cfffc6ec0d1c1189610bed187537d3d7c4cfaebfff58f9e`）执行上述 PowerShell 夹具，对上一版 `c7bb7ec5` 复现 `5/9` 失败（RED），对当前版 `9/9` 通过（GREEN）。
+代码与 PowerShell 测试产生的临时目录残留为 0。Electron 可执行文件 SHA-256 为
 `f30bba8002b233cc96f8998e4357da4165e2345ea4f47ca817e82341c6884fb8`。
 
-本分支的 `docs:check` 报任务书未入索引和缺少生命周期行两项错误。
-用临时视图补入一行，由同一检查器检查 432 份文档、99 份任务书，结果为 `PASS`。
-临时视图已清理。合流时在任务索引当前分区加入本文元数据对应行并重跑检查，
-再为 §2 草案分配顺延编号。
+本分支 `npm run docs:check` 仅报 `docs/tasks/README.md` 缺少 `A9_79_WPS_AND_INTRANET_MAIL_BATCH2.md` 的
+`task-index` 与 `task-lifecycle` 两项错误（按 A9-78 并行隔离策略刻意留待合流），本文档及全库其余文档检查均无报错；`git diff --check` 无输出。
+合流时在任务索引当前分区加入本文元数据对应行并重跑检查，再为 §2 草案分配顺延编号。

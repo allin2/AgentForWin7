@@ -57,6 +57,53 @@ test('HTML returns only visible untrusted text and structured cells', async () =
   ] }]);
 });
 
+test('CSS literals cannot end a rule or manufacture a hiding declaration', async () => {
+  const markup = utf8(`
+    <style>
+      .hidden-note { content: "}"; display: none; }
+      .escaped-quote { content: "a\\\"}"; display: none; }
+      .visible-note { content: "example; display: none;"; }
+      .hidden-table { --label: "braces { and }"; visibility: hidden; }
+    </style>
+    <p class="visible-note">可见说明</p>
+    <p class="hidden-note">隐藏说明</p>
+    <p class="escaped-quote">转义引号隐藏</p>
+    <table class="hidden-table"><tr><td>隐藏表格</td></tr></table>
+  `);
+  const result = await parseOfflinePage(markup, '.html');
+  assert.equal(result.text, '可见说明');
+  assert.deepEqual(result.tables, []);
+});
+
+test('CSS keyframes leave normal content visible and nested static hiding rules apply', async () => {
+  const markup = utf8(`
+    <style>
+      @keyframes appear { 0% { opacity: 0; } 100% { opacity: 1; } }
+      @-webkit-keyframes grow { from { width: 0; } to { width: 1em; } }
+      @media screen { @supports (display: grid) { .hidden-note { display:none; } } }
+    </style>
+    <p style="animation: appear 200ms">可见内容</p>
+    <p class="hidden-note">隐藏内容</p>
+  `);
+  assert.equal((await parseOfflinePage(markup, '.html')).text, '可见内容');
+});
+
+test('CSS zero lengths used by office exports stay hidden in stylesheets and inline styles', async () => {
+  const markup = utf8(`
+    <style>.point-zero {font-size: 0pt;} .paper-zero {width: .0cm;} .text-zero {font-size: 0ch;}</style>
+    <p class="point-zero">零字号</p><span class="paper-zero">零宽度</span>
+    <p class="text-zero">零字符宽度</p><p style="height: 0.0mm !important">零高度</p>
+    <p style="font-size:0.5pt">可见小字号</p>
+  `);
+  assert.equal((await parseOfflinePage(markup, '.html')).text, '可见小字号');
+});
+
+test('HTML title outside head is metadata and its raw text does not supply CSS', async () => {
+  const markup = utf8('<body><title>页面元数据<style>.visible {display:none}</style></title>'
+    + '<p class="visible">可见正文</p></body>');
+  assert.equal((await parseOfflinePage(markup, '.html')).text, '可见正文');
+});
+
 test('GBK metadata, GB2312 quoted-printable, and UTF-8 base64 use the right bytes', async () => {
   const html = Buffer.concat([utf8('<meta http-equiv="content-type" content="text/html; charset=GBK"><p>'), cn, utf8('</p>')]);
   assert.equal((await parseOfflinePage(html, '.htm')).text, '中文');

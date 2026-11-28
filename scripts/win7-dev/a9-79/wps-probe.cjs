@@ -82,6 +82,7 @@ const WORKER_RESULTS = new Map([
   ['WPS_OWNERSHIP_UNPROVEN', 'ownership'], ['WPS_SILENT_MODE_UNPROVEN', 'configure'], ['WPS_OPEN_FAILED', 'open'],
   ['WPS_CONVERSION_FAILED', 'save'], ['WPS_CLOSE_FAILED', 'close'],
 ]);
+const CLOSE_CODES = new Set(['WPS_CLOSE_FAILED', 'WPS_EXIT_FAILED', 'WPS_EXIT_UNCONFIRMED']);
 
 async function runContainedWps(request, { invoke, hasCompleteHelperCleanupProof }, signal) {
   const stdout = [];
@@ -104,13 +105,21 @@ async function runContainedWps(request, { invoke, hasCompleteHelperCleanupProof 
   if (response.outputTruncated || response.stderr.rawBytesRead !== 0) return result('WPS_WORKER_FAILED');
   try {
     const worker = JSON.parse(Buffer.concat(stdout).toString('utf8'));
+    const validCloseCode = worker.closeCode === undefined
+      || (CLOSE_CODES.has(worker.closeCode) && worker.code !== 'WPS_OK' && worker.ownedPid > 0);
     if (worker.schemaVersion !== 1 || !WORKER_RESULTS.has(worker.code) || WORKER_RESULTS.get(worker.code) !== worker.phase
         || !Number.isInteger(worker.ownedPid) || worker.ownedPid < 0 || worker.ownedPid > 0xffffffff
+        || !validCloseCode
         || (worker.code === 'WPS_OK') !== (response.exitCode === 0)
         || (['complete', 'configure', 'open', 'save', 'close'].includes(worker.phase) !== (worker.ownedPid > 0))) {
       return result('WPS_WORKER_FAILED');
     }
-    return { ...result(worker.code), phase: worker.phase, ...(worker.ownedPid ? { ownedPid: worker.ownedPid } : {}) };
+    return {
+      ...result(worker.code),
+      phase: worker.phase,
+      ...(worker.ownedPid ? { ownedPid: worker.ownedPid } : {}),
+      ...(worker.closeCode ? { closeCode: worker.closeCode } : {}),
+    };
   } catch (_error) {
     return result('WPS_WORKER_FAILED');
   }

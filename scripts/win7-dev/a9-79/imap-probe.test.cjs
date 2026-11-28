@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { once } = require('node:events');
+const { EventEmitter, once } = require('node:events');
 const net = require('node:net');
 const tls = require('node:tls');
 const { network, parseArgs, probeImap } = require('./imap-probe.cjs');
@@ -232,3 +232,61 @@ test('deadline and cancellation end a stalled connection without authentication'
     } finally { clearTimeout(timer); }
   });
 }));
+
+function logoutTransport(sendFinalReply) {
+  const socket = new EventEmitter();
+  socket.authorized = true;
+  socket.getProtocol = () => 'TLSv1.2';
+  socket.destroy = () => {};
+  socket.write = line => {
+    const [tag, action] = line.trim().split(' ');
+    if (action === 'CAPABILITY') {
+      socket.emit('data', Buffer.from('* CAPABILITY IMAP4rev1\r\n' + tag + ' OK capability\r\n'));
+    } else {
+      assert.equal(action, 'LOGOUT');
+      sendFinalReply(socket, tag);
+    }
+  };
+  return {
+    tls() {
+      setImmediate(() => {
+        socket.emit('secureConnect');
+        setImmediate(() => socket.emit('data', Buffer.from('* OK fixture greeting\r\n')));
+      });
+      return socket;
+    },
+  };
+}
+
+test('drains a complete LOGOUT reply buffered before orderly EOF', async () => {
+  const report = await probeImap({ host: HOST, mode: 'imaps' }, {
+    deadlineMs,
+    transport: logoutTransport((socket, tag) => {
+      socket.emit('data', Buffer.from('* BYE finished\r\n' + tag + ' OK logout\r\n'));
+      // Control the event order: both frames and close arrive before the reader can resume.
+      socket.emit('end');
+      socket.emit('close', false);
+    }),
+  });
+  assert.equal(report.tlsProtocol, 'TLSv1.2');
+  assert.equal(report.authenticated, false);
+});
+
+test('EOF does not forgive incomplete replies, socket errors, excess bytes, or cancellation', async () => {
+  for (const [expected, complete, finish] of [
+    ['IMAP_CONNECTION_CLOSED', false, socket => socket.emit('close', false)],
+    ['IMAP_CONNECTION_CLOSED', true, socket => socket.emit('error', new Error('fixture socket error'))],
+    ['IMAP_REPLY_LIMIT', true, socket => socket.emit('data', Buffer.alloc(128 * 1024))],
+    ['IMAP_CANCELLED', true, (_socket, controller) => controller.abort()],
+  ]) {
+    const controller = new AbortController();
+    await assert.rejects(probeImap({ host: HOST, mode: 'imaps', signal: controller.signal }, {
+      deadlineMs,
+      transport: logoutTransport((socket, tag) => {
+        const reply = '* BYE finished\r\n' + (complete ? tag + ' OK logout\r\n' : '');
+        socket.emit('data', Buffer.from(reply));
+        finish(socket, controller);
+      }),
+    }), { code: expected });
+  }
+});

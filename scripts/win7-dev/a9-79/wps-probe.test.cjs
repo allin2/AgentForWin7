@@ -81,12 +81,23 @@ test('allows only matching worker evidence after Medium identity and native clea
     [result({ exitCode: 1 }), { code: 'WPS_SESSION_IN_USE', phase: 'preflight', ownedPid: 0 }, true, 'WPS_SESSION_IN_USE'],
     [result({ exitCode: 1 }), { code: 'WPS_OWNERSHIP_UNPROVEN', phase: 'ownership', ownedPid: 0 }, true, 'WPS_OWNERSHIP_UNPROVEN'],
     [result({ exitCode: 1 }), { code: 'WPS_OPEN_FAILED', phase: 'open', ownedPid: 101 }, true, 'WPS_OPEN_FAILED'],
+    [result({ exitCode: 0 }), { ...good, closeCode: 'WPS_EXIT_UNCONFIRMED' }, true, 'WPS_WORKER_FAILED'],
+    [result({ exitCode: 1 }), { code: 'WPS_OPEN_FAILED', phase: 'open', ownedPid: 101, closeCode: 'INVALID' }, true, 'WPS_WORKER_FAILED'],
+    [result({ exitCode: 1 }), { code: 'WPS_OWNERSHIP_UNPROVEN', phase: 'ownership', ownedPid: 0, closeCode: 'WPS_EXIT_FAILED' }, true, 'WPS_WORKER_FAILED'],
     [{ kind: 'watchdog_timeout', cleanupConfirmed: false }, undefined, true, 'WPS_CLEANUP_UNPROVEN'],
   ]) {
     const actual = await runContainedWps(request, simulate(reply, fixture, proof));
     assert.equal(actual.code, code);
     assert.equal(actual.processCleanup, code === 'WPS_CLEANUP_UNPROVEN' ? 'UNKNOWN' : 'PASS');
   }
+  assert.deepEqual(
+    await runContainedWps(request, simulate(result({ exitCode: 1 }), { code: 'WPS_OPEN_FAILED', phase: 'open', ownedPid: 101, closeCode: 'WPS_EXIT_FAILED' })),
+    { code: 'WPS_OPEN_FAILED', phase: 'open', ownedPid: 101, closeCode: 'WPS_EXIT_FAILED', processCleanup: 'PASS' },
+  );
+  assert.deepEqual(
+    await runContainedWps(request, simulate(result({ exitCode: 1 }), { code: 'WPS_CLOSE_FAILED', phase: 'close', ownedPid: 101, closeCode: 'WPS_EXIT_UNCONFIRMED' })),
+    { code: 'WPS_CLOSE_FAILED', phase: 'close', ownedPid: 101, closeCode: 'WPS_EXIT_UNCONFIRMED', processCleanup: 'PASS' },
+  );
 });
 
 test('actual PowerShell gates all document operations behind exact process ownership', () => {
@@ -98,11 +109,15 @@ test('actual PowerShell gates all document operations behind exact process owner
   assert.match(worker, /GetActiveObject\(\$progId\)/);
   assert.doesNotMatch(worker, /taskkill|Stop-Process|\.Kill\(|GetProcessesByName|New-Object\s+-ComObject/i);
   const firstOwnership = worker.indexOf('Assert-Owner $process $app');
+  const mainModuleCheck = worker.indexOf('$process.MainModule.FileName');
   assert.ok(firstOwnership > worker.indexOf('GetActiveObject($progId)'));
+  assert.ok(mainModuleCheck > firstOwnership);
+  assert.ok(mainModuleCheck < worker.indexOf('$ownsApp = $true'));
   assert.ok(firstOwnership < worker.indexOf('$app.AutomationSecurity = 3'));
+  assert.ok(worker.indexOf('$process.WaitForExit(5000)') > worker.indexOf('ReleaseComObject($app)'));
   assert.match(worker, /Assert-Owner \$process \$app\s+if \(\$request\.kind -eq 'doc'\) \{\s+# ConfirmConversions=false, ReadOnly=true/);
   assert.match(worker, /Presentations\.Open\(\$request\.inputPath, -1, 0, 0\)/);
-  assert.match(worker, /if \(\$ownsApp\) \{\s+try \{\s+Assert-Owner \$process \$app/);
+  assert.match(worker, /if \(\$ownsApp\) \{\s+if \(\$process\.HasExited\) \{\s+\$closeCode = 'WPS_EXIT_FAILED'\s+\} else \{\s+try \{\s+Assert-Owner \$process \$app/);
 });
 
 function packageMarkers(names, textEntry) {

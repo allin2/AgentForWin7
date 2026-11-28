@@ -29,16 +29,26 @@ class Reader {
   constructor(socket, budget) {
     this.socket = socket;
     this.buffer = Buffer.alloc(0);
+    this.eof = false;
     this.onData = data => {
       budget.bytes += data.length;
       if (budget.bytes > MAX_REPLY_BYTES) return this.stop(fail('IMAP_REPLY_LIMIT'));
       this.buffer = Buffer.concat([this.buffer, data]);
       this.wake?.();
     };
-    this.onEnd = () => this.stop(fail('IMAP_CONNECTION_CLOSED'));
+    this.onError = () => this.stop(fail('IMAP_CONNECTION_CLOSED'));
+    this.onEnd = () => {
+      this.eof = true;
+      this.wake?.();
+    };
+    this.onClose = hadError => {
+      if (hadError) this.stop(fail('IMAP_CONNECTION_CLOSED'));
+      else this.onEnd();
+    };
     socket.on('data', this.onData);
-    socket.on('error', this.onEnd);
-    socket.on('close', this.onEnd);
+    socket.on('error', this.onError);
+    socket.on('end', this.onEnd);
+    socket.on('close', this.onClose);
   }
 
   stop(error) {
@@ -60,6 +70,7 @@ class Reader {
         this.buffer = this.buffer.subarray(length);
         return value;
       }
+      if (this.eof) throw fail('IMAP_CONNECTION_CLOSED');
       await new Promise(resolve => { this.wake = resolve; });
       this.wake = undefined;
     }
@@ -72,8 +83,9 @@ class Reader {
 
   detach() {
     this.socket.off('data', this.onData);
-    this.socket.off('error', this.onEnd);
-    this.socket.off('close', this.onEnd);
+    this.socket.off('error', this.onError);
+    this.socket.off('end', this.onEnd);
+    this.socket.off('close', this.onClose);
   }
 }
 
@@ -209,6 +221,7 @@ async function probeImap(options, { transport = network, deadlineMs = 30_000 } =
       stage = 'STARTTLS';
       await command('STARTTLS');
       if (reader.buffer.length || reader.error) throw fail('IMAP_STARTTLS_BOUNDARY');
+      if (reader.eof) throw fail('IMAP_CONNECTION_CLOSED');
       socket.pause();
       reader.detach();
       socket = await connect(true, socket);
