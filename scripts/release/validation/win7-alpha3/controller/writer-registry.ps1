@@ -163,7 +163,21 @@ function Register-Instance($p,[string]$role,$parent) {
   # Prior generations commit only after their complete snapshot evidence is recorded in Observe-Tree.
   if ($null -ne $parent -and ([int]$p.ParentProcessId -ne [int]$parent.ProcessId -or (Creation-Ticks $p.CreationDate) -le (Creation-Ticks $parent.CreationDate))) { throw 'TREE_PARENT_GENERATION_MISMATCH' }
   if (Exited-Row $p) { if (Recheck-Exited $p $parent) { return }; throw 'PROCESS_FIELDS_UNKNOWN' }
-  if ([string]::IsNullOrEmpty($p.ExecutablePath) -or [string]::IsNullOrEmpty($p.CommandLine)) { if (Recheck-Exited $p $parent) { return }; throw 'PROCESS_FIELDS_UNKNOWN' }
+  if ([string]::IsNullOrEmpty($p.ExecutablePath) -or [string]::IsNullOrEmpty($p.CommandLine)) {
+    if (Recheck-Exited $p $parent) { return }
+    # The same bounded query can complete a live row without changing its identity.
+    $fresh = $script:FreshRegistrationRows
+    if ($fresh.Count -ne 1) { throw 'PROCESS_FIELDS_UNKNOWN' }
+    $current = $fresh[0]
+    if ($current.ProcessId -ne $p.ProcessId -or [string]$current.CreationDate -cne [string]$p.CreationDate -or
+        $null -eq $p.ParentProcessId -or $current.ParentProcessId -ne $p.ParentProcessId -or
+        $null -eq $p.SessionId -or $current.SessionId -ne $p.SessionId -or
+        [string]::IsNullOrEmpty($current.ExecutablePath) -or [string]::IsNullOrEmpty($current.CommandLine) -or
+        ($p.ExecutablePath -and $current.ExecutablePath -cne $p.ExecutablePath) -or
+        ($p.CommandLine -and $current.CommandLine -cne $p.CommandLine)) { throw 'PROCESS_FIELDS_UNKNOWN' }
+    $p = $current
+    if (Test-EnvironmentProcess $p.ExecutablePath) { $role = 'environment' }
+  }
   $owner = $null
   try { $owner = $p.GetOwnerSid() } catch { if (Recheck-Exited $p $parent) { return }; throw 'TREE_OWNER_MISMATCH' }
   if ($owner.ReturnValue -ne 0) { if (Recheck-Exited $p $parent) { return }; throw 'TREE_OWNER_MISMATCH' }

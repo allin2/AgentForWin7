@@ -11,6 +11,10 @@
 实际分支 `release/a9-alpha11`，发布基线 `f2ee0f7a…`。范围为版本打包、同包全阶段 Win7 预演、双干净构建、冻结、独立审核、正式门 A/B 和同字节发布。
 沿用已锁定原生输入与现有权限边界。目标窗口、容量例外与模型预算按对应授权执行。门 A/B 与准确产物发布保持逐次签发。
 
+负责人批准 R14 `p07-safe` 观察器本地修复，状态为 `APPROVED_FOR_IMPLEMENTATION`。实际分支 `release/a9-alpha11`，基线 `8309a6d9…`。
+范围限候选外写入者观察器。仅在定向回查确认同一进程实例且补齐字段后继续注册，沿用归属、句柄和故障闭锁判据。
+验证包括 PowerShell 定向反例和健康对照、控制器测试及 Batch2 合同回归。身份无法确认时保持停止。实机复验、释放锁和恢复 Alpha.10 另行授权。
+
 本轮 State/Shell 修复合入私有 Staging（负责人指令“按照建议直接推进”）为 `APPROVED_FOR_IMPLEMENTATION`。
 实际分支 `box/staging-state-shell-integration`，基线 `9c7d1ad3…`。移植 `95055739…` 相对 `c6ce8d68…` 的六个 State/Shell 源码和测试文件，并登记 [ADR-0364](../DECISIONS.md#adr-0364-staging-state-与-shell-修复合入)。沿用主线的 Workspace 修复 `76d8327a…`。
 保留 SQLite Schema 4、IPC 9、单写锁接管及批准和审计边界。PID 复用导致的接管问题为 `BLOCKED`，另行裁定。
