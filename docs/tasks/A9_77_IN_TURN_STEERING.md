@@ -36,3 +36,28 @@ Win7-Validation: NOT_PERFORMED
 - 同一组 5 个反例及 62 个对照通过，结果见 `outputs/a9-77/review-repair-green.log`。扩展后的开发机日常回归共通过 3961 项，Core 996、State 709、Shell 2256。Shell 的 12 项日常排除为 `NOT_PERFORMED`。结果见 `outputs/a9-77/review-repair-daily.log`。
 - Mac Electron 22.3.27、Node 16.17.1 / ABI 110 的工作台通过同轮补充正常路径，SQLite 完整性正常，活动任务、轮次、运行及锁均为 0。结果及加载文件哈希见 `outputs/a9-77/steering-electron-repair-r1/RESULT.json`。
 - 修复证据绑定 `f2ee0f7a…` 加 `dev/a9-turn-steering` 的本地差异。该差异待合入。打包、Win7 实机、正式门 A/B 和发布为 `NOT_PERFORMED`。
+
+## 云端接续
+
+从私有 Staging 的 `dev/a9-turn-steering` 检出本分支。用于复现的源码提交为 `2985c1701776b0c20cd2ea96c953d4fec2f65496`，父提交为 `f2ee0f7a08517495d687d42442e359592bfdbeac`。复审输入中，原跟踪差异的 SHA-256 为 `dd2777c54b80425e686c8b4bf726c35345593ad131829b6672883fe6cf305e84`，当时未跟踪的任务书 SHA-256 为 `afdc50c28f5f5b4cbbc306a42973d6053cec66076f61e1b840fa4cd123a6cb27`。
+
+开发机独立复审结论为 `FAIL`（P0 0 项，P1 0 项，P2 2 项）。原三项 P1 已闭环，覆盖接收审计拒写、同端点重开恢复及审批后重新开放。跨轮恢复已带入有序文本和未知副作用事实，仍有下列两项待修。
+
+1. **脱敏后继续原任务返还已用额度。** [Shell 接收](../../src/shell/product/a9-agent-runtime.js#L3477) 按原文和脱敏文本中较长者计量。[State 恢复](../../src/state/src/a9-persistence.ts#L1925) 重新按脱敏文本长度计算。真实 SQLite 探针中，两轮各计入 8000 字符。第二轮脱敏后保留 56 字符。第三轮显式继续时余量显示 7944 字符，且接受了新补充。验证时让接收和恢复沿用同一持久化计数。覆盖每轮 8000、每任务 16000、旧格式兼容以及不保存原始敏感文本。
+2. **切换对话后，已接收的补充重新载入草稿。** [切换流程](../../src/shell/product/renderer/a9-workbench.js#L4005) 先保存输入并更新视图代际。[补充回执](../../src/shell/product/renderer/a9-workbench.js#L4692) 在代际变化后跳过清稿。Renderer 延迟回执探针确认原对话重新载入已接收文本。验证时保留另一会话草稿、发送后新增的编辑和 IPC 失败时的原草稿。成功回执只消费原工作区、会话中对应的草稿版本。
+
+对同一反例先验证上述源码提交失败，再验证修复通过。使用隔离临时夹具，复跑受影响的 State、Shell 定向用例。按 ADR-0368 保留权限、审批、写槽、Provider 输入预算及无自动重放约束。交回修复提交和红绿证据做独立复审。
+
+### 开发机证据摘录
+
+原始记录在本机 `outputs/a9-77/`，以下为交接用摘录与校验值。独立复审在隔离目录复跑现有定向测试 247 项，并用真实 SQLite 与 Renderer 延迟回执探针复现上述两项。Mac Electron 正常路径为复用证据。
+
+| 记录 | 结果 | 原文件 SHA-256 |
+| --- | --- | --- |
+| `review-repair-red.log` | 原实现 5 项失败、62 项通过 | `387172442a8ca102cfa71de50e64bf349abf9b3b5d4ea9b890b06212cf0451e9` |
+| `review-repair-approval-red.log` | 原审批恢复入口拒绝同轮补充，旧回复仍写入文件 | `b72bb7448be3e498161a462f56b04b5e3e84a31df57acc2b90acdc72a7a817e4` |
+| `review-repair-green.log` | 67 项通过 | `1c7490be4b8a4dbe2630341b78d633fd1934a51f0efaafb4aa5fc669af47c8af` |
+| `review-repair-daily.log` | 3961 项通过、12 项日常排除 | `a44538b6de7a9a1ccc3de04f597bae06b2682437f6bb1101b66de8296b0024ce` |
+| `steering-electron-repair-r1/RESULT.json` | Mac Electron 22.3.27 同轮补充通过，SQLite 完整性正常，活动任务、轮次、运行和锁均为 0 | `2dfd21e670f9766a2490f44dd0b9edd103991083599cdc24892e57a8560b5118` |
+
+本轮交接的范围是独立开发分支。真实 Provider、Win7、打包和正式门 A/B 为 `NOT_PERFORMED`。
