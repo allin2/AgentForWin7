@@ -93,6 +93,11 @@ TrustedShellDecision CheckTrustedShellHost(
     bool identityVerified,
     const WhitelistConfig& config);
 
+TrustedShellDecision CheckPackagedOfficeHost(
+    const std::wstring& executable, const std::vector<std::wstring>& argv,
+    const std::wstring& command, const std::wstring& kind,
+    const std::wstring& officeRoot, const std::wstring& identity);
+
 }  // namespace spike02
 
 #endif  // SPIKE02_WHITELIST_H

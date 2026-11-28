@@ -28,7 +28,7 @@ import { createTrustedShellEnvironment, validateTrustedShellEnvironmentOverlay }
 import {
   decodeNativeHelperBase64,
   hasCompleteHelperCleanupProof,
-  NativeHelperRequestV2, NativeHelperRequestV3,
+  NativeHelperRequestV2, NativeHelperRequestV3, PackagedOfficeProgram,
 } from './native-protocol';
 
 export interface TrustedShellRequest {
@@ -70,7 +70,7 @@ export interface TrustedShellResult {
   rawStderrBytes: number;
   truncated: boolean;
   durationMs: number;
-  shell: { kind: ShellKind; path: string; version?: string; evidence: string; reason: string };
+  shell: { kind: ShellKind | PackagedOfficeProgram; path: string; version?: string; evidence: string; reason: string };
   /** stdout/stderr 的解码依据（字节流可能混合；预览截断不改变原始日志）。 */
   encoding: 'utf-8' | 'gbk' | 'utf-16le' | 'unknown';
   /** 有界原始日志路径；截断后仍可回看完整字节。 */
@@ -95,6 +95,8 @@ export interface TrustedShellRunnerOptions {
   /** 提供 D-013 helper 传输时，Windows 上命令在 Job Object 内执行。 */
   helperTransport?: HelperTransport;
   helperProtocolVersion?: 2 | 3;
+  /** Host-only, populated from an admitted package. The helper repeats both checks. */
+  packagedOffice?: Readonly<Record<PackagedOfficeProgram, { path: string; sha256: string; version: string }>>;
   outputEncoding?: { stdout: OutputEncoding; stderr: OutputEncoding };
   /** 原始日志目录；默认 os.tmpdir()/win7-agent-shell-logs。 */
   logDir?: string;
@@ -173,7 +175,7 @@ export class TrustedShellRunner {
     maxOutputBytes: number,
     managed: boolean,
   ): NativeHelperRequestV2 {
-    if (shellMeta.kind === 'sh') {
+    if (shellMeta.kind === 'sh' || shellMeta.kind === 'python' || shellMeta.kind === 'busybox') {
       throw new Error('D-013 v25 requires cmd, Windows PowerShell, or an explicitly configured bash host');
     }
     const envOverlay = validateTrustedShellEnvironmentOverlay(request.envOverlay ?? {}, this.options.getSensitiveValues?.());
@@ -207,6 +209,36 @@ export class TrustedShellRunner {
 
   getBackgroundManager(): BackgroundProcessManager {
     return this.backgroundManager;
+  }
+
+  async executePackagedOffice(kind: PackagedOfficeProgram, request: Pick<TrustedShellRequest,
+    'command' | 'cwd' | 'timeoutMs' | 'signal' | 'maxOutputBytes' | 'onOutput'>): Promise<TrustedShellResult> {
+    const started = Date.now();
+    const target = this.options.packagedOffice?.[kind];
+    const shell: TrustedShellResult['shell'] = { kind, path: target?.path ?? '', version: target?.version,
+      evidence: 'package_lock', reason: 'fixed office program verified by the D-013 helper before launch' };
+    if (!target || this.platform !== 'win32' || !this.options.helperTransport || this.options.helperProtocolVersion !== 3) {
+      return { ...mapHelperFailure('A9_OFFICE_RUNTIME_UNAVAILABLE', 'capability_unavailable', true), durationMs: Date.now() - started, shell };
+    }
+    if (request.signal?.aborted) {
+      return { ...mapHelperFailure('A9_OFFICE_CANCELLED', 'cancelled', true), durationMs: Date.now() - started, shell };
+    }
+    const cwd = request.cwd ?? process.cwd();
+    const maxOutputBytes = request.maxOutputBytes ?? 65_536;
+    const argv = kind === 'python' ? ['-X', 'utf8', '-B', request.command] : ['ash', '-c', request.command];
+    const outputEncoding = kind === 'python'
+      ? { stdout: 'utf-8', stderr: 'utf-8' } as const
+      : { stdout: 'cp936', stderr: 'cp936' } as const;
+    const requestId = crypto.randomUUID();
+    const outputLimit = Math.max(1024, Math.min(maxOutputBytes, 1024 * 1024));
+    const deadline = request.timeoutMs === undefined ? { deadlineMode: 'none' as const }
+      : { deadlineMode: 'fixed' as const, timeoutMs: request.timeoutMs };
+    return this.executeStreamingHelper(requestId, request, target.path, argv, cwd, shell, started, maxOutputBytes, {
+      schemaVersion: 3, profileId: 'a9-trusted-shell-current-user-v2', requestId,
+      executable: target.path, shellPath: target.path, shellKind: kind, shellSource: 'package_fixed',
+      shellVersion: target.version, shellIdentity: target.sha256, argv, command: request.command, cwd,
+      envOverlay: {}, managed: false, maxStdoutBytes: outputLimit, maxStderrBytes: outputLimit, outputEncoding, ...deadline,
+    });
   }
 
   async execute(request: TrustedShellRequest): Promise<TrustedShellResult> {
@@ -579,16 +611,19 @@ export class TrustedShellRunner {
 
   private async executeStreamingHelper(
     requestId: string, request: TrustedShellRequest, exe: string, args: string[], cwd: string,
-    shell: TrustedShellResult['shell'], started: number, maxBytes: number,
+    shell: TrustedShellResult['shell'], started: number, maxBytes: number, packagedRequest?: NativeHelperRequestV3,
   ): Promise<TrustedShellResult> {
     let helperRequest: NativeHelperRequestV3;
     let streams: Record<'stdout' | 'stderr', SafeOutputStream>;
     try {
-      const v2 = this.createV2HelperRequest(requestId, request, exe, args, cwd, shell, Math.min(maxBytes, 1024 * 1024), false);
-      const encoding = this.options.outputEncoding ?? { stdout: shell.kind === 'cmd' ? 'cp936' : 'utf-8', stderr: shell.kind === 'cmd' ? 'cp936' : 'utf-8' };
+      const legacyEncoding = shell.kind === 'cmd' || shell.kind === 'busybox';
+      const encoding = packagedRequest?.outputEncoding ?? this.options.outputEncoding ?? { stdout: legacyEncoding ? 'cp936' : 'utf-8', stderr: legacyEncoding ? 'cp936' : 'utf-8' };
       // helper 协议只接受 utf-8/cp936/utf-16le，字节解码在 Node 侧完成；CMD 默认 auto（严格 UTF-8 → CP936）。
-      const decoding = defaultOutputDecoding(shell.kind, this.options.outputEncoding);
-      helperRequest = { ...v2, schemaVersion: 3, profileId: 'a9-trusted-shell-current-user-v2', outputEncoding: encoding };
+      const decoding = defaultOutputDecoding(shell.kind, packagedRequest ? undefined : this.options.outputEncoding);
+      helperRequest = packagedRequest ?? {
+        ...this.createV2HelperRequest(requestId, request, exe, args, cwd, shell, Math.min(maxBytes, 1024 * 1024), false),
+        schemaVersion: 3, profileId: 'a9-trusted-shell-current-user-v2', outputEncoding: encoding,
+      };
       const secrets = secretVariants(this.options.getSensitiveValues?.() ?? []);
       streams = { stdout: new SafeOutputStream(decoding.stdout, secrets, (s) => this.redact(s)), stderr: new SafeOutputStream(decoding.stderr, secrets, (s) => this.redact(s)) };
     } catch (_error) {
@@ -643,6 +678,12 @@ export class TrustedShellRunner {
         raw[stream] += chunk.byteLength; source[stream] = chunk.seq;
         await publish(stream, streams[stream].push(decodeNativeHelperBase64(chunk.dataBase64, chunk.byteLength, 'output')));
       });
+    if (packagedRequest && transport.kind === 'response' && transport.response.type === 'error' &&
+        ['JSON_PARSE_FAILED', 'EXECUTABLE_PATH_REJECTED', 'WORKING_DIRECTORY_REJECTED', 'SHELL_IDENTITY_REJECTED',
+          'SHELL_HOST_REJECTED', 'PROCESS_CREATE_FAILED'].includes(transport.response.error)) {
+      const detail = `A9_OFFICE_RUNTIME_REJECTED: ${transport.response.error}`;
+      return { ...mapHelperFailure(detail, 'capability_unavailable', true), durationMs: Date.now() - started, shell, logPaths: paths };
+    }
     if (transport.kind !== 'response' || transport.response.type !== 'execution_result' || !('schemaVersion' in transport.response) || transport.response.schemaVersion !== 3) {
       return { ...mapHelperFailure(transport.kind !== 'response' ? transport.detail : 'A9_OUTPUT_VERSION_MISMATCH', 'protocol_error', transport.kind !== 'response' && transport.cleanupConfirmed), stdout: text.stdout, stderr: text.stderr, durationMs: Date.now() - started, shell, logPaths: paths };
     }
@@ -828,11 +869,11 @@ export class TrustedShellRunner {
 
 /** 流式输出的 Node 侧解码模式：未显式配置时 CMD 用 auto（严格 UTF-8 → CP936），其余 UTF-8。 */
 function defaultOutputDecoding(
-  shellKind: ShellKind,
+  shellKind: TrustedShellResult['shell']['kind'],
   configured?: { stdout: OutputEncoding; stderr: OutputEncoding },
 ): { stdout: StreamDecodeEncoding; stderr: StreamDecodeEncoding } {
   if (configured) return configured;
-  return shellKind === 'cmd' ? { stdout: 'auto', stderr: 'auto' } : { stdout: 'utf-8', stderr: 'utf-8' };
+  return shellKind === 'cmd' || shellKind === 'busybox' ? { stdout: 'auto', stderr: 'auto' } : { stdout: 'utf-8', stderr: 'utf-8' };
 }
 
 /**

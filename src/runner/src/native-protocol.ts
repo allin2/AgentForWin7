@@ -35,9 +35,13 @@ export interface NativeHelperRequestV2 {
   idleTimeoutMs?: number;
 }
 
-export interface NativeHelperRequestV3 extends Omit<NativeHelperRequestV2, 'schemaVersion' | 'profileId'> {
+export type PackagedOfficeProgram = 'python' | 'busybox';
+
+export interface NativeHelperRequestV3 extends Omit<NativeHelperRequestV2, 'schemaVersion' | 'profileId' | 'shellKind' | 'shellSource'> {
   schemaVersion: 3;
   profileId: 'a9-trusted-shell-current-user-v2';
+  shellKind: NativeHelperRequestV2['shellKind'] | PackagedOfficeProgram;
+  shellSource: NativeHelperRequestV2['shellSource'] | 'package_fixed';
   outputEncoding: { stdout: 'utf-8' | 'cp936' | 'utf-16le'; stderr: 'utf-8' | 'cp936' | 'utf-16le' };
 }
 export type NativeHelperRequest = NativeHelperRequestV1 | NativeHelperRequestV2 | NativeHelperRequestV3;

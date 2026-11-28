@@ -301,6 +301,7 @@ export interface A9AgentLoopConfig {
   provider: A9ModelPort;
   workspaceService: A9WorkspacePort;
   runner: A9RunnerPort;
+  runPython?: A9RunnerPort['execute'];
   /** Product-owned scope and persistence; model parameters never supply owner/PID. */
   managedProcesses?: {
     start(command: string, context: { cwd: string; turnId: string; toolCallId: string; signal?: AbortSignal }): Promise<A9RunnerExecutionResult>;
@@ -349,7 +350,7 @@ export interface A9AgentLoopConfig {
   officeWorkflow?: {
     supportedTools: readonly string[];
     read(name: string, args: Record<string, unknown>, turnId: string, signal?: AbortSignal): Promise<unknown>;
-    prepare(name: string, args: Record<string, unknown>, turnId: string): Promise<{ summary: string; bindingSha256: string; selection?: A9OfficeSelection }>;
+    prepare(name: string, args: Record<string, unknown>, turnId: string, signal?: AbortSignal): Promise<{ summary: string; bindingSha256: string; selection?: A9OfficeSelection }>;
     execute(name: string, args: Record<string, unknown>, turnId: string,
       grant: { approvalId: string; bindingSha256: string }, signal?: AbortSignal): Promise<unknown>;
   };
@@ -423,6 +424,7 @@ export function computeApprovalBindingDigest(callId: string, toolName: string, a
 }
 
 function buildApprovalSummary(toolName: string, args: Record<string, any>): string {
+  if (toolName === 'run_python') return `Python cwd=${String(args.cwd || '.')}\n${String(args.script)}`;
   if (toolName === 'delete') {
     return `delete path=${String(args.path)} permanent=${String(args.permanent === true)}`;
   }
@@ -636,7 +638,7 @@ export class A9AgentLoop {
     this.maxToolResultChars = config.maxToolResultChars ?? DEFAULT_MAX_TOOL_RESULT_CHARS;
     // 工具目录按模式生成：Read Only 不注册写/删除/shell，模型不可见。
     this.toolRegistry = new ToolRegistry();
-    for (const spec of a9ToolSpecs(this.permissionMode, { images: Boolean(config.readImage), office: Boolean(config.office) })) {
+    for (const spec of a9ToolSpecs(this.permissionMode, { images: Boolean(config.readImage), office: Boolean(config.office), python: Boolean(config.runPython) })) {
       this.toolRegistry.register(spec);
     }
     for (const spec of officeWorkflowToolSpecs(this.permissionMode, config.officeWorkflow?.supportedTools ?? [])) {
@@ -645,9 +647,9 @@ export class A9AgentLoop {
     this.toolRegistry.register(catalogEnableTool);
   }
 
-  private async officeApproval(name: string, args: Record<string, unknown>, turnId: string) {
+  private async officeApproval(name: string, args: Record<string, unknown>, turnId: string, signal?: AbortSignal) {
     if (!this.config.officeWorkflow || !isOfficeWrite(name)) throw new Error('A9_OFFICE_UNAVAILABLE');
-    const prepared = await this.config.officeWorkflow.prepare(name, args, turnId);
+    const prepared = await this.config.officeWorkflow.prepare(name, args, turnId, signal);
     if (typeof prepared.summary !== 'string' || Buffer.byteLength(prepared.summary) > 128 * 1024 ||
         !/^[a-f0-9]{64}$/.test(prepared.bindingSha256)) throw new Error('A9_OFFICE_APPROVAL_INVALID');
     return { ...prepared, summary: `${name}\n${prepared.summary}\n绑定 SHA-256: ${prepared.bindingSha256}` };
@@ -978,7 +980,7 @@ export class A9AgentLoop {
     const currentArgs = this.normalizePendingArgs(suspended.pending);
     // Denial must remain possible even if the source/plan has become stale.
     const officePrepared = input.decision === 'approved' && isOfficeWrite(suspended.pending.name)
-      ? await this.officeApproval(suspended.pending.name, currentArgs, suspended.turnId) : undefined;
+      ? await this.officeApproval(suspended.pending.name, currentArgs, suspended.turnId, suspended.signal) : undefined;
     const currentSummary = isOfficeWrite(suspended.pending.name)
       ? officePrepared?.summary ?? suspended.approval.summary
       : buildApprovalSummary(suspended.pending.name, currentArgs as Record<string, any>);
@@ -1518,7 +1520,7 @@ export class A9AgentLoop {
 
       // A9-32: fresh policy/approval still applies after successful read-only recovery checks.
       if (this.recoveryCheck && (this.recoveryCheck.paths.size > 0 || this.recoveryCheck.opaque) &&
-          (['write','edit','copy','move','delete','shell','start_process','stop_process','document_write_copy'].includes(tc.name) || isOfficeWrite(tc.name))) {
+          (['write','edit','copy','move','delete','shell','run_python','start_process','stop_process','document_write_copy'].includes(tc.name) || isOfficeWrite(tc.name))) {
         this.conversationHistory.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name,
           content: 'A9_CONTINUE_READ_ONLY_CHECK_REQUIRED: prior side effects are result_unknown. Read the affected current files (or list current facts for an opaque operation) before proposing any new side effect. No prior tool or approval is authorized.' });
         continue;
@@ -1654,7 +1656,7 @@ export class A9AgentLoop {
         let selection: A9OfficeSelection | undefined;
         if (isOfficeWrite(tc.name)) {
           try {
-            const prepared = await this.officeApproval(tc.name, validatedCall.args, turnId);
+            const prepared = await this.officeApproval(tc.name, validatedCall.args, turnId, signal);
             preparedSummary = prepared.summary; selection = prepared.selection;
           }
           catch (error: any) {
@@ -1727,7 +1729,7 @@ export class A9AgentLoop {
     // Workspace write tools create their own pre/post mutation checkpoints.
     // Only opaque Shell execution needs the bounded whole-workspace baseline.
     // This also preserves Review mode's zero-write staging contract.
-    return name === 'shell' || name === 'start_process';
+    return name === 'shell' || name === 'run_python' || name === 'start_process';
   }
 
   private async collectExternal(turnId: string, signal: AbortSignal | undefined): Promise<void> {
@@ -1855,7 +1857,7 @@ export class A9AgentLoop {
     let imageProjection: Record<string, unknown> | undefined;
     let residueRisk: boolean | undefined;
     let logPaths: { stdout: string; stderr: string } | undefined;
-    const isShellTool = tc.name === 'shell';
+    const isShellTool = tc.name === 'shell' || tc.name === 'run_python';
     try {
       const outcome = await this.dispatchTool(tc.name, args, turnId, signal, tc.id, officeGrant);
       if (tc.name === 'read_image') imageProjection = outcome.payload;
@@ -1958,7 +1960,7 @@ export class A9AgentLoop {
         // 验证之后又发生源码修改 → 回到 unverified。
         this.turnStats.verifiedAfterMutation = false;
         this.verificationEvidence = undefined;
-      } else if (tc.name === 'start_process') {
+      } else if (tc.name === 'start_process' || tc.name === 'run_python') {
         this.turnStats.mutations = true;
         this.turnStats.verifiedAfterMutation = false;
         this.verificationEvidence = undefined;
@@ -2149,15 +2151,19 @@ export class A9AgentLoop {
       case 'stop_process':
         if (!this.config.managedProcesses) throw new Error('A9_MANAGED_RUNTIME_UNAVAILABLE');
         return { payload: await this.config.managedProcesses.stop(args.handleId) };
+      case 'run_python':
       case 'shell': {
+        const python = name === 'run_python';
+        if (python && (!this.config.runPython || this.permissionMode !== PermissionMode.FULL_ACCESS)) throw new Error('A9_OFFICE_RUNTIME_UNAVAILABLE');
+        const execute = python ? this.config.runPython! : this.config.runner.execute.bind(this.config.runner);
         // timeoutMs 为可选任务级 deadline；未提供时不施加固定硬超时（A9/C08 局部取代）。
         // background/shell kind/path/env 由产品级配置传入，不取自模型参数。
-        const shellResult = await this.config.runner.execute(args.command, {
+        const shellResult = await execute(python ? args.script : args.command, {
           cwd: args.cwd || this.config.workspaceRoot,
           onOutput: async (chunk) => {
             if (!toolCallId) throw new Error('A9_OUTPUT_TOOL_BINDING_MISSING');
             this.emitEvent({ type: 'tool_output', turnId, timestamp: new Date().toISOString(),
-              data: { schemaVersion: 1, toolName: 'shell', callId: toolCallId, toolCallId, ...chunk } });
+              data: { schemaVersion: 1, toolName: name, callId: toolCallId, toolCallId, ...chunk } });
           },
           ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
           ...(this.config.shellOptions?.kind !== undefined ? { shellKind: this.config.shellOptions.kind } : {}),

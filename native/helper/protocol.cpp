@@ -317,9 +317,11 @@ bool ParseJsonConfig(const std::string& jsonUtf8, ProcessConfig* config,
             if (error->empty()) *error = "invalid protocol v2 request";
             return false;
         }
-        if ((config->shellKind != L"cmd" && config->shellKind != L"powershell" &&
-             config->shellKind != L"bash") ||
-            (config->shellSource != L"automatic" && config->shellSource != L"workspace_explicit")) {
+        const bool packageFixed = schema == 3 && config->shellSource == L"package_fixed" &&
+            (config->shellKind == L"python" || config->shellKind == L"busybox");
+        const bool shellHost = (config->shellSource == L"automatic" || config->shellSource == L"workspace_explicit") &&
+            (config->shellKind == L"cmd" || config->shellKind == L"powershell" || config->shellKind == L"bash");
+        if (!packageFixed && !shellHost) {
             *error = "unsupported shellKind or shellSource";
             return false;
         }
@@ -342,6 +344,11 @@ bool ParseJsonConfig(const std::string& jsonUtf8, ProcessConfig* config,
             return false;
         }
         config->managed = managed->boolean;
+        if (packageFixed && (config->managed || !config->envOverlay.empty())) {
+            *error = "packaged program requires foreground execution and an empty environment overlay";
+            return false;
+        }
+        if (packageFixed && config->shellKind == L"python") config->envOverlay.emplace_back(L"PYTHONUTF8", L"1");
 
         const JsonValue* deadlineMode = JsonObjectGet(root, L"deadlineMode");
         std::wstring mode;

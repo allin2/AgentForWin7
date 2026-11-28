@@ -48,6 +48,9 @@ export function buildEnvironmentFacts(input: EnvironmentFactsInput): string {
   if (/powershell/i.test(shellKind) && /^(2|5)\./.test(shellVersion)) {
     lines.push('Windows PowerShell 2.0/5.1：不可用 &&、||。检查 $? 或 $LASTEXITCODE；> 和 Out-File 默认编码不是 UTF-8，写 UTF-8 用明确的文件工具。');
   }
+  if (shellKind === 'busybox') {
+    lines.push('当前前台命令行为 BusyBox ash，使用 POSIX 管道、&& 和 ||。列目录、查找及统计文件请用 workspace_scan_metadata。');
+  }
   if (win7) {
     lines.push('Win7：系统不自带 curl.exe/tar.exe；超过 260 字符路径可能失败；中文路径注意编码。');
     const major = Number.parseInt(shellVersion, 10);

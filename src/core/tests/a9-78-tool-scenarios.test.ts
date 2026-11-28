@@ -4,20 +4,22 @@ const toolCall = (id: string, name: string, args: Record<string, unknown>) => ({
 const toolBatch = (...toolCalls: ReturnType<typeof toolCall>[]) => ({ id: toolCalls[0].id, content: '', finishReason: 'tool_calls', toolCalls });
 const done = { id: 'done', content: 'done', finishReason: 'stop' };
 
-function fixture(mode: PermissionMode, responses: Array<ReturnType<typeof toolBatch> | typeof done>) {
+function fixture(mode: PermissionMode, responses: Array<ReturnType<typeof toolBatch> | typeof done>, python = false) {
   const inspect = jest.fn().mockResolvedValue({ sha256: 'a'.repeat(64) });
   const send = jest.fn().mockImplementation(async () => responses.shift() ?? done);
   const provider: A9ModelPort = { sendStreamRequest: send };
+  const runPython = jest.fn().mockResolvedValue({ exitCode: 0, stdout: '中文', stderr: '', durationMs: 1, processTreeReaped: true });
   const loop = new A9AgentLoop({
     workspaceRoot: '/fixture',
     provider,
     workspaceService: {} as any,
     runner: {} as any,
     permissionMode: mode,
+    ...(python ? { runPython } : {}),
     office: { inspect, read: jest.fn(), writeCopy: jest.fn() },
   });
   const names = (step: number) => send.mock.calls[step][0].tools.map((tool: { name: string }) => tool.name);
-  return { loop, send, inspect, names };
+  return { loop, send, inspect, names, runPython };
 }
 
 it('admits an additional tool on the next request and clears the opening on a new Turn', async () => {
@@ -42,6 +44,26 @@ it('admits an additional tool on the next request and clears the opening on a ne
   expect(f.names(6)).toContain('document_inspect');
   expect(f.names(6)).not.toContain('tool_catalog_enable');
   expect(f.send.mock.calls[6][0].messages[0].content).toContain('Available tools in the current permission mode');
+});
+
+it('requires approval bound to the complete Python script and hides Python in read-only mode', async () => {
+  const script = 'print("中文")\n';
+  const response = toolBatch(toolCall('python', 'run_python', { script, cwd: '.' }));
+  for (const mode of [PermissionMode.FULL_ACCESS, PermissionMode.READ_ONLY]) {
+    const f = fixture(mode, [response, done], true);
+    const turn = await f.loop.runTurn('Run the exact script');
+    expect(f.runPython).not.toHaveBeenCalled();
+    if (mode === PermissionMode.READ_ONLY) {
+      expect(f.names(0)).not.toContain('run_python');
+      expect(turn.pendingApproval).toBeUndefined();
+      continue;
+    }
+    expect(f.names(0)).toContain('run_python');
+    const approval = turn.pendingApproval!;
+    expect(approval.summary).toContain(script);
+    await f.loop.resumeAfterApproval({ approvalId: approval.approvalId, decision: 'approved', bindingDigest: approval.bindingDigest });
+    expect(f.runPython).toHaveBeenCalledWith(script, expect.objectContaining({ cwd: '.' }));
+  }
 });
 
 it('rejects permission escalation and rejects expansion in a parallel tool batch', async () => {

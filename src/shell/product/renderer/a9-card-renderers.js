@@ -68,6 +68,7 @@
       case 'move': return pair('移动');
       case 'delete': return subject('删除', args.path);
       case 'shell': return subject('运行命令', String(args.command || '').slice(0, 80));
+      case 'run_python': return subject('运行 Python', String(args.cwd || '.'));
       case 'start_process': return subject('启动后台进程', String(args.command || '').slice(0, 80));
       case 'stop_process': return subject('停止后台进程', args.handleId);
       case 'read_process_output': return subject('读取后台输出', args.handleId);

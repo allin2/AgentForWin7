@@ -5,7 +5,10 @@ from decimal import Decimal, InvalidOperation, localcontext
 from hashlib import sha256
 from io import BytesIO
 import json
+import os
+from pathlib import Path
 import re
+import tempfile
 from unicodedata import normalize
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
@@ -123,7 +126,7 @@ def xlsx_rows(content, sheet_names):
         workbook.close()
 
 
-def xls_rows(content, sheet_names):
+def xls_rows(content, sheet_names=None):
     def value(cell):
         if cell.ctype == xlrd.XL_CELL_ERROR:
             raise WorkbookError("A9_EXCEL_CELL_ERROR")
@@ -133,17 +136,19 @@ def xls_rows(content, sheet_names):
             return bool(cell.value)
         return cell.value
 
-    workbook = xlrd.open_workbook(file_contents=content, on_demand=True)
-    try:
-        for name in sheet_names:
-            if name not in workbook.sheet_names():
-                raise WorkbookError("A9_EXCEL_SHEET_UNKNOWN")
-            sheet = workbook.sheet_by_name(name)
-            if sheet.nrows > MAX_ROWS + 1 or sheet.ncols > MAX_COLS:
-                raise WorkbookError("A9_EXCEL_WORKSHEET_LIMIT")
-            yield name, ([value(cell) for cell in sheet.row(index)] for index in range(sheet.nrows))
-    finally:
-        workbook.release_resources()
+    with open(os.devnull, "w", encoding="utf-8") as log:
+        workbook = xlrd.open_workbook(file_contents=content, on_demand=True, logfile=log)
+        try:
+            available = workbook.sheet_names()
+            for name in available if sheet_names is None else sheet_names:
+                if name not in available:
+                    raise WorkbookError("A9_EXCEL_SHEET_UNKNOWN")
+                sheet = workbook.sheet_by_name(name)
+                if sheet.nrows > MAX_ROWS + 1 or sheet.ncols > MAX_COLS:
+                    raise WorkbookError("A9_EXCEL_WORKSHEET_LIMIT")
+                yield name, ([value(cell) for cell in sheet.row(index)] for index in range(sheet.nrows))
+        finally:
+            workbook.release_resources()
 
 
 def source_rows(source, quantum):
@@ -260,3 +265,71 @@ def render(preview, expected_sha256):
     output = BytesIO()
     workbook.save(output)
     return output.getvalue()
+
+
+def run_job(directory):
+    """Only read numbered snapshots in the private job directory."""
+    tempfile.tempdir = str(directory)
+    request = json.loads((directory / "request.json").read_text(encoding="utf-8"))
+    specs = request["sources"]
+    extract = request["action"] == "extract_xls"
+    if not isinstance(specs, list) or not (len(specs) == 1 if extract else 3 <= len(specs) <= 40):
+        raise WorkbookError("A9_EXCEL_SOURCE_INVALID")
+    sources = []
+    total_bytes = 0
+    for index, spec in enumerate(specs):
+        with (directory / (str(index) + ".workbook")).open("rb") as source:
+            content = source.read(MAX_FILE_BYTES + 1)
+        total_bytes += len(content)
+        if not 0 < len(content) <= MAX_FILE_BYTES or total_bytes > 24 * 1024 * 1024:
+            raise WorkbookError("A9_EXCEL_INPUT_LIMIT")
+        sources.append({**spec, "content": content})
+    if extract:
+        content = sources[0]["content"]
+        try:
+            fragments = []
+            budget = 0
+            for sheet, rows in xls_rows(content):
+                for row, values in enumerate(rows, start=1):
+                    cells = [{"column": index, "value": str(value)} for index, value in enumerate(values, start=1) if value not in (None, "")]
+                    if not cells:
+                        continue
+                    text = "\t".join(cell["value"] for cell in cells)
+                    budget += len(text.encode("utf-8")) + len(cells) * 40 + len(sheet.encode("utf-8")) + 120
+                    if len(text) > 8192 or len(fragments) >= 10000 or budget > 600000:
+                        raise WorkbookError("A9_EXCEL_EXTRACT_LIMIT")
+                    fragments.append({"location": {"kind": "sheet_row", "sheet": sheet, "row": row},
+                                      "cleanText": text, "tables": [cells]})
+            result = {"fileSha256": sha256(content).hexdigest(), "fragments": fragments}
+        except (xlrd.XLRDError, UnicodeError) as error:
+            raise WorkbookError("A9_EXCEL_SOURCE_INVALID") from error
+    else:
+        result = run_reconciliation(request, sources, directory)
+    with (directory / "result.json").open("x", encoding="utf-8", newline="\n") as result_file:
+        json.dump({"schemaVersion": 1, **result}, result_file, ensure_ascii=False)
+
+
+def run_reconciliation(request, sources, directory):
+    preview = prepare(sources, request.get("scale", 2))
+    if request["action"] == "preview":
+        reconciliation = preview["reconciliation"]
+        counts = {state: sum(row["status"] == state for row in reconciliation) for state in ("matched", "missing", "different")}
+        result = {"planSha256": preview["planSha256"], "sources": preview["sources"],
+                  "rows": len(preview["rows"]), "counts": counts,
+                  "sample": [row for row in reconciliation if row["status"] != "matched"][:8]}
+    elif request["action"] == "render":
+        output = render(preview, request["planSha256"])
+        with (directory / "result.xlsx").open("xb") as result_file:
+            result_file.write(output)
+        result = {"planSha256": preview["planSha256"], "outputSha256": sha256(output).hexdigest()}
+    else:
+        raise WorkbookError("A9_EXCEL_JOB_INVALID")
+    return result
+
+
+if __name__ == "__main__":
+    try:
+        run_job(Path(__file__).resolve().parent)
+    except WorkbookError as error:
+        print(str(error))
+        raise SystemExit(2)

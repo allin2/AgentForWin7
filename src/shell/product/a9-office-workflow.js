@@ -130,7 +130,7 @@ const HELP = Object.freeze({
   },
 });
 function createOfficeWorkflow({ service, identity, authority, containsSensitiveData, assertAvailable,
-  workspaceModule, transferWorkspaces, withTransferReservation, archiveAvailable, templateAvailable, reportAvailable, mailAvailable, documents }) {
+  workspaceModule, transferWorkspaces, withTransferReservation, archiveAvailable, templateAvailable, reportAvailable, mailAvailable, documents, reconcileExcel }) {
   const transfers = workspaceModule?.OfficeTransferService && transferWorkspaces && withTransferReservation
     ? new workspaceModule.OfficeTransferService(transferWorkspaces, { async consume(id, binding) {
       await authority.port.consume(id, { bindingSha256: binding.digest }); return true;
@@ -149,6 +149,10 @@ function createOfficeWorkflow({ service, identity, authority, containsSensitiveD
     : [];
   const skillsTools = typeof service.planInstallOfficeSkills === 'function' ? ['office_install_skills'] : [];
   const documentTools = documents ? ['document_extract', 'document_diff', 'document_search'] : [];
+  const excelTools = reconcileExcel ? ['excel_reconcile_preview', 'excel_reconcile_write'] : [];
+  function excelBinding(input, turnId) {
+    return crypto.createHash('sha256').update(JSON.stringify([1, identity(turnId), input.output, input.planSha256])).digest('hex');
+  }
   const pendingCachedPlans = new Map();
   function cachedPlanKey(name, args, turnId) {
     return crypto.createHash('sha256').update(JSON.stringify([turnId, name, String(args && args.request || '')])).digest('hex');
@@ -252,6 +256,20 @@ function createOfficeWorkflow({ service, identity, authority, containsSensitiveD
   function request(name, args) {
     check(); const input = parse(args);
     if (name === 'office_workflow_help') object(input, []);
+    else if (excelTools.includes(name)) {
+      const write = name === 'excel_reconcile_write';
+      object(input, ['sources', 'scale', ...(write ? ['output', 'planSha256'] : [])], ['sources', ...(write ? ['output', 'planSha256'] : [])]);
+      if (!Array.isArray(input.sources) || input.sources.length < 3 || input.sources.length > 40 ||
+          (input.scale !== undefined && (!Number.isInteger(input.scale) || input.scale < 0 || input.scale > 8))) fail('A9_EXCEL_REQUEST_INVALID');
+      for (const source of input.sources) {
+        object(source, ['path', 'role', 'sheets', 'keyColumn', 'amountColumn', 'filters'], ['path', 'role', 'sheets', 'keyColumn', 'amountColumn']);
+        if (!['A', 'B', 'C'].includes(source.role) ||
+            [source.path, source.keyColumn, source.amountColumn].some(value => typeof value !== 'string' || !value.trim() || containsSensitiveData?.(value)) ||
+            !Array.isArray(source.sheets) || containsSensitiveData?.(JSON.stringify(source))) fail('A9_EXCEL_REQUEST_INVALID');
+      }
+      if (write && (typeof input.output !== 'string' || !/\.xlsx$/i.test(input.output) || containsSensitiveData?.(input.output) ||
+          typeof input.planSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(input.planSha256))) fail('A9_EXCEL_REQUEST_INVALID');
+    }
     else if (name === 'transfer_plan' && transfers) {
       object(input, ['source', 'destination', 'targetWorkspaceId'], ['source', 'destination', 'targetWorkspaceId']);
       if ([input.source, input.destination].some(p => typeof p !== 'string' || containsSensitiveData?.(p))) fail('A9_OFFICE_SENSITIVE_PATH');
@@ -366,15 +384,18 @@ function createOfficeWorkflow({ service, identity, authority, containsSensitiveD
     return { planId: input.planId, selectedActionIds: input.selectedActionIds, identity: identity(turnId), signal };
   }
   return {
-    supportedTools: ['office_workflow_help', 'workspace_scan_metadata', 'batch_organize_plan', 'batch_organize', ...documentTools, ...transferTools, ...archiveTools, ...templateTools, ...reportTools, ...mailTools, ...skillsTools],
+    supportedTools: ['office_workflow_help', 'workspace_scan_metadata', 'batch_organize_plan', 'batch_organize', ...documentTools, ...excelTools, ...transferTools, ...archiveTools, ...templateTools, ...reportTools, ...mailTools, ...skillsTools],
     async read(name, args, turnId, signal) {
       const input = request(name, args);
       if (name === 'office_workflow_help') return { ...HELP, ...(documents ? {
-        document_extract: { request: { path: '资料/原稿.docx', start: 0, limit: 20 }, note: '使用 nextStart 续读，传 fileSha256 固定原件身份。' },
+        document_extract: { request: { path: '资料/原稿.docx', start: 0, limit: 20 }, formats: ['DOCX', 'XLSX', 'EML', '纯文本', ...(reconcileExcel ? ['XLS'] : [])], note: '使用 nextStart 续读，传 fileSha256 固定原件身份。' },
         document_diff: { request: { left: '资料/原稿.docx', right: '资料/修订稿.docx', start: 0, limit: 20 },
           note: '使用 nextStart 续读，传 leftSha256 和 rightSha256 固定双方身份。' },
         document_search: { request: { paths: ['资料/原稿.docx', '资料/协议.txt'], query: '采购条款', start: 0, limit: 20 },
           note: '只搜索 paths 中明确选定的资料。提取文本进入本工作区的本地索引。查询为字面匹配，返回至多前 100 条。' },
+      } : {}), ...(reconcileExcel ? {
+        excel_reconcile_preview: { request: { sources: ['A', 'B', 'C'].map(role => ({ role, path: `${role}.xlsx`, sheets: ['明细'], keyColumn: '编号', amountColumn: '金额' })), scale: 2 } },
+        excel_reconcile_write: { request: { sources: '与预览一致的来源数组', scale: 2, output: '三方对账.xlsx', planSha256: '预览返回的哈希' } },
       } : {}), ...(transfers ? {
         registeredWorkspaces: transferWorkspaces.list?.() || [],
         transfer_plan: { request: { source: '源文件.txt', destination: '目标文件.txt', targetWorkspaceId: '已打开目标工作区的 ID' }, note: '两个工作区均须 Full Access 且目标空闲。父目录须已存在；每计划一个文件。' },
@@ -401,6 +422,7 @@ function createOfficeWorkflow({ service, identity, authority, containsSensitiveD
       if (name === 'document_extract') return documents.extract(input, signal);
       if (name === 'document_diff') return documents.diff(input, signal);
       if (name === 'document_search') return documents.search(input, signal);
+      if (name === 'excel_reconcile_preview') return reconcileExcel(input, signal);
       if (name === 'batch_organize_plan') return service.planOrganize(identity(turnId), input.actions, signal);
       if (name === 'archive_plan') return service.planArchive(identity(turnId), input, signal);
       if (name === 'template_inspect') return service.inspectTemplate(input.path, signal);
@@ -409,8 +431,14 @@ function createOfficeWorkflow({ service, identity, authority, containsSensitiveD
       if (name === 'mail_extract_plan') return service.planMailExtract(identity(turnId), input, signal);
       fail('A9_OFFICE_UNAVAILABLE');
     },
-    async prepare(name, args, turnId) {
+    async prepare(name, args, turnId, signal) {
       const input = request(name, args);
+      if (name === 'excel_reconcile_write') {
+        const preview = await reconcileExcel(input, signal);
+        check();
+        if (preview.planSha256 !== input.planSha256) fail('A9_EXCEL_PREVIEW_CHANGED');
+        return { bindingSha256: excelBinding(input, turnId), summary: JSON.stringify({ output: input.output, ...preview }) };
+      }
       if (name === 'transfer_execute' || name === 'transfer_undo') {
         const binding = transferBinding(input, turnId); check();
         if (binding.source.workspaceId !== identity(turnId).workspaceId ||
@@ -483,6 +511,19 @@ function createOfficeWorkflow({ service, identity, authority, containsSensitiveD
     },
     async execute(name, args, turnId, grant, signal) {
       const input = request(name, args);
+      if (name === 'excel_reconcile_write') {
+        const bindingSha256 = excelBinding(input, turnId);
+        if (bindingSha256 !== grant?.bindingSha256) fail('A9_OFFICE_APPROVAL_STALE');
+        return reconcileExcel(input, signal, (result, checkDestination) => authority.run(grant, async () => {
+          check();
+          await authority.port.consume(grant.approvalId, { bindingSha256 });
+          check();
+          if (signal?.aborted) fail('A9_OFFICE_CANCELLED');
+          checkDestination();
+          const written = await service.writeDocumentCopy(input.output, result.bytes, { turnId });
+          return { ...written, schemaVersion: 1, planSha256: result.planSha256, outputSha256: result.outputSha256 };
+        }));
+      }
       if (name === 'transfer_execute' || name === 'transfer_undo') {
         const binding = transferBinding(input, turnId); check();
         if (binding.source.workspaceId !== identity(turnId).workspaceId || binding.digest !== grant?.bindingSha256) fail('A9_OFFICE_APPROVAL_STALE');

@@ -9,6 +9,31 @@ afterEach(() => {
   for (const root of temporaryRoots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
+it('routes only an admitted portable program to the fixed foreground protocol', async () => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'win7-agent-office-runner-'));
+  temporaryRoots.push(logDir);
+  const python = { path: 'C:\\办公 包\\native\\office\\python\\python.exe', sha256: 'a'.repeat(64), version: '3.8.10' };
+  const busybox = { path: 'C:\\办公 包\\native\\office\\busybox\\busybox64.exe', sha256: 'b'.repeat(64), version: 'FRP-6354' };
+  const invoke = jest.fn().mockResolvedValue({ kind: 'spawn_failed', detail: 'fixture', cleanupConfirmed: true });
+  const options = { platform: 'win32' as const, logDir, helperTransport: { invoke }, packagedOffice: { python, busybox } };
+  const script = 'C:\\用户 目录\\a9-run.py';
+  const oldRunner = new TrustedShellRunner({ ...options, helperProtocolVersion: 2 });
+  expect((await oldRunner.executePackagedOffice('python', { command: script })).stderr).toMatch('A9_OFFICE_RUNTIME_UNAVAILABLE');
+  const runner = new TrustedShellRunner({ ...options, helperProtocolVersion: 3 });
+  const cancelled = new AbortController(); cancelled.abort();
+  expect((await runner.executePackagedOffice('python', { command: script, signal: cancelled.signal })).termination.requested).toBe(true);
+  expect(invoke).not.toHaveBeenCalled();
+  await runner.executePackagedOffice('python', { command: script });
+  await runner.executePackagedOffice('busybox', { command: 'echo 中文 | grep 中文 && pwd' });
+  expect(invoke.mock.calls.map(([request]) => request)).toEqual([
+    expect.objectContaining({ schemaVersion: 3, executable: python.path, shellIdentity: python.sha256, shellSource: 'package_fixed',
+      managed: false, envOverlay: {}, argv: ['-X', 'utf8', '-B', script], outputEncoding: { stdout: 'utf-8', stderr: 'utf-8' } }),
+    expect.objectContaining({ schemaVersion: 3, executable: busybox.path, shellIdentity: busybox.sha256, shellSource: 'package_fixed',
+      managed: false, envOverlay: {}, argv: ['ash', '-c', 'echo 中文 | grep 中文 && pwd'] }),
+  ]);
+});
+
 describe('A9-02: TrustedShellRunner', () => {
   let runner: TrustedShellRunner;
   beforeEach(() => {

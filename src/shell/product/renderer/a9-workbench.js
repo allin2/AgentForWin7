@@ -352,7 +352,7 @@
   });
   function probeLabel(classification) { return PROBE_LABELS[classification] || String(classification || '未知'); }
   function shellDisplayName(kind) {
-    return { powershell: 'PowerShell', cmd: 'CMD', bash: 'Bash' }[String(kind || '').toLowerCase()] || (kind ? String(kind) : '-');
+    return { powershell: 'PowerShell', cmd: 'CMD', bash: 'Bash', busybox: 'BusyBox ash' }[String(kind || '').toLowerCase()] || (kind ? String(kind) : '-');
   }
   /** 图片输入：默认按模型 ID 自动判断，高级设置里可强制开启或关闭。 */
   function resolveImageInput(model) {
@@ -1216,7 +1216,7 @@
     elapsed.className = 'activity-elapsed';
     item.li.firstChild.insertBefore(elapsed, item.tag);
     item.elapsedEl = elapsed;
-    if (data && data.toolName === 'shell') {
+    if (data && ['shell', 'run_python'].includes(data.toolName)) {
       const note = document.createElement('p');
       note.className = 'activity-pending-note';
       note.textContent = '命令运行中；收到输出后会在此显示，可随时停止。';

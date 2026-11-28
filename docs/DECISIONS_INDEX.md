@@ -372,3 +372,4 @@
 | ADR-0372 | A9-78 本地资料片段与只读文字差异 | Accepted |
 | ADR-0373 | A9-78 按需资料全文索引 | Accepted |
 | ADR-0374 | A9-78 Excel 对账的精确数值与预览 | Accepted |
+| ADR-0375 | A9-78 便携运行时的 D-013 固定身份前台执行 | Accepted |

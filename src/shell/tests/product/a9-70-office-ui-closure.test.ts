@@ -99,11 +99,13 @@ describe('A9-70 P6 UI, skills installer & full product closure', () => {
         reportAvailable: true,
         mailAvailable: true,
       };
-      const workflow = createOfficeWorkflow({ ...options, documents: { extract: jest.fn(), diff: jest.fn(), search: jest.fn() } });
+      const workflow = createOfficeWorkflow({ ...options, documents: { extract: jest.fn(), diff: jest.fn(), search: jest.fn() }, reconcileExcel: jest.fn() });
       const expectedAll = [...OFFICE_READ_TOOLS, ...OFFICE_WRITE_TOOLS].sort();
       expect([...workflow.supportedTools].sort()).toEqual(expectedAll);
       expect(createOfficeWorkflow(options).supportedTools).toEqual(
-        workflow.supportedTools.filter((tool: string) => !['document_extract', 'document_diff', 'document_search'].includes(tool)),
+        workflow.supportedTools.filter((tool: string) => ![
+          'document_extract', 'document_diff', 'document_search', 'excel_reconcile_preview', 'excel_reconcile_write',
+        ].includes(tool)),
       );
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });

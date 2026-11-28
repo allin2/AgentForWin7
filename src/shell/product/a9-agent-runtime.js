@@ -326,12 +326,16 @@ function createA9AgentRuntime(options) {
   // ----- ADR-0357：按对话维护独立执行态，同工作区保持单写槽位 + 多只读并行 -----
   let imageService = null;
   let officeService = null;
+  const packagedOffice = config.runnerHelperPath && (config.runnerPlatform || process.platform) === 'win32' ? config.packagedOffice : undefined;
   const officeModule = require('./a9-office-service');
   const previewModule = require('./a9-office-preview');
   function getOfficeService() {
     if (!officeService) officeService = officeModule.createOfficeService({
       workspaceRoot, workspace: modules.workspace, workspaceService: sharedWorkspaceService,
       containsSensitiveData: containsSensitiveProjectInstructionData,
+      ...(packagedOffice ? { executePython: (filename, cwd, signal) =>
+        trustedShellAdapter.executePackagedOffice('python', filename,
+          { cwd, signal, timeoutMs: 30000, maxOutputBytes: 4096 }) } : {}),
       documentIndex: () => {
         const root = fs.realpathSync.native(dataRoot);
         const id = crypto.createHash('sha256').update(canonicalWorkspace).digest('hex');
@@ -1441,6 +1445,11 @@ function createA9AgentRuntime(options) {
   let automaticShellSelection = null;
 
   function selectAutomaticShell() {
+    if (packagedOffice && Object.keys(shellOptions?.envOverlay || {}).length === 0) {
+      const { path: executable, version } = packagedOffice.busybox;
+      return { kind: 'busybox', path: executable, version, available: true,
+        reason: 'package-bound BusyBox ash foreground shell', evidence: 'package_lock' };
+    }
     if (!automaticShellSelection) {
       automaticShellSelection = modules.runner.selectShell({ sensitiveValues: environmentSensitiveValues() });
     }
@@ -1567,11 +1576,13 @@ function createA9AgentRuntime(options) {
       helperProtocolVersion: 3,
     } : {}),
     ...(config.runnerPlatform ? { platform: config.runnerPlatform } : {}),
+    ...(packagedOffice ? { packagedOffice } : {}),
     redactText: redactSecrets,
     getSensitiveValues: () => environmentSensitiveValues(),
     getConfiguredShellIdentity: () => shellOptions && shellOptions.path ? shellOptions.identity : undefined,
     onBackgroundStateChange: (handle) => recordManagedHandle(handle),
   });
+  const trustedShellAdapter = modules.runner.createTrustedShellLoopAdapter(loopTrustedRunner);
 
   function projectManagedHandle(handle) {
     const fact = {
@@ -2338,9 +2349,13 @@ function createA9AgentRuntime(options) {
     }
     if (!session.loop) {
       const workspaceService = workspaceServiceForSession(session);
-      const baseRunnerAdapter = modules.runner.createTrustedShellLoopAdapter(loopTrustedRunner);
+      const baseRunnerAdapter = trustedShellAdapter;
       const runnerAdapter = { ...baseRunnerAdapter, execute(command, options) {
         ensureWorkdir(true, sessionId); validateWorkdirPath(options.cwd, sessionId);
+        if (!options.background && options.shellKind === 'busybox' && packagedOffice) {
+          return baseRunnerAdapter.executePackagedOffice('busybox', command,
+            { ...options, cwd: path.resolve(workspaceRoot, options.cwd || '.') });
+        }
         return baseRunnerAdapter.execute(command, options);
       } };
       const configuredShell = shellOptions || {};
@@ -2400,6 +2415,21 @@ function createA9AgentRuntime(options) {
           templateAvailable: officePorts.availability().template,
           reportAvailable: officePorts.availability().report,
           mailAvailable: true,
+          ...(packagedOffice ? { reconcileExcel(args, signal, publish) {
+            ensureWorkdir(true, sessionId);
+            args.sources.forEach(source => validateWorkdirPath(source.path, sessionId));
+            function checkDestination() {
+              if (!args.output) return;
+              validateWorkdirPath(args.output, sessionId);
+              const resolved = modules.workspace.officePath(workspaceRoot, args.output, true);
+              if (isUnsafeWorkspaceRelativePath(args.output) || resolved.relative !== args.output.replace(/\\/g, '/') || resolved.absolute.length > 240) {
+                throw Object.assign(new Error('A9_EXCEL_OUTPUT_INVALID'), { code: 'A9_EXCEL_OUTPUT_INVALID' });
+              }
+            }
+            checkDestination();
+            return getOfficeService().reconcileExcel(args, signal, publish ? result => publish(result, checkDestination)
+              : undefined).then(redactForProjection);
+          } } : {}),
           documents: officeModule.officeAvailable() ? {
             extract: (args, signal) => {
               ensureWorkdir(true, sessionId);
@@ -2420,6 +2450,19 @@ function createA9AgentRuntime(options) {
           } : undefined,
         }) } : {}),
         runner: runnerAdapter,
+        ...(packagedOffice ? { runPython(script, options) {
+          ensureWorkdir(true, sessionId);
+          validateWorkdirPath(options.cwd, sessionId);
+          if (containsSensitiveProjectInstructionData(script)) {
+            throw Object.assign(new Error('A9_OFFICE_PYTHON_SENSITIVE_SCRIPT'), { code: 'A9_OFFICE_PYTHON_SENSITIVE_SCRIPT' });
+          }
+          return getOfficeService().runPython(script, options.signal, (filename, signal) => {
+            ensureWorkdir(true, sessionId);
+            validateWorkdirPath(options.cwd, sessionId);
+            return baseRunnerAdapter.executePackagedOffice('python', filename,
+              { ...options, cwd: path.resolve(workspaceRoot, options.cwd || '.'), signal });
+          });
+        } } : {}),
         managedProcesses: {
           async start(command, context) {
             const lifecycle = session.activeLifecycle;

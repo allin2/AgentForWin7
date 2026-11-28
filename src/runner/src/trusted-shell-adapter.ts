@@ -84,6 +84,7 @@ function toLoopResult(result: TrustedShellResult): LoopRunnerResult {
  * 附带后台进程 poll 透传，供产品层暴露句柄操作。
  */
 export interface TrustedShellLoopAdapterHandle extends TrustedShellLoopAdapter {
+  executePackagedOffice(kind: 'python' | 'busybox', command: string, options: LoopRunnerOptions): Promise<LoopRunnerResult>;
   pollBackground(handleId: string): {
     handleId: string;
     status: 'starting' | 'running' | 'exited' | 'stopped' | 'failed';
@@ -101,6 +102,9 @@ export function createTrustedShellLoopAdapter(
   runner: TrustedShellRunner,
 ): TrustedShellLoopAdapterHandle {
   return {
+    async executePackagedOffice(kind, command, options) {
+      return toLoopResult(await runner.executePackagedOffice(kind, { ...options, command }));
+    },
     async execute(command: string, options: LoopRunnerOptions = {}): Promise<LoopRunnerResult> {
       const result = await runner.execute({
         command,

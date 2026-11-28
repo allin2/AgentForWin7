@@ -9,8 +9,7 @@ function documentFormat(target) {
   const ext = path.extname(target).toLowerCase();
   if (textExtensions.has(ext)) return 'text';
   if (ext === '.pdf') fail('A9_DOCUMENT_PDF_UNAVAILABLE');
-  if (ext === '.xls') fail('A9_DOCUMENT_XLS_UNAVAILABLE');
-  if (['.docx', '.xlsx', '.eml'].includes(ext)) return ext.slice(1);
+  if (['.docx', '.xlsx', '.xls', '.eml'].includes(ext)) return ext.slice(1);
   fail('A9_DOCUMENT_FORMAT_UNSUPPORTED');
 }
 
@@ -39,6 +38,7 @@ const DocumentParserAdapter = Object.freeze({
   schemaVersion: 1,
   parse(snapshot) {
     const format = documentFormat(snapshot.path);
+    if (format === 'xls') fail('A9_DOCUMENT_XLS_UNAVAILABLE');
     const bytes = Buffer.from(snapshot.buffer);
     let warnings = [], fragments;
     if (format === 'docx' || format === 'xlsx') {
@@ -155,4 +155,4 @@ function processDocumentRequest(input) {
   return { schemaVersion: 1, leftSource, rightSource, ...pageData(compareDocuments(before, after), input.start, input.limit) };
 }
 
-module.exports = { DocumentParserAdapter, documentFormat, pageData, processDocumentRequest };
+module.exports = { DocumentParserAdapter, documentFormat, pageData, processDocumentRequest, wrapData };

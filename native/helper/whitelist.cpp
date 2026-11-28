@@ -214,4 +214,31 @@ TrustedShellDecision CheckTrustedShellHost(
     return TrustedShellDecision::Allow;
 }
 
+TrustedShellDecision CheckPackagedOfficeHost(
+    const std::wstring& executable, const std::vector<std::wstring>& argv,
+    const std::wstring& command, const std::wstring& kind,
+    const std::wstring& officeRoot, const std::wstring& identity) {
+    if (ClassifyPathShape(officeRoot) != PathShape::Absolute) return TrustedShellDecision::RejectBinding;
+
+    // Both pins come from release/win7-product-v3/a9-78-office-input-lock.json.
+    const bool python = kind == L"python";
+    if (!python && kind != L"busybox") return TrustedShellDecision::RejectExecutable;
+    const wchar_t* relative = python ? L"\\python\\python.exe" : L"\\busybox\\busybox64.exe";
+    const wchar_t* sha256 = python
+        ? L"5275c42f7359fa2c7ec473be3240e57d5ce5b9301a26bd2e98e89bb9db074581"
+        : L"95343c871869cc0ab57ecec26b2f9af0370eb9c954f7e5ddd017163e4e0d09a0";
+    if (!PathsEqualIgnoreCase(executable, officeRoot + relative)) return TrustedShellDecision::RejectExecutable;
+    if (!PathsEqualIgnoreCase(identity, sha256)) return TrustedShellDecision::RejectBinding;
+
+    if (python) {
+        if (ClassifyPathShape(command) != PathShape::Absolute || ToLower(Basename(command)) != L"a9-run.py" ||
+            argv != std::vector<std::wstring>{L"-X", L"utf8", L"-B", command}) {
+            return TrustedShellDecision::RejectArgv;
+        }
+    } else if (argv != std::vector<std::wstring>{L"ash", L"-c", command}) {
+        return TrustedShellDecision::RejectArgv;
+    }
+    return TrustedShellDecision::Allow;
+}
+
 }  // namespace spike02

@@ -71,6 +71,7 @@ const TOOL_WHITELIST: ReadonlySet<string> = new Set([
   'move',
   'delete',
   'shell',
+  'run_python',
   'update_plan',
   'ask_user',
 ]);
@@ -450,6 +451,9 @@ function shellImpactReading(command: string, depth: number, cmdShell: boolean, c
  * Git 命令使用 tokenize 分类器（git-command-policy），不依赖可绕过的正则。
  */
 function checkAlwaysConfirmOperation(toolCall: ToolCall): { needsConfirm: boolean; reason?: string } {
+  if (toolCall.toolName === 'run_python') {
+    return { needsConfirm: true, reason: 'Python 脚本以当前用户权限运行，需要确认完整脚本和工作目录' };
+  }
   if (isOfficeWrite(toolCall.toolName)) {
     return { needsConfirm: true, reason: '办公批量操作须确认准确清单、输入版本与目标；旧批准不能重用' };
   }
@@ -607,7 +611,7 @@ export class PolicyEngine {
     if (!this.toolWhitelist.has(toolCall.toolName)) {
       return decision(PolicyVerdict.DENY, toolCall.approvalLevel, 'POLICY_TOOL_NOT_ALLOWLISTED', `工具 ${toolCall.toolName} 不在白名单内`);
     }
-    if (isOfficeWrite(toolCall.toolName) && toolCall.approvalLevel !== ApprovalLevel.FULL_ACCESS) {
+    if ((isOfficeWrite(toolCall.toolName) || toolCall.toolName === 'run_python') && toolCall.approvalLevel !== ApprovalLevel.FULL_ACCESS) {
       return decision(PolicyVerdict.DENY, toolCall.approvalLevel, 'POLICY_OFFICE_WRITE_MODE', '办公副作用只允许 Full Access 中的新目标绑定批准');
     }
 

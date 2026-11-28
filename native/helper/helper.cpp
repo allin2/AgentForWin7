@@ -1675,10 +1675,10 @@ int LaunchRestrictedProcess(const ProcessConfig& config, ProcessResult* result) 
         : CreateProcessAsUserW(
             hRestricted, config.executable.c_str(), &mutableCommandLine[0],
             nullptr, nullptr, TRUE, creationFlags, nullptr, cwd, &si, &pi);
+    const DWORD createError = created ? ERROR_SUCCESS : GetLastError();
     if (shellIdentityHandle != INVALID_HANDLE_VALUE) CloseHandle(shellIdentityHandle);
 
     if (!created) {
-        const DWORD lastError = GetLastError();
         CloseHandle(hNullIn);
         CloseHandle(hOutRead); CloseHandle(hOutWrite);
         CloseHandle(hErrRead); CloseHandle(hErrWrite);
@@ -1687,7 +1687,7 @@ int LaunchRestrictedProcess(const ProcessConfig& config, ProcessResult* result) 
             result->errorMessage = std::string(currentUserProfile
                                    ? "CreateProcessW failed: Win32 error "
                                    : "CreateProcessAsUserW failed: Win32 error ") +
-                                   std::to_string(static_cast<unsigned long>(lastError));
+                                   std::to_string(static_cast<unsigned long>(createError));
         }
         if (userSid) LocalFree(userSid);
         CloseHandle(hRestricted);
@@ -2090,9 +2090,21 @@ int RunHelperLoop() {
             const bool identityBound = pathBound &&
                 ComputeFileSha256(config.executable, &identity, &pathError) &&
                 LowerAscii(identity) == LowerAscii(config.shellIdentity);
-            const TrustedShellDecision decision = CheckTrustedShellHost(
-                config.executable, config.argv, config.command, config.shellKind,
-                config.shellSource, identityBound, whitelist);
+            TrustedShellDecision decision = TrustedShellDecision::RejectBinding;
+            if (config.shellSource != L"package_fixed") {
+                decision = CheckTrustedShellHost(config.executable, config.argv, config.command,
+                    config.shellKind, config.shellSource, identityBound, whitelist);
+            } else if (identityBound) {
+                wchar_t helperPath[MAX_PATH * 2] = {};
+                const DWORD length = GetModuleFileNameW(nullptr, helperPath, MAX_PATH * 2);
+                std::wstring canonicalHelper;
+                if (length != 0 && length < MAX_PATH * 2 &&
+                    ResolveExecutablePath(std::wstring(helperPath, length), &canonicalHelper, &pathError)) {
+                    const std::wstring nativeRoot = PathDirectory(PathDirectory(canonicalHelper));
+                    decision = CheckPackagedOfficeHost(config.executable, config.argv, config.command,
+                        config.shellKind, nativeRoot + L"\\office", identity);
+                }
+            }
             if (!cwdBound || decision != TrustedShellDecision::Allow) {
                 const char* code = !cwdBound ? "WORKING_DIRECTORY_REJECTED" :
                     decision == TrustedShellDecision::RejectBinding
@@ -2182,7 +2194,7 @@ int wmain(int argc, wchar_t* argv[]) {
     if (argc >= 2) {
         const std::wstring flag = argv[1];
         if (flag == L"--version" || flag == L"-v") {
-            std::printf("win7-agent-helper 1.4.1-d013-v26-managed win7-x64 profiles=v1-low-risk,v2-current-user,v3-streaming,v3-managed-release\n");
+            std::printf("win7-agent-helper 1.4.2-d013-a9-78-office win7-x64 profiles=v1-low-risk,v2-current-user,v3-streaming,v3-managed-release,v3-package-office\n");
             return 0;
         }
         if (flag == L"--help" || flag == L"-h") {
