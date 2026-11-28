@@ -49,6 +49,7 @@ Win7-Validation: NOT_PERFORMED
 
 - Node 20.17.0 / ABI 115。先跑 `npm run verify:quick`，7 模块完成构建和静态检查。Workspace 46、Core 20、State 72、Runner 53、Shell 173 项定向回归通过。
 - [Electron 22 定向消费者](../../src/shell/tests/product/a9-78-electron-consumer.cjs) 通过。真实 Electron 22.3.27 / Node 16.17.1 / ABI 110 加载 Renderer、Preload、产品 IPC 和 D-014 SQLite 3.43.1。经撰写区切换本机 SSE 模拟模型，办公场景发送 11 个工具定义，检索结果有文件身份及不可信资料边界。该测试使用开发机窗口和回环模型服务。
+- 运行方式为 `node src/shell/tests/product/a9-78-electron-consumer.cjs <Electron 二进制> <ABI 110 SQLite 根>`。Node 启动器在 Electron 退出后清理临时根，避免 Chromium 退出时重建缓存。正常运行和缺失 SQLite 运行时的反例均验证零新增残留。
 - 旧 A9-06 驱动首次继承 `ELECTRON_RUN_AS_NODE=1` 导致 GUI 启动失败。去掉该变量后开窗，旧驱动的未绑定 IPC 请求被当前 Schema 9 拒绝。广口径旧驱动总结果为 `FAIL`，保留上述定向消费者的独立结论。
 - Python 3.9.6 开发机使用离线装配出来的同锁 wheel，3 项通过。覆盖 BIFF2、XLSX 单元格价款原始字面值、来源标识、精确总和、小数位拒绝、预览漂移拒绝及公式文字安全。Windows CPython 3.8.10 启动为 `NOT_PERFORMED`。
 - 文档检查、Git 差异检查及新增文本的 UTF-8 无 BOM / LF 检查通过。使用系统临时目录的运行夹具已清理。本次未继承历史 Win7 能力或性能结论。

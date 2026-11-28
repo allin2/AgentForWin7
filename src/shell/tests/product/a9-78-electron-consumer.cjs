@@ -1,17 +1,36 @@
 'use strict';
-// Run with Electron 22.3.27, without ELECTRON_RUN_AS_NODE, and pass its SQLite ABI root.
+// Run with Node and pass the Electron 22.3.27 binary and its SQLite ABI root.
 const assert = require('assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
+
+if (!process.versions.electron) {
+  const { spawnSync } = require('child_process');
+  const [executable, sqliteRoot] = process.argv.slice(2);
+  if (!executable || !sqliteRoot) throw new Error('Provide the Electron binary and the Electron ABI 110 SQLite directory');
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'a9-78-electron-')));
+  try {
+    const env = { ...process.env };
+    delete env.ELECTRON_RUN_AS_NODE;
+    const result = spawnSync(executable, [__filename, sqliteRoot, base], { env, stdio: 'inherit', timeout: 30_000 });
+    if (result.error) throw result.error;
+    process.exitCode = result.status ?? 1;
+  } finally {
+    fs.rmSync(base, { force: true, recursive: true });
+  }
+  return;
+}
+
 const { app, BrowserWindow, ipcMain } = require('electron');
 const { createA9AgentRuntime } = require('../../product/a9-agent-runtime');
 const { createA9WorkspaceRegistry } = require('../../product/a9-workspace-registry');
 const { createA9ProductRequestHandler } = require('../../product/a9-product-ipc');
 
 const product = path.resolve(__dirname, '../../product');
-const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'a9-78-electron-')));
+const base = process.argv[3];
+assert.ok(base, 'Use the Node launcher to own the temporary Electron data root');
 const workspaceRoot = path.join(base, 'workspace');
 const dataRoot = path.join(base, 'data');
 const electronSqliteRoot = process.argv[2];
@@ -111,13 +130,9 @@ async function verify() {
   } catch (error) {
     failure = error;
   } finally {
-    try {
-      if (win && !win.isDestroyed()) win.destroy();
-      if (registry) await registry.shutdown();
-      if (server.listening) await new Promise(resolve => server.close(resolve));
-    } finally {
-      fs.rmSync(base, { force: true, recursive: true });
-    }
+    if (win && !win.isDestroyed()) win.destroy();
+    try { if (registry) await registry.shutdown(); }
+    finally { if (server.listening) await new Promise(resolve => server.close(resolve)); }
   }
   if (failure) throw failure;
 }
