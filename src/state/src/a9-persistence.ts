@@ -175,6 +175,11 @@ export interface A9TaskContinueInput {
 export interface A9TaskRecovery extends A9TaskContinueInput {
   originalGoal: string;
   appliedSteering?: string[];
+  /**
+   * Admission count of appliedSteering (ADR-0369): the larger of the raw and
+   * redacted length of each note. null means a legacy record cannot prove it.
+   */
+  appliedSteeringChars?: number | null;
   confirmedSteps: string[];
   changedPaths: string[];
   verification: string;
@@ -205,9 +210,42 @@ function checkSteeringTexts(texts: unknown, limit = A9_TASK_STEERING_LIMIT): str
   return texts;
 }
 
-function readSteeringTexts(value: unknown): string[] {
-  const stored = value as { schemaVersion?: number; texts?: unknown } | null;
-  return checkSteeringTexts(stored?.schemaVersion === 1 ? stored.texts : undefined);
+/** One applied note. chars is null for legacy records that never stored the admission count. */
+interface A9SteeringEntry { text: string; chars: number | null }
+
+function validSteeringChars(chars: unknown, text: string): chars is number {
+  return Number.isSafeInteger(chars) && (chars as number) >= Math.max(1, text.length)
+    && (chars as number) <= A9_TURN_STEERING_LIMIT;
+}
+
+function steeringEventChars(payload: Record<string, unknown>, text: string): number {
+  const chars = (payload.data as Record<string, unknown>).meteredChars;
+  if (!validSteeringChars(chars, text)) {
+    throw a9PersistenceError('A9_STEERING_METERING_INVALID', '补充要求缺少有效的接收计量。');
+  }
+  return chars;
+}
+
+function steeringChars(entries: A9SteeringEntry[]): number | null {
+  let total = 0;
+  for (const entry of entries) {
+    if (entry.chars === null) return null;
+    total += entry.chars;
+  }
+  return total;
+}
+
+function readSteeringEntries(value: unknown): A9SteeringEntry[] {
+  const stored = value as { schemaVersion?: number; texts?: unknown; entries?: unknown } | null;
+  // ADR-0368 records kept only redacted text, so their admission count is unknown.
+  if (stored?.schemaVersion === 1) return checkSteeringTexts(stored.texts).map(text => ({ text, chars: null }));
+  const entries = stored?.schemaVersion === 2 ? stored.entries : undefined;
+  if (!Array.isArray(entries) || entries.some(entry => !entry || typeof entry.text !== 'string'
+      || !validSteeringChars(entry.chars, entry.text))) {
+    throw a9PersistenceError('A9_RECOVERY_GOAL_UNAVAILABLE', '已应用的补充要求不可核验，请输入新的任务要求。');
+  }
+  checkSteeringTexts(entries.map(entry => entry.text));
+  return entries.map(entry => ({ text: entry.text, chars: entry.chars }));
 }
 
 export interface A9PendingQuestionFact {
@@ -1857,16 +1895,40 @@ export class A9PersistenceManager {
     return interrupted;
   }
 
-  private turnSteeringTexts(sessionId: string, turnId: string, stored: unknown): string[] {
-    if (stored !== undefined) return readSteeringTexts(stored);
-    // Older A9-77 runs recorded applied notes only in the tool audit.
+  private turnSteeringEntries(sessionId: string, turnId: string, stored: unknown): A9SteeringEntry[] {
+    if (stored !== undefined) return readSteeringEntries(stored);
+    // Older A9-77 runs recorded applied notes only in the tool audit, without an admission count.
     const events = this.db.prepare(`SELECT id, payload_json FROM a9_events
       WHERE session_id = ? AND event_type = 'turn_steering_applied' AND turn_id = ?
       ORDER BY id LIMIT ?`).all(sessionId, turnId, A9_TASK_STEERING_LIMIT + 1) as Array<{ id: number; payload_json: string }>;
     return checkSteeringTexts(events.map(row => {
       const payload = safeParse(row.payload_json, { buffer: this.diagnosticBuffer, table: 'a9_events', rowId: row.id });
       return steeringEventText(payload);
-    }));
+    })).map(text => ({ text, chars: null }));
+  }
+
+  /** Applied notes of every Turn in the Task, oldest Turn first. */
+  private taskSteeringEntries(sessionId: string, taskId: string): A9SteeringEntry[] {
+    const attempts = this.db.prepare(`SELECT turn_id, outcome_json FROM a9_turns
+      WHERE session_id = ? AND task_id = ? AND (
+        ${safeJsonExtract('outcome_json', '$.appliedSteering')} IS NOT NULL
+        OR turn_id IN (SELECT turn_id FROM a9_events WHERE session_id = ? AND event_type = 'turn_steering_applied')
+      ) ORDER BY created_at ASC, rowid ASC LIMIT ?`)
+      .all(sessionId, taskId, sessionId, A9_TASK_STEERING_LIMIT + 1) as Array<{ turn_id: string; outcome_json: string }>;
+    const entries: A9SteeringEntry[] = [];
+    let textChars = 0;
+    for (const row of attempts) {
+      const outcome = safeParse(row.outcome_json, { buffer: this.diagnosticBuffer, table: 'a9_turns', rowId: row.turn_id });
+      for (const entry of this.turnSteeringEntries(sessionId, row.turn_id, outcome.appliedSteering)) {
+        textChars += entry.text.length;
+        entries.push(entry);
+      }
+    }
+    const meteredChars = steeringChars(entries);
+    if (Math.max(textChars, meteredChars ?? 0) > A9_TASK_STEERING_LIMIT) {
+      throw a9PersistenceError('A9_RECOVERY_FACTS_LIMIT', '补充要求超出恢复窗口，请核对已有操作并输入新的任务要求。');
+    }
+    return entries;
   }
 
   listAppliedTurnSteering(sessionId: string, turnId: string): string[] {
@@ -1874,7 +1936,7 @@ export class A9PersistenceManager {
       .get(sessionId, turnId) as { outcome_json: string } | undefined;
     if (!row) return [];
     const outcome = safeParse(row.outcome_json, { buffer: this.diagnosticBuffer, table: 'a9_turns', rowId: turnId });
-    return this.turnSteeringTexts(sessionId, turnId, outcome.appliedSteering);
+    return this.turnSteeringEntries(sessionId, turnId, outcome.appliedSteering).map(entry => entry.text);
   }
 
   /** A9-32: derive recovery from durable lifecycle/tool facts, never assistant prose. */
@@ -1922,24 +1984,7 @@ export class A9PersistenceManager {
     const requestPayload = request ? safeParse(request.payload_json, { buffer: this.diagnosticBuffer, table: 'a9_events', rowId: request.id }) as any : {};
     const initialGoal = typeof requestPayload.requestPrompt === 'string' ? requestPayload.requestPrompt.slice(0, 2000) : '';
     if (!initialGoal) throw a9PersistenceError('A9_RECOVERY_GOAL_UNAVAILABLE', '原用户目标不可核验，请输入新的任务要求。');
-    const attempts = this.db.prepare(`SELECT turn_id, outcome_json FROM a9_turns
-      WHERE session_id = ? AND task_id = ? AND (
-        ${safeJsonExtract('outcome_json', '$.appliedSteering')} IS NOT NULL
-        OR turn_id IN (SELECT turn_id FROM a9_events WHERE session_id = ? AND event_type = 'turn_steering_applied')
-      ) ORDER BY created_at ASC, rowid ASC LIMIT ?`)
-      .all(sessionId, taskId, sessionId, A9_TASK_STEERING_LIMIT + 1) as Array<{ turn_id: string; outcome_json: string }>;
-    const appliedSteering: string[] = [];
-    let appliedChars = 0;
-    for (const row of attempts) {
-      const outcome = safeParse(row.outcome_json, { buffer: this.diagnosticBuffer, table: 'a9_turns', rowId: row.turn_id });
-      for (const text of this.turnSteeringTexts(sessionId, row.turn_id, outcome.appliedSteering)) {
-        appliedChars += text.length;
-        if (appliedChars > A9_TASK_STEERING_LIMIT) {
-          throw a9PersistenceError('A9_RECOVERY_FACTS_LIMIT', '补充要求超出恢复窗口，请核对已有操作并输入新的任务要求。');
-        }
-        appliedSteering.push(text);
-      }
-    }
+    const steeringEntries = this.taskSteeringEntries(sessionId, taskId);
     const answeredQuestionRow = this.db.prepare(`SELECT id, payload_json FROM a9_events e WHERE e.session_id = ?
       AND e.event_type = 'question_pending'
       AND EXISTS (SELECT 1 FROM a9_events r WHERE r.session_id = e.session_id
@@ -1956,7 +2001,10 @@ export class A9PersistenceManager {
       AND ${safeJsonExtract('payload_json', '$.decision')} = 'answered'
       ORDER BY id DESC LIMIT 1`).get(sessionId, answeredQuestionPayload.questionId, answeredQuestionPayload.revision) as any : null;
     const answerPayload = answerRow ? safeParse(answerRow.payload_json, { buffer: this.diagnosticBuffer, table: 'a9_events', rowId: answerRow.id }) as any : null;
-    const steering = appliedSteering.length ? { appliedSteering } : {};
+    const steering = steeringEntries.length ? {
+      appliedSteering: steeringEntries.map(entry => entry.text),
+      appliedSteeringChars: steeringChars(steeringEntries),
+    } : {};
     const recoveryRevision = crypto.createHash('sha256').update(JSON.stringify({ workspacePath, sessionId, task, turn, rows, checkpoint, ...steering }), 'utf8').digest('hex');
     return { conversationId: sessionId, taskId, interruptedTurnId: turn.turn_id, recoveryRevision, originalGoal: initialGoal, ...steering,
       confirmedSteps: confirmedSteps.slice(-12), changedPaths: [...new Set(changes)].slice(-12),
@@ -3816,17 +3864,27 @@ export class A9PersistenceManager {
   recordToolEvent(sessionId: string, turnId: string | null, eventType: string, payload: Record<string, unknown>): { eventId: number } {
     if (eventType === 'turn_steering_applied') {
       const text = steeringEventText(payload);
+      const chars = steeringEventChars(payload, text);
       return this.withImmediateTransaction(() => {
-        const row = this.db.prepare('SELECT outcome_json FROM a9_turns WHERE session_id = ? AND turn_id = ?')
-          .get(sessionId, turnId) as { outcome_json: string } | undefined;
+        const row = this.db.prepare('SELECT task_id, outcome_json FROM a9_turns WHERE session_id = ? AND turn_id = ?')
+          .get(sessionId, turnId) as { task_id: string; outcome_json: string } | undefined;
         if (!row || !turnId) throw a9PersistenceError('A9_STEERING_TURN_STALE', '已应用的补充缺少所属轮次。');
         const outcome = safeParse(row.outcome_json, { buffer: this.diagnosticBuffer, table: 'a9_turns', rowId: turnId });
-        const texts = checkSteeringTexts([...this.turnSteeringTexts(sessionId, turnId, outcome.appliedSteering), text],
-          A9_TURN_STEERING_LIMIT);
+        const entries = this.turnSteeringEntries(sessionId, turnId, outcome.appliedSteering);
+        const turnChars = steeringChars(entries);
+        const taskChars = steeringChars(this.taskSteeringEntries(sessionId, row.task_id));
+        if (turnChars === null || taskChars === null) {
+          throw a9PersistenceError('A9_STEERING_METERING_UNKNOWN', '此任务较早的补充缺少接收计量，不能继续补充。');
+        }
+        if (turnChars + chars > A9_TURN_STEERING_LIMIT || taskChars + chars > A9_TASK_STEERING_LIMIT) {
+          throw a9PersistenceError('A9_STEERING_LIMIT', '补充要求超过本轮或本任务的字符上限。');
+        }
         const event = this.insertEvent(sessionId, turnId, 'tool', eventType, payload);
         // Recovery facts outlive the event retention window. Commit both or neither.
+        // Only redacted text and its admission count are stored (ADR-0369).
         const saved = this.db.prepare('UPDATE a9_turns SET outcome_json = ? WHERE session_id = ? AND turn_id = ?')
-          .run(JSON.stringify({ ...outcome, appliedSteering: { schemaVersion: 1, texts } }), sessionId, turnId);
+          .run(JSON.stringify({ ...outcome, appliedSteering: { schemaVersion: 2, entries: [...entries, { text, chars }] } }),
+            sessionId, turnId);
         assertWrittenRows(saved, 1, 'A9 applied steering fact');
         return event;
       });

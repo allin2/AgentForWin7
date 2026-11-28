@@ -12,7 +12,7 @@
 
 ## 当前交付、进行中的工作与授权
 
-- [A9-77 运行中补充本轮](tasks/A9_77_IN_TURN_STEERING.md) 在 `dev/a9-turn-steering` 达到 `A9_77_DEVELOPER_VERIFIED`。3 项 P1 与 1 项 P2 已修复，5 个原反例、开发机日常回归及 Electron 同轮补充通过。证据绑定 `f2ee0f7a…` 加本地差异，Win7 为 `NOT_PERFORMED`。
+- [A9-77 运行中补充本轮](tasks/A9_77_IN_TURN_STEERING.md) 在 `dev/a9-turn-steering` 达到 `A9_77_DEVELOPER_VERIFIED`。3 项 P1 与 1 项 P2 已修复，5 个原反例、开发机日常回归及 Electron 同轮补充通过。证据绑定 `f2ee0f7a…` 加本地差异，Win7 为 `NOT_PERFORMED`。独立复审遗留的 2 项 P2 已在云端修复，待独立复审，见 [ADR-0369](DECISIONS.md#adr-0369-a9-77-补充接收计量的持久化与草稿消费)。
 
 - [Staging State 与 Shell 修复合入](tasks/README.md#当前工作与待批准任务) 基于私有主线 `9c7d1ad3…`，移植 `95055739…` 的 State/Shell 修复与对应测试。内容涵盖损坏元数据、Provider 入场、目录改名和锁续期诊断。Linux 开发机的同源码组合通过 State 定向回归 331 项、Shell 定向回归 87 项。Windows 夹具沿用主线 `76d8327a…`。本组合的 Win7 实机验证为 `NOT_PERFORMED`，PID 复用导致的锁接管仍为 `BLOCKED`。见 [ADR-0364](DECISIONS.md#adr-0364-staging-state-与-shell-修复合入)。
 

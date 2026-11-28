@@ -164,7 +164,7 @@ describe('A9-52 real SQLite/runtime multiworkspace isolation', () => {
       expect(fs.readFileSync(path.join(f.a, 'revised.txt'), 'utf8')).toContain('只写 revised.txt');
       expect(snapshot().timeline.filter((event: any) => event.type === 'turn_started')).toHaveLength(1);
       expect(snapshot().timeline).toContainEqual(expect.objectContaining({
-        type: 'turn_steering_applied', turnId, data: { schemaVersion: 1, step: 2, content: '只写 revised.txt' },
+        type: 'turn_steering_applied', turnId, data: { schemaVersion: 1, step: 2, content: '只写 revised.txt', meteredChars: payload.text.length },
       }));
     } finally { await f.close(); }
   });
@@ -722,11 +722,12 @@ describe('A9-52 real SQLite/runtime multiworkspace isolation', () => {
       store.upsertTurn(fact.turnId, fact.taskId, b.conversationId, 'interrupted');
       store.recordModelEvent(b.conversationId, null, 'conversation.request', { taskId: fact.taskId, requestPrompt: 'recover question' });
       store.recordQuestionPending(f.a, fact);
-      const earlier = 'y'.repeat(5000), latest = 'z'.repeat(8000);
+      // A9-77 P2-1: the earlier supplement was 5000 chars at admission and is stored redacted.
+      const earlier = '先前补充 authorization: ***redacted***', latest = 'z'.repeat(8000);
       store.recordToolEvent(b.conversationId, 'earlier-question-turn', 'turn_steering_applied',
-        { data: { schemaVersion: 1, step: 2, content: earlier } });
+        { data: { schemaVersion: 1, step: 2, content: earlier, meteredChars: 5000 } });
       store.recordToolEvent(b.conversationId, fact.turnId, 'turn_steering_applied',
-        { data: { schemaVersion: 1, step: 2, content: latest } });
+        { data: { schemaVersion: 1, step: 2, content: latest, meteredChars: 8000 } });
       const runtime = f.registry.activate(f.a).runtime;
       runtime.activateConversation(a.conversationId);
       const writer = f.call('a9.turn.submit', { prompt: 'A writer' }, a);

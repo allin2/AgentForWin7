@@ -368,3 +368,4 @@
 | ADR-0364 | Staging State 与 Shell 修复合入 | Accepted |
 | ADR-0367 | 同轮补充的轮次绑定与重新规划 | Accepted |
 | ADR-0368 | A9-77 补充审计失败、审批恢复与持久化 | Accepted |
+| ADR-0369 | A9-77 补充接收计量的持久化与草稿消费 | Accepted |

@@ -75,6 +75,9 @@ async function setup(options: { fail?: boolean; hold?: boolean; budget?: boolean
     click: (fact: any) => ipc()({}, { schemaVersion: 7, action: 'a9.task.continue', payload: { conversationId: fact.conversationId, taskId: fact.taskId, interruptedTurnId: fact.interruptedTurnId, recoveryRevision: fact.recoveryRevision } }),
     setFail: (value: boolean) => { fail = value; },
     release: () => { hold = false; for (const response of pending.splice(0)) response.end(`data: ${JSON.stringify({ choices: [{ delta: { content: 'done' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`); },
+    respondOne: () => { pending.shift()!.end(`data: ${JSON.stringify({ choices: [{ delta: { content: 'obsolete' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`); },
+    get pendingCount() { return pending.length; },
+    dropPending: () => { for (const response of pending.splice(0)) response.destroy(); },
     restart: async () => { await runtime.shutdown(); runtime = make(); },
     close, ipc,
   };
@@ -155,6 +158,85 @@ it('Provider failure retains a new interrupted attempt and permits a fresh expli
     expect(first.result.outcome).toBe('failed'); const retry = f.fact(); expect(retry.interruptedTurnId).toBe(first.continuation.turnId);
     const requests = f.requests.length; expect((await f.click(old)).continuation.duplicate).toBe(true); expect(f.requests.length).toBe(requests);
     f.setFail(false); const second = await f.click(retry); expect(second.result.outcome).toBe('completed'); expect(second.continuation.turnId).not.toBe(first.continuation.turnId);
+  } finally { await f.close(); }
+});
+async function until(check: () => boolean) {
+  for (let i = 0; i < 300 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(check()).toBe(true);
+}
+/** One explicit continuation: supplement while held, apply it on the next request, then Stop. */
+async function continueWithSteering(f: Awaited<ReturnType<typeof setup>>, text: string, apply = true) {
+  const fact = f.fact();
+  const requestsBefore = f.requests.length;
+  const running = f.click(fact);
+  await until(() => f.requests.length === requestsBefore + 1 && f.pendingCount === 1);
+  const steering = f.runtime.getSnapshot().steering;
+  const receipt = f.runtime.steerTurn(fact.conversationId, { turnId: steering.activeTurnId, text });
+  if (receipt.ok && apply) {
+    f.respondOne();
+    await until(() => f.requests.length === requestsBefore + 2 && f.pendingCount === 1);
+    expect(f.runtime.getSnapshot().steering.status).toBe('applied');
+  }
+  expect(f.runtime.stop().ok).toBe(true);
+  const stopped = await running;
+  f.dropPending();
+  expect(stopped.result.outcome).toBe('cancelled');
+  return { before: steering, receipt, turnId: stopped.continuation.turnId };
+}
+it('A9-77 P2-1: a redacted supplement keeps its admission count through explicit continuation', async () => {
+  const f = await setup({ hold: true });
+  try {
+    const plain = '第一轮补充 ' + 'a'.repeat(7994);
+    const secret = ('第二轮补充，authorization: ' + 'S3CRET'.repeat(1400)).slice(0, 8000);
+    expect([plain.length, secret.length]).toEqual([8000, 8000]);
+    const first = await continueWithSteering(f, plain);
+    expect(first.before.remainingChars).toBe(8000);
+    expect(first.receipt).toEqual({ ok: true });
+    const second = await continueWithSteering(f, secret);
+    expect(second.before.remainingChars).toBe(8000);
+    expect(second.receipt).toEqual({ ok: true });
+    const third = await continueWithSteering(f, '第三轮补充', false);
+    expect({ remaining: third.before.remainingChars, receipt: third.receipt }).toEqual({
+      remaining: 0, receipt: { ok: false, error: expect.objectContaining({ code: 'A9_STEERING_LIMIT' }) },
+    });
+    const stored = JSON.stringify([
+      f.db.prepare('SELECT payload_json FROM a9_events').all(),
+      f.db.prepare('SELECT outcome_json FROM a9_turns').all(),
+      f.db.prepare('SELECT payload_json FROM a9_checkpoints').all(),
+    ]);
+    expect(stored).toContain('第二轮补充');
+    expect(stored).not.toContain('S3CRETS3CRET');
+    expect(stored).not.toContain('第三轮补充');
+  } finally { await f.close(); }
+});
+it('A9-77 P2-1: an unapplied supplement is not charged to the next explicit continuation', async () => {
+  const f = await setup({ hold: true });
+  try {
+    const first = await continueWithSteering(f, 'b'.repeat(8000), false);
+    expect(first.receipt).toEqual({ ok: true });
+    const second = await continueWithSteering(f, 'c'.repeat(8000));
+    expect({ remaining: second.before.remainingChars, receipt: second.receipt }).toEqual({ remaining: 8000, receipt: { ok: true } });
+    const third = await continueWithSteering(f, 'd'.repeat(8000));
+    expect({ remaining: third.before.remainingChars, receipt: third.receipt }).toEqual({ remaining: 8000, receipt: { ok: true } });
+    const fourth = await continueWithSteering(f, 'e', false);
+    expect(fourth.before.remainingChars).toBe(0);
+    expect(f.db.prepare("SELECT count(*) AS n FROM a9_events WHERE event_type = 'turn_steering_applied'").get()).toEqual({ n: 2 });
+  } finally { await f.close(); }
+});
+it('A9-77 P2-1: legacy supplements without a stored count are restored but close further supplements', async () => {
+  const f = await setup({ hold: true });
+  try {
+    const { conversationId } = f.fact();
+    f.db.prepare(`INSERT INTO a9_events(session_id,turn_id,kind,event_type,payload_json,created_at)
+      VALUES(?,'old-turn','tool','turn_steering_applied',?,'2026-01-02')`)
+      .run(conversationId, JSON.stringify({ data: { schemaVersion: 1, step: 2, content: '旧格式补充' } }));
+    await f.restart();
+    expect(f.fact()).toMatchObject({ appliedSteering: ['旧格式补充'], appliedSteeringChars: null });
+    const legacy = await continueWithSteering(f, 'new', false);
+    expect(f.requests[0].messages.filter((m: any) => m.role === 'user').pop().content).toContain('旧格式补充');
+    expect({ remaining: legacy.before.remainingChars, receipt: legacy.receipt }).toEqual({
+      remaining: 0, receipt: { ok: false, error: expect.objectContaining({ code: 'A9_STEERING_LIMIT' }) },
+    });
   } finally { await f.close(); }
 });
 it('Stop cancels the active new Turn and preserves facts for another explicit attempt', async () => {

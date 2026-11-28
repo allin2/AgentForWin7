@@ -484,6 +484,8 @@ describe('A9 unified desktop workbench contract', () => {
     const source = defaultModeKeySource + script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function renderManagedProcesses('))
       + script.slice(script.indexOf('  function syncComposer('), script.indexOf('  function resizeComposer('))
       + next('  function hydrateDraft(')
+      // A9-77 P2-2: hydration settles an accepted supplement's draft through these helpers.
+      + script.slice(script.indexOf('  function viewDraftKey('), script.indexOf('  function sortedConversationFacts('))
       + script.slice(script.indexOf('  async function saveDraftNow('), script.indexOf('  function scheduleDraftSave('));
     vm.runInNewContext(source + ';this.sync = syncComposer;this.hydrate = hydrateDraft;this.save = saveDraftNow;', context);
     context.sync();

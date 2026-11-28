@@ -61,3 +61,27 @@ Win7-Validation: NOT_PERFORMED
 | `steering-electron-repair-r1/RESULT.json` | Mac Electron 22.3.27 同轮补充通过，SQLite 完整性正常，活动任务、轮次、运行和锁均为 0 | `2dfd21e670f9766a2490f44dd0b9edd103991083599cdc24892e57a8560b5118` |
 
 本轮交接的范围是独立开发分支。真实 Provider、Win7、打包和正式门 A/B 为 `NOT_PERFORMED`。
+
+## 云端 P2 修复
+
+两项 P2 已在 Linux 开发机修复，待独立复审。适用合同见 [ADR-0369](../DECISIONS.md#adr-0369-a9-77-补充接收计量的持久化与草稿消费)。基线为交接提交 `099109b5…`，源码与 `2985c170…` 相同。
+
+1. **接收计量跨轮保持一致。** Shell 把接收时的计量写入应用审计。State 在同一事务中把脱敏文本和计量存入 `schemaVersion: 2` 的轮次记录。显式继续和重启问询按恢复的计量扣减任务余量。旧记录无法还原计量，恢复时只带入文本，此后本任务关闭补充。
+2. **成功回执只消费原草稿版本。** Renderer 按工作区和会话记录发送时的草稿。原会话可见时立即清空，否则在再次载入原会话草稿时消费。发送后的编辑、其他会话草稿以及失败或结果未知的原草稿均保留。
+
+反例与验证：
+
+- 旧源码用同一组最终测试复跑，State 3 项失败，Shell 7 项失败。显式继续恢复 7965 字符余量并接受新补充。重启问询余量为 7966，应为 3000。旧格式恢复缺少计量标记。Renderer 回到原会话后重新出现已接收文本，发送后重新输入的同一文字被清空，切换失败后回执不清稿。另有 1 项为审计事件新增 `meteredChars` 的期望。
+- 修复后同一组 State 28 项、Shell 99 项通过。覆盖每轮 8000 与每任务 16000 的精确边界、非法计量拒写、拒写审计时不留事实和计量、未生效补充不跨轮计入，以及数据库中不含原始秘密。原三项 P1 的健康对照通过，包括接收审计中止、换端点隔离和审批后同轮补充。
+- Linux Node 20.17.0 的日常集合通过，State 713 项，Shell 2267 项。Shell 的 12 项日常排除为 `NOT_PERFORMED`。Core 源码未改，未复跑。
+- 证据等级：State 与 Shell 为真实 SQLite 和本地回环 Provider。显式继续经 Shell Runtime 入口调用 `steerTurn`，重启问询经 IPC 9。Renderer 为完整产品脚本加作用域 preload 替身，回执时序由夹具控制。
+
+| 记录（本机 `outputs/a9-77/cloud-p2/`） | 结果 | SHA-256 |
+| --- | --- | --- |
+| `red-final-state.log` | 旧源码 3 项失败、25 项通过 | `07cff55da49f671ab5ab9eee17bbc4c9a5e9709aa0b3212fded8060a29bfea2b` |
+| `red-final-shell.log` | 旧源码 7 项失败、92 项通过 | `2f1986f29215cdf217f1983d530a84b78d74f08e7d7fb374a397cb8740b69817` |
+| `green-final-state.log` | 28 项通过 | `0800088cc0953db430f175408224517992925cdf598af72cf2d51761ace89818` |
+| `green-final-shell.log` | 99 项通过 | `e9f62a2994b24f7022ed77b94b55c2fe939730cbd1566872d4a89430a58a7708` |
+| `daily-state-shell.log` | State 713 项、Shell 2267 项通过，12 项日常排除 | `7b3ff6fe95b3938138c55c736f6411d9911c35d57adaeecea11051b0a06df7f7` |
+
+已接收回执后、回到原会话前若重启应用，原会话草稿仍显示已发送文本。文本不会被重放或再次发送。Electron 工作台、打包、Win7 实机、正式门 A/B 和发布为 `NOT_PERFORMED`。

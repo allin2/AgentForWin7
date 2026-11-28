@@ -145,6 +145,8 @@
     draftSaving: false,
     queueUpdates: new Set(),
     steeringUpdates: new Set(),
+    // A9-77 P2-2: the draft version each supplement was sent from, keyed by workspace and conversation.
+    steeringDrafts: new Map(),
     undoConfirmations: Object.create(null),
     // ADR-0114：事件数据层与过程渲染状态。
     inspectorEvents: new Map(),
@@ -3345,6 +3347,42 @@
     // A9-56：DPAPI 保护成功不再常驻提示；仅内存、恢复说明和失败仍显示。
     text('draft-status', draft.note || (draft.persistence === 'dpapi' ? '' : '草稿仅在当前进程保留。'));
     resizeComposer();
+    void settleSteeringDraft();
+  }
+
+  function viewDraftKey() {
+    const scope = state.snapshot && state.snapshot.scope;
+    return scope && scope.workspaceId && state.activeConversationId === scope.conversationId
+      ? `${scope.workspaceId}\n${scope.conversationId}` : null;
+  }
+
+  // Any user edit after sending, even retyping the same text, makes the draft a new version.
+  function markSteeringDraftEdited() {
+    const entry = state.steeringDrafts.get(viewDraftKey());
+    if (entry) entry.edited = true;
+  }
+
+  /**
+   * A9-77 P2-2: an accepted supplement consumes only the unedited draft it was
+   * sent from, in its own workspace and conversation. Draft saves are scoped
+   * to the active conversation, so a receipt that arrives elsewhere waits
+   * until that conversation's draft is shown again.
+   */
+  async function settleSteeringDraft() {
+    const key = viewDraftKey();
+    const entry = key && state.steeringDrafts.get(key);
+    if (!entry || !entry.accepted || state.draftHydratedConversationId !== state.activeConversationId) return;
+    const prompt = el('task-prompt');
+    if (entry.edited || prompt.value !== entry.text) {
+      state.steeringDrafts.delete(key);
+      return;
+    }
+    if (state.draftTimer) { root.clearTimeout(state.draftTimer); state.draftTimer = null; }
+    prompt.value = '';
+    resizeComposer();
+    syncComposer();
+    const saved = await saveDraftNow();
+    if (saved && saved.ok === true && state.steeringDrafts.get(key) === entry) state.steeringDrafts.delete(key);
   }
 
   function sortedConversationFacts() {
@@ -4699,21 +4737,25 @@
     const isCurrent = () => isVisible() && state.snapshotGeneration === generation;
     const prompt = el('task-prompt');
     const originalText = prompt.value;
+    const draftKey = viewDraftKey();
+    const sent = { text: originalText, edited: false, accepted: false };
+    if (draftKey) state.steeringDrafts.set(draftKey, sent);
+    const forget = () => { if (state.steeringDrafts.get(draftKey) === sent) state.steeringDrafts.delete(draftKey); };
     state.steeringUpdates.add(conversationId);
     setFieldError('a9-turn-error', '');
     syncComposer();
     try {
       const response = await a9.steerTurn(turnId, originalText.trim());
-      if (!isCurrent()) return;
       if (!response?.ok) {
-        setFieldError('a9-turn-error', errorMessage(response, '补充未发送，输入仍保留。'));
-      } else if (prompt.value === originalText) {
-        if (state.draftTimer) { root.clearTimeout(state.draftTimer); state.draftTimer = null; }
-        prompt.value = '';
-        resizeComposer();
-        await saveDraftNow();
+        // A rejected supplement leaves its draft as the user's text.
+        forget();
+        if (isCurrent()) setFieldError('a9-turn-error', errorMessage(response, '补充未发送，输入仍保留。'));
+      } else if (state.steeringDrafts.get(draftKey) === sent) {
+        sent.accepted = true;
+        if (isVisible()) await settleSteeringDraft();
       }
     } catch (error) {
+      forget();
       if (isCurrent()) setFieldError('a9-turn-error', errorMessage(error, '补充结果未知，请查看当前任务状态。'));
     } finally {
       state.steeringUpdates.delete(conversationId);
@@ -7306,7 +7348,7 @@
         if (section) void loadBrowsePage(kind, section.failedMode || 'initial');
       });
     });
-    el('task-prompt').addEventListener('input', () => { resizeComposer(); scheduleDraftSave(); });
+    el('task-prompt').addEventListener('input', () => { resizeComposer(); markSteeringDraftEdited(); scheduleDraftSave(); });
     el('task-prompt').addEventListener('blur', event => {
       if (event.relatedTarget === el('history-open')) return;
       void saveDraftNow();

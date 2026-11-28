@@ -2467,7 +2467,10 @@ function createA9AgentRuntime(options) {
           } : {};
           const failureGuidance = event.type === 'turn_failed' && event.data && typeof event.data.error === 'string'
             ? describeModelFailure(event.data.error) : null;
-          const safeEvent = { ...event, data: { ...redactForProjection(event.data), ...outputIdentity,
+          // ADR-0369: the applied audit keeps the admission count, not the raw supplement.
+          const steeringMetering = event.type === 'turn_steering_applied' && session.steering?.turnId === event.turnId
+            && session.steering.status === 'pending' ? { meteredChars: session.steering.pendingChars } : {};
+          const safeEvent = { ...event, data: { ...redactForProjection(event.data), ...outputIdentity, ...steeringMetering,
             ...(failureGuidance ? { guidance: failureGuidance } : {}) } };
           // F5：turn_started 携带 turnId，立即写入 active turn/run（不等 Turn 结束）。
           if (event.type === 'turn_started' && session.steering?.turnId !== event.turnId) session.steering = null;
@@ -3417,6 +3420,7 @@ function createA9AgentRuntime(options) {
       if (continuation.duplicate) return { ok: true, continuation };
       lifecycle = { sessionId, taskId: input.taskId, turnId: continuation.turnId, runId: `run-${continuation.turnId}`,
         requestPrompt: fact.originalGoal, previousSteering: fact.appliedSteering,
+        previousSteeringChars: fact.appliedSteeringChars,
         continuation: { interruptedTurnId: input.interruptedTurnId, recoveryRevision: input.recoveryRevision } };
       session.activeLifecycle = lifecycle;
       setAgentStatus(session, 'running');
@@ -3474,10 +3478,17 @@ function createA9AgentRuntime(options) {
     return session.activeLifecycle?.turnId || null;
   }
 
+  // Earlier Turns are charged by their stored admission count. Legacy records without one close the Task budget.
+  function earlierSteeringChars(lifecycle) {
+    if (!lifecycle?.previousSteering?.length) return 0;
+    return Number.isSafeInteger(lifecycle.previousSteeringChars) ? lifecycle.previousSteeringChars : null;
+  }
+
   function remainingSteeringChars(session) {
     const turnId = session.activeLifecycle?.turnId;
     const used = turnId && session.steering?.turnId === turnId ? session.steering.chars : 0;
-    const earlier = (session.activeLifecycle?.previousSteering || []).reduce((total, text) => total + text.length, 0);
+    const earlier = earlierSteeringChars(session.activeLifecycle);
+    if (earlier === null) return 0;
     return Math.max(0, Math.min(A9_TURN_STEERING_LIMIT - used, A9_TASK_STEERING_LIMIT - earlier - used));
   }
 
@@ -3498,7 +3509,10 @@ function createA9AgentRuntime(options) {
     const nextChars = Math.max(safeText.length, typeof text === 'string' ? text.length : 0);
     const remaining = remainingSteeringChars(session);
     if (!safeText.trim() || nextChars > remaining) {
-      return { ok: false, error: { code: 'A9_STEERING_LIMIT', message: `当前还可补充 ${remaining} 字符，请精简后重试。` } };
+      const message = earlierSteeringChars(session.activeLifecycle) === null
+        ? '此任务较早的补充缺少接收计量，本任务不能再补充。'
+        : `当前还可补充 ${remaining} 字符，请精简后重试。`;
+      return { ok: false, error: { code: 'A9_STEERING_LIMIT', message } };
     }
     try {
       persistence.recordToolEvent(conversationId, turnId, 'turn_steering_pending', {
@@ -3514,7 +3528,7 @@ function createA9AgentRuntime(options) {
       recordRuntimeDiagnostic('A9_STEERING_PENDING_AUDIT_FAILED', error);
       return auditFailureResponse(session, failure);
     }
-    session.steering = { turnId, status: 'pending', chars: (previous?.chars || 0) + nextChars, text };
+    session.steering = { turnId, status: 'pending', chars: (previous?.chars || 0) + nextChars, pendingChars: nextChars, text };
     notifySnapshotChanged('turn_steering_pending');
     return { ok: true };
   }
@@ -3943,6 +3957,7 @@ function createA9AgentRuntime(options) {
           sessionId, taskId: original.taskId, turnId: continuation.turnId,
           runId: `run-${continuation.turnId}`, requestPrompt: fact.originalGoal,
           previousSteering: fact.appliedSteering,
+          previousSteeringChars: fact.appliedSteeringChars,
           continuation: { interruptedTurnId: original.turnId, recoveryRevision: fact.recoveryRevision },
         };
         session.activeLifecycle = lifecycle;
