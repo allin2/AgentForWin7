@@ -939,4 +939,117 @@ describe('A9-77 supplement receipts consume only their own draft version', () =>
     expect(drafts['conv-a']).toBe('');
     expect(view.calls.filter(call => call.method === 'saveDraft').map(call => call.args[0]).slice(-1)).toEqual(['']);
   });
+  describe('a receipt that arrives during read-only browsing', () => {
+    // Exactly the user's saved A draft is sent, then archived D is opened read-only.
+    async function sendThenBrowse(drafts: Record<string, string>, sent: string) {
+      const view = steeringView(drafts);
+      await view.ready();
+      await type(view, sent);
+      expect(drafts['conv-a']).toBe(sent);
+      const { receipt, clicked } = await send(view);
+      expect(steerCalls(view)).toEqual([[scopeA, ['turn-a', sent]]]);
+      await openB(view, 'conv-d');
+      expect(browsing(view)).toBe(true);
+      const writesBefore = view.writes().length;
+      return { view, receipt, clicked, writesDuringBrowse: () => view.writes().slice(writesBefore) };
+    }
+
+    async function reload(drafts: Record<string, string>) {
+      const reloaded = steeringView(drafts);
+      await reloaded.ready();
+      return reloaded.node('task-prompt').value;
+    }
+
+    const saves = (view: View) => view.calls.filter(call => call.method === 'saveDraft')
+      .map(call => [call.scope.conversationId, call.args[0]]);
+
+    it.each([
+      ['the return button', (view: View) => view.node('browse-return').fire('click')],
+      ['the execution row', (view: View) => view.row('conv-a').fire('click')],
+    ])('writes nothing while browsing and consumes the sent draft on return through %s', async (_label, leave) => {
+      const sent = '已保存的原补充';
+      const drafts: Record<string, string> = { 'conv-b': 'B 的草稿' };
+      const { view, receipt, clicked, writesDuringBrowse } = await sendThenBrowse(drafts, sent);
+      receipt.resolve({ ok: true });
+      await clicked;
+      await jest.advanceTimersByTimeAsync(1500);
+      await view.settle();
+      // A9-57: the receipt changes nothing while D is shown read-only.
+      expect(writesDuringBrowse()).toEqual([]);
+      expect(view.node('task-prompt').value).toBe(sent);
+      expect(drafts['conv-a']).toBe(sent);
+      const before = saves(view).length;
+      await leave(view);
+      await view.settle();
+      expect(browsing(view)).toBe(false);
+      expect(saves(view).slice(before)).toEqual([['conv-a', '']]);
+      expect(view.node('task-prompt').value).toBe('');
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(drafts).toEqual({ 'conv-a': '', 'conv-b': 'B 的草稿' });
+      expect(await reload(drafts)).toBe('');
+    });
+
+    it.each([
+      ['rejected', (receipt: any) => receipt.resolve({ ok: false, error: { code: 'A9_STEERING_LIMIT', message: '超出上限' } })],
+      ['unknown', (receipt: any) => receipt.resolve(Promise.reject(new Error('IPC lost')))],
+    ])('keeps the draft after return when the receipt is %s', async (_label, settle) => {
+      const drafts: Record<string, string> = { 'conv-b': 'B 的草稿' };
+      const { view, receipt, clicked, writesDuringBrowse } = await sendThenBrowse(drafts, '失败时保留');
+      settle(receipt);
+      await clicked;
+      await view.settle();
+      expect(writesDuringBrowse()).toEqual([]);
+      await view.node('browse-return').fire('click');
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(view.node('task-prompt').value).toBe('失败时保留');
+      expect(saves(view).filter(([, text]) => text === '')).toEqual([]);
+      expect(drafts).toEqual({ 'conv-a': '失败时保留', 'conv-b': 'B 的草稿' });
+      expect(await reload(drafts)).toBe('失败时保留');
+    });
+
+    it('consumes the sent draft in its own scope before a cross-workspace activation leaves browsing', async () => {
+      const drafts: Record<string, string> = {};
+      const { view, receipt, clicked, writesDuringBrowse } = await sendThenBrowse(drafts, '跨工作区前已发送');
+      receipt.resolve({ ok: true });
+      await clicked;
+      await view.settle();
+      expect(writesDuringBrowse()).toEqual([]);
+      view.handlers.activateWorkspace = async () => ({ ok: true });
+      await view.row('conv-x').fire('click');
+      await view.settle();
+      expect(browsing(view)).toBe(false);
+      // Every save before the activation goes to A's own scope and holds the consumed (empty) draft.
+      const ordered = writesDuringBrowse().filter(call => ['saveDraft', 'activateWorkspace'].includes(call.method));
+      const activation = ordered.findIndex(call => call.method === 'activateWorkspace');
+      expect(activation).toBeGreaterThan(0);
+      expect(ordered[activation].args).toEqual([{ workspaceId: OTHER_WS, conversationId: 'conv-x' }]);
+      expect(ordered.slice(0, activation).map(call => [call.method, call.scope, call.args]))
+        .toEqual(Array(activation).fill(['saveDraft', scopeA, ['']]));
+      expect(drafts['conv-a']).toBe('');
+    });
+
+    it('waits for the A draft to be shown again when the execution scope itself changes during browsing', async () => {
+      const drafts: Record<string, string> = { 'conv-c': '跨会话同文' };
+      const { view, receipt, clicked } = await sendThenBrowse(drafts, '跨会话同文');
+      receipt.resolve({ ok: true });
+      await clicked;
+      await view.settle();
+      const ownSnapshot = view.handlers.snapshot;
+      view.handlers.snapshot = async () => ({ ok: true, snapshot: snapshot({
+        // Still running, so the poll keeps going and later reports A again.
+        scope: { ...scopeA, conversationId: 'conv-c' }, activeConversationId: 'conv-c',
+        draft: { text: drafts['conv-c'], persistence: 'dpapi' } }) });
+      await jest.advanceTimersByTimeAsync(600);
+      await view.settle();
+      expect(browsing(view)).toBe(false);
+      expect(view.node('task-prompt').value).toBe('跨会话同文');
+      expect(saves(view).filter(([, text]) => text === '')).toEqual([]);
+      expect(drafts).toEqual({ 'conv-a': '跨会话同文', 'conv-c': '跨会话同文' });
+      view.handlers.snapshot = ownSnapshot;
+      await jest.advanceTimersByTimeAsync(600);
+      await view.settle();
+      expect(view.node('task-prompt').value).toBe('');
+      expect(drafts).toEqual({ 'conv-a': '', 'conv-c': '跨会话同文' });
+    });
+  });
 });

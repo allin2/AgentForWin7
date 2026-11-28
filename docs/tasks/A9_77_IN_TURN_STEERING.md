@@ -85,3 +85,25 @@ Win7-Validation: NOT_PERFORMED
 | `daily-state-shell.log` | State 713 项、Shell 2267 项通过，12 项日常排除 | `7b3ff6fe95b3938138c55c736f6411d9911c35d57adaeecea11051b0a06df7f7` |
 
 已接收回执后、回到原会话前若重启应用，原会话草稿仍显示已发送文本。文本不会被重放或再次发送。Electron 工作台、打包、Win7 实机、正式门 A/B 和发布为 `NOT_PERFORMED`。
+
+## 云端 P2 第二轮修复
+
+GPT‑6.2 Sol 对 `82d77d2a…` 的独立复审结论为开发机 FAIL，P0 与 P1 为 0，P2 为 1。原两项 P2 和三项 P1 均为 PASS。本轮在 `dev/a9-turn-steering-r2` 上从 `82d77d2a…` 修复唯一遗留的 P2，待独立复审。
+
+- **问题。** 在原会话 A 保存草稿并发送补充，回执到达前打开同工作区的归档会话 D 只读查看。回执成功后返回执行对话，A 的草稿没有保存为空，重新载入仍显示已发送的文本。只读查看仍绑定 A，回执清空了隐藏的输入框，但保存被只读守卫跳过。返回时没有补做保存。
+- **修复。** 只读查看期间收到的成功回执既不改动输入框，也不发起写入，满足 A9-57 只读零写。退出只读查看时，如果执行作用域不变，就按原工作区、会话和草稿版本清空并保存空草稿。点「返回执行对话」、点执行行、点同工作区其他会话切换、跨工作区切换都走这条路径，保存都在切换请求之前，落在 A 自己的作用域。测试覆盖前两种入口和跨工作区切换，同工作区切换与跨工作区共用同一退出调用，未单独加测。执行作用域本身变化导致的退出不在退出时写入，等再次载入 A 的草稿时消费，与常规切换一致。发送后的编辑、失败或结果未知的回执以及其他会话草稿仍保留。
+
+反例与验证（Linux Node 20.17.0 / ABI 115）：
+
+- 新增 6 项 Renderer 反例：两种返回入口、拒绝与结果未知两种回执、跨工作区切换、执行作用域变化。`82d77d2a…` 源码上两种返回入口失败：只读期间输入框被清空，返回后未保存空草稿。复审探针在旧源码上同样失败，观测为 `savedOnReturn: 0`，`persistedA` 与 `reloadedA` 仍为已发送文本，`draftB` 保留。
+- 修复后 `a9-browse-workbench` 35 项通过，复审探针 35 项通过。`test:local --module shell` 以四个指定文件 `a9-task-continue`、`a9-multiworkspace`、`a9-browse-workbench`、`a9-workbench-contract` 运行，含设计静态门、各模块编译与 Shell lint，203 项通过。涉及草稿、补充或 `saveDraft` 的 18 个 Shell 测试文件 1094 项通过，包括 A9-57 只读零写、未保存草稿返回后保存、常规 A→B→A 切换、发送后编辑或重输相同文字、失败回执和其他工作区草稿。
+- State、Core 和 IPC 未改，未复跑。Shell 全量日常集合、Electron 工作台、打包、Win7 实机、正式门 A/B 和发布为 `NOT_PERFORMED`。
+
+| 记录（本机 `outputs/a9-77/cloud-p2-r2/`） | 结果 | SHA-256 |
+| --- | --- | --- |
+| `red-82d77d2.log` | 旧源码 2 项失败、33 项通过 | `3048686072a88eddf81bac6b1db1b6d42b1fbe1a97e4b9122ff04086ac2f6363` |
+| `red-82d77d2-review-probe.log` | 复审探针在旧源码上 1 项失败、34 项通过 | `426663caf7cb9c3472af081faf5353ef77607824ff708662528957b8782c21f7` |
+| `green-browse.log` | 35 项通过 | `005cd5c3956d70ada48166202b2233fff30de0428c6b7bd72fba918c6e9e7398` |
+| `green-review-probe.log` | 复审探针 35 项通过 | `decc8f0643313613c13d92f927efcd0a41c70d8b63d652d5e2b64176c5d5514a` |
+| `green-verify-shell.log` | 静态门、编译、lint 与四个指定文件 203 项通过 | `c18c07d34e507bf55a5bd11d075a26d30b506e92faf9aba52a23ec719a87006d` |
+| `green-shell-draft-related.log` | 18 个文件 1094 项通过 | `68f464d148c10864fdb693baf39edc00867928bc60351fa1d77b2666ce0bd295` |

@@ -3366,9 +3366,12 @@
    * A9-77 P2-2: an accepted supplement consumes only the unedited draft it was
    * sent from, in its own workspace and conversation. Draft saves are scoped
    * to the active conversation, so a receipt that arrives elsewhere waits
-   * until that conversation's draft is shown again.
+   * until that conversation's draft is shown again. Read-only browsing keeps
+   * the execution binding but must stay write-free (A9-57), so a receipt that
+   * arrives then waits until browsing ends with the same execution scope.
    */
   async function settleSteeringDraft() {
+    if (state.browse) return;
     const key = viewDraftKey();
     const entry = key && state.steeringDrafts.get(key);
     if (!entry || !entry.accepted || state.draftHydratedConversationId !== state.activeConversationId) return;
@@ -6763,6 +6766,9 @@
       restoreBrowseReturn(back);
       if (back.draftSavePending && el('task-prompt').value === back.value) scheduleDraftSave();
     }
+    // A9-77: a receipt deferred while browsing settles now, still in the execution scope.
+    // A scope change (rerender false) waits for that conversation's draft to be shown again.
+    if (options.rerender !== false) void settleSteeringDraft();
     return true;
   }
 
