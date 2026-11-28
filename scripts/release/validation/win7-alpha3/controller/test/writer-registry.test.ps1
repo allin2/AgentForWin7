@@ -29,7 +29,7 @@ function Invoke-RegistrationCase($case) {
   $script:Queries = 0
   # Stub only the WMI/time/Job platform calls. The registration and JSONL are real.
   function Query-PidBounded([int]$processId) {
-    if ($processId -ne $PID) { throw 'WRONG_PID_QUERIED' }
+    if ($processId -ne $snapshot.ProcessId) { throw 'WRONG_PID_QUERIED' }
     $script:Queries++
     return ,$freshRows
   }
@@ -42,15 +42,36 @@ function Invoke-RegistrationCase($case) {
   $freshRows = @()
   if ($null -ne $case.Fresh) {
     $freshSid = if ($case.Sid) { $case.Sid } else { $ownerSid }
-    $freshRows = @(New-Row $case.Fresh $freshSid)
+    foreach ($fields in $case.Fresh) { $freshRows += (New-Row $fields $freshSid) }
   }
   try {
     $failure = ''
-    try { Register-Instance $snapshot 'descendant' $parent } catch { $failure = $_.Exception.Message }
+    $detail = ''
+    $registrationParent = if ($case.NoParent) { $null } else { $parent }
+    try {
+      if ($case.Observe) {
+        $script:TaskInstance = @{ProcessId=$PID;CreationDate=$parent.CreationDate}
+        $script:ObservationComplete = $true
+        Observe-Tree @($snapshot)
+      } else { Register-Instance $snapshot 'descendant' $registrationParent }
+    } catch {
+      $failure = $_.Exception.Message
+      $detail = Exception-Detail $_
+    }
     if ($failure -cne [string]$case.Error) { throw "expected error '$($case.Error)', got '$failure'" }
     if ($script:Queries -ne $case.Queries) { throw "expected $($case.Queries) PID queries, got $script:Queries" }
+    if ($case.Observe) {
+      $latched = ''
+      try { Observe-Tree @($snapshot) } catch { $latched = $_.Exception.Message }
+      if ($latched -cne 'EXIT_OBSERVATION_FAULTED') { throw 'observation fault did not stop the next pass' }
+      if ($script:Queries -ne $case.Queries) { throw 'faulted observation queried the PID again' }
+    }
     if ($case.Error) {
       if ($script:Registered.Count -ne 0 -or [IO.File]::Exists($script:RegistryFile)) { throw 'rejected identity was registered' }
+      if ($case.Reason) {
+        $expected = $case.Error + ':' + $case.Reason
+        if ($detail -cne $expected) { throw "expected stop detail '$expected', got '$detail'" }
+      }
       return
     }
     $rows = @([IO.File]::ReadAllLines($script:RegistryFile,$Utf8) | ConvertFrom-Json)
@@ -71,13 +92,18 @@ $cases = @(
   @{Name='complete-snapshot';Snapshot=@{};Queries=0;State='REGISTERED'}
   @{Name='fills-image';Snapshot=@{ExecutablePath=$null};Fresh=@{};Queries=1;State='REGISTERED'}
   @{Name='fills-command';Snapshot=@{CommandLine=''};Fresh=@{};Queries=1;State='REGISTERED'}
-  @{Name='still-incomplete';Snapshot=@{ExecutablePath=$null};Fresh=@{CommandLine=$null};Queries=1;Error=$unknown}
-  @{Name='different-pid';Snapshot=@{ExecutablePath=$null};Fresh=@{ProcessId=$PID+2};Queries=1;Error=$unknown}
-  @{Name='reused-pid';Snapshot=@{ExecutablePath=$null};Fresh=@{CreationDate='20261128092343.000000+000'};Queries=1;Error=$unknown}
-  @{Name='different-parent';Snapshot=@{ExecutablePath=$null};Fresh=@{ParentProcessId=$creator+1};Queries=1;Error=$unknown}
-  @{Name='different-session';Snapshot=@{ExecutablePath=$null};Fresh=@{SessionId=$session+1};Queries=1;Error=$unknown}
-  @{Name='conflicting-command';Snapshot=@{ExecutablePath=$null};Fresh=@{CommandLine='different command'};Queries=1;Error=$unknown}
-  @{Name='conflicting-image';Snapshot=@{CommandLine=$null};Fresh=@{ExecutablePath='C:\Other\electron.exe'};Queries=1;Error=$unknown}
+  @{Name='multiple-recheck-rows';Snapshot=@{ExecutablePath=$null};Fresh=@(@{},@{ProcessId=$PID+2});Queries=1;Error=$unknown;Reason='RECHECK_ROW_COUNT'}
+  @{Name='different-pid';Snapshot=@{ExecutablePath=$null};Fresh=@{ProcessId=$PID+2};Queries=1;Error=$unknown;Reason='RECHECK_PID_MISMATCH'}
+  @{Name='reused-pid';Snapshot=@{ExecutablePath=$null};Fresh=@{CreationDate='20261128092343.000000+000'};Queries=1;Error=$unknown;Reason='RECHECK_CREATION_DATE_MISMATCH'}
+  @{Name='snapshot-parent-missing';Snapshot=@{ExecutablePath=$null;ParentProcessId=$null};Fresh=@{};NoParent=$true;Queries=1;Error=$unknown;Reason='SNAPSHOT_PARENT_PID_MISSING'}
+  @{Name='different-parent';Snapshot=@{ExecutablePath=$null};Fresh=@{ParentProcessId=$creator+1};Queries=1;Error=$unknown;Reason='RECHECK_PARENT_PID_MISMATCH'}
+  @{Name='snapshot-session-missing';Snapshot=@{ExecutablePath=$null;SessionId=$null};Fresh=@{};Queries=1;Error=$unknown;Reason='SNAPSHOT_SESSION_MISSING'}
+  @{Name='different-session';Snapshot=@{ExecutablePath=$null};Fresh=@{SessionId=$session+1};Queries=1;Error=$unknown;Reason='RECHECK_SESSION_MISMATCH'}
+  @{Name='still-missing-image';Snapshot=@{ExecutablePath=$null};Fresh=@{ExecutablePath=$null};Queries=1;Error=$unknown;Reason='RECHECK_IMAGE_MISSING'}
+  @{Name='still-missing-command';Snapshot=@{ExecutablePath=$null};Fresh=@{CommandLine=$null};Queries=1;Error=$unknown;Reason='RECHECK_COMMAND_LINE_MISSING'}
+  @{Name='conflicting-image';Snapshot=@{CommandLine=$null};Fresh=@{ExecutablePath='C:\Other\electron.exe'};Queries=1;Error=$unknown;Reason='RECHECK_IMAGE_MISMATCH'}
+  @{Name='conflicting-command';Snapshot=@{ExecutablePath=$null};Fresh=@{CommandLine='different command'};Queries=1;Error=$unknown;Reason='RECHECK_COMMAND_LINE_MISMATCH'}
+  @{Name='observation-latches-first-reason';Observe=$true;Snapshot=@{ProcessId=$PID+2;ParentProcessId=$PID;ExecutablePath=$null};Fresh=@{ProcessId=$PID+2;ParentProcessId=$PID;ExecutablePath=$null;CommandLine=$null};Queries=1;Error=$unknown;Reason='RECHECK_IMAGE_MISSING'}
   @{Name='checks-owner';Snapshot=@{ExecutablePath=$null};Fresh=@{};Sid='S-1-5-18';Queries=1;Error='TREE_OWNER_MISMATCH'}
   @{Name='exited-before-register';Snapshot=@{ExecutablePath=$null};Queries=1;State='EXITED_BEFORE_REGISTER'}
   @{Name='contradictory-exit-row';Snapshot=@{ExecutablePath=$null;CommandLine=$null;ThreadCount=0};Fresh=@{};Queries=1;Error=$unknown}

@@ -155,6 +155,12 @@ function Recheck-Exited($p,$parent) {
   if ($fresh.Count -eq 0 -or ($fresh.Count -eq 1 -and [string]$fresh[0].CreationDate -ceq [string]$p.CreationDate -and (Exited-Row $fresh[0]))) { Audit-Exited $p $parent; return $true }
   return $false
 }
+function Reject-RegistrationFields([string]$reason) {
+  # Exception-Detail carries this fixed reason code to the stop marker without process data.
+  $failure = New-Object System.Management.Automation.RuntimeException('PROCESS_FIELDS_UNKNOWN')
+  $failure.Data['A9Detail'] = 'PROCESS_FIELDS_UNKNOWN:' + $reason
+  throw $failure
+}
 function Register-Instance($p,[string]$role,$parent) {
   if (Test-EnvironmentProcess $p.ExecutablePath) { $role = 'environment' }
   if ([string]$p.CreationDate -cnotmatch '^\d{14}\.\d{6}[+-]\d{3}$') { throw 'PROCESS_FIELDS_UNKNOWN' }
@@ -167,14 +173,18 @@ function Register-Instance($p,[string]$role,$parent) {
     if (Recheck-Exited $p $parent) { return }
     # The same bounded query can complete a live row without changing its identity.
     $fresh = $script:FreshRegistrationRows
-    if ($fresh.Count -ne 1) { throw 'PROCESS_FIELDS_UNKNOWN' }
+    if ($fresh.Count -ne 1) { Reject-RegistrationFields 'RECHECK_ROW_COUNT' }
     $current = $fresh[0]
-    if ($current.ProcessId -ne $p.ProcessId -or [string]$current.CreationDate -cne [string]$p.CreationDate -or
-        $null -eq $p.ParentProcessId -or $current.ParentProcessId -ne $p.ParentProcessId -or
-        $null -eq $p.SessionId -or $current.SessionId -ne $p.SessionId -or
-        [string]::IsNullOrEmpty($current.ExecutablePath) -or [string]::IsNullOrEmpty($current.CommandLine) -or
-        ($p.ExecutablePath -and $current.ExecutablePath -cne $p.ExecutablePath) -or
-        ($p.CommandLine -and $current.CommandLine -cne $p.CommandLine)) { throw 'PROCESS_FIELDS_UNKNOWN' }
+    if ($current.ProcessId -ne $p.ProcessId) { Reject-RegistrationFields 'RECHECK_PID_MISMATCH' }
+    if ([string]$current.CreationDate -cne [string]$p.CreationDate) { Reject-RegistrationFields 'RECHECK_CREATION_DATE_MISMATCH' }
+    if ($null -eq $p.ParentProcessId) { Reject-RegistrationFields 'SNAPSHOT_PARENT_PID_MISSING' }
+    if ($current.ParentProcessId -ne $p.ParentProcessId) { Reject-RegistrationFields 'RECHECK_PARENT_PID_MISMATCH' }
+    if ($null -eq $p.SessionId) { Reject-RegistrationFields 'SNAPSHOT_SESSION_MISSING' }
+    if ($current.SessionId -ne $p.SessionId) { Reject-RegistrationFields 'RECHECK_SESSION_MISMATCH' }
+    if ([string]::IsNullOrEmpty($current.ExecutablePath)) { Reject-RegistrationFields 'RECHECK_IMAGE_MISSING' }
+    if ([string]::IsNullOrEmpty($current.CommandLine)) { Reject-RegistrationFields 'RECHECK_COMMAND_LINE_MISSING' }
+    if ($p.ExecutablePath -and $current.ExecutablePath -cne $p.ExecutablePath) { Reject-RegistrationFields 'RECHECK_IMAGE_MISMATCH' }
+    if ($p.CommandLine -and $current.CommandLine -cne $p.CommandLine) { Reject-RegistrationFields 'RECHECK_COMMAND_LINE_MISMATCH' }
     $p = $current
     if (Test-EnvironmentProcess $p.ExecutablePath) { $role = 'environment' }
   }

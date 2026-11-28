@@ -3438,12 +3438,23 @@ describe('A9-33 batch-2 smoke pieces', () => {
         events: async () => ({ events: [] }), toolEndsFor: () => [], settleResidue: async () => ({ residue: [], newFacts: [] }),
         exec: async (source: string) => {
           const result = vm.runInNewContext(source, { document: { readyState: 'complete', getElementById: node },
-            window: { win7AgentA9Workbench: { refreshSnapshot: async () => { render(); return { activeConversationId: activeId }; } } } });
+            window: {
+              win7Agent: { a9: { snapshot: async () => ({ ok: true, snapshot: { scope: { workspaceId: 'fixture-workspace' }, activeConversationId: activeId } }) } },
+              win7AgentA9Workbench: { refreshSnapshot: async () => { render(); return { activeConversationId: activeId }; } },
+            } });
           if (options.loseClickReply && clicks > 0) throw new Error('click reply unavailable');
           return result;
         },
         sleep: async (ms: number) => { now += ms; if (clickedAt !== null && now - clickedAt >= (options.switchAfter ?? 0)) activeId = 'after'; if (!options.staleDirectory) render(); } };
-      vm.runInNewContext(`${slice(driverSource, 'async function waitFor(condition, timeoutMs, label)', '  // ---- SQLite inspection')}\n${slice(driverSource, 'let workbenchRefreshFailure = null;', '  // A conversation switch')}\n${slice(driverSource, 'async function reloadRenderer()', '  // Samples DOM')}\n${slice(driverSource, 'const fastOutcome = async (token, label)', '    const fast = await fastOutcome')}\nthis.create = newConversation; this.fast = fastOutcome;`, driver);
+      const code = [
+        slice(driverSource, 'async function waitFor(condition, timeoutMs, label)', '  // ---- SQLite inspection'),
+        slice(driverSource, 'const snapshot = async', 'const currentScope = async'),
+        slice(driverSource, 'let workbenchRefreshFailure = null;', '  // A conversation switch'),
+        slice(driverSource, 'async function reloadRenderer()', '  // Samples DOM'),
+        slice(driverSource, 'const fastOutcome = async (token, label)', '    const fast = await fastOutcome'),
+        'this.create = newConversation; this.fast = fastOutcome;',
+      ].join('\n');
+      vm.runInNewContext(code, driver);
       return { create: driver.create, fast: driver.fast, clicks: () => clicks, time: () => now, reloads: () => reloads, submitted, button: node('conversation-new') };
     }
 

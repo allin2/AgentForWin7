@@ -15,6 +15,10 @@
 范围限候选外写入者观察器。仅在定向回查确认同一进程实例且补齐字段后继续注册，沿用归属、句柄和故障闭锁判据。
 验证包括 PowerShell 定向反例和健康对照、控制器测试及 Batch2 合同回归。身份无法确认时保持停止。实机复验、释放锁和恢复 Alpha.10 另行授权。
 
+负责人批准 A9-76 写入者观察器回查的定向取证，状态为 `APPROVED_FOR_IMPLEMENTATION`。实际分支 `release/a9-alpha11`，基线 `9a030905…`。
+范围为在现有首败记录加入固定原因码。沿用回查顺序、拒绝、故障闭锁和证据回收判据。验证使用 PowerShell 拒绝反例和健康对照，并运行控制器回归。实机诊断使用另行批准的窗口。
+负责人同意以 `A37-01` 和 `A38-03` 的真实 Electron 驱动作为定向诊断样本。范围包括独立 `DEV_CHANNEL` 启动材料和本地核验，沿用现有包、进程身份校验及退出判据。开发机验证覆盖包闭包、隔离目录、回环模型夹具、范围拒绝和管理脚本解析。实机派发及收尾绑定单独批准的窗口和 run。
+
 本轮 State/Shell 修复合入私有 Staging（负责人指令“按照建议直接推进”）为 `APPROVED_FOR_IMPLEMENTATION`。
 实际分支 `box/staging-state-shell-integration`，基线 `9c7d1ad3…`。移植 `95055739…` 相对 `c6ce8d68…` 的六个 State/Shell 源码和测试文件，并登记 [ADR-0364](../DECISIONS.md#adr-0364-staging-state-与-shell-修复合入)。沿用主线的 Workspace 修复 `76d8327a…`。
 保留 SQLite Schema 4、IPC 9、单写锁接管及批准和审计边界。PID 复用导致的接管问题为 `BLOCKED`，另行裁定。
