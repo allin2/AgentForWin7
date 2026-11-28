@@ -7,6 +7,10 @@
 历史合同保留原状态与未关闭义务；不构成当前实施授权，也不改判原候选。
 任务书路径保持稳定，不通过移动文件表达生命周期。
 
+负责人回复「就做这个」，批准 A9-77 运行中补充本轮（`APPROVED_FOR_IMPLEMENTATION`）。
+在 `dev/a9-turn-steering` 从 `f2ee0f7a…` 实现同轮重排后续步骤、待生效与已生效提示及必要回归。
+审批、问询、取消、工作区单写与验收边界见任务书和 ADR-0367。
+
 本轮 State/Shell 修复合入私有 Staging（负责人指令“按照建议直接推进”）为 `APPROVED_FOR_IMPLEMENTATION`。
 实际分支 `box/staging-state-shell-integration`，基线 `9c7d1ad3…`。移植 `95055739…` 相对 `c6ce8d68…` 的六个 State/Shell 源码和测试文件，并登记 [ADR-0364](../DECISIONS.md#adr-0364-staging-state-与-shell-修复合入)。沿用主线的 Workspace 修复 `76d8327a…`。
 保留 SQLite Schema 4、IPC 9、单写锁接管及批准和审计边界。PID 复用导致的接管问题为 `BLOCKED`，另行裁定。
@@ -116,6 +120,7 @@ A9-74 为收件箱与提醒的主线任务号。源分支 box/a9-72-inbox-remind
 
 | 任务书 | 类型 | 状态 | Phase-Gate | Win7 验证 |
 |---|---|---|---|---|
+| [A9-77（运行中补充本轮，ADR-0367）](A9_77_IN_TURN_STEERING.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_77_DEVELOPER_VERIFIED | NOT_PERFORMED |
 | [A9-74（收件箱与提醒，原功能分支 A9-72，ADR-0358）](A9_72_INBOX_REMINDERS.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_74_DEVELOPER_VERIFIED | NOT_PERFORMED |
 | [A9-71（同目录一写多只读并行对话，ADR-0357）](A9_71_SAME_WORKSPACE_READONLY_CONCURRENCY.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_71_DEVELOPER_VERIFIED | NOT_PERFORMED |
 | [A9-70（第一批办公场景改造：文件整理、模板套打与只读邮箱接口；文件整理及配对转移后端已实施，开发机检查中）](A9_70_OFFICE_WORKFLOW_BATCH1.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_70_IMPLEMENTATION_AUTHORIZED | NOT_PERFORMED |

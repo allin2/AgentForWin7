@@ -144,6 +144,7 @@
     draftTimer: null,
     draftSaving: false,
     queueUpdates: new Set(),
+    steeringUpdates: new Set(),
     undoConfirmations: Object.create(null),
     // ADR-0114：事件数据层与过程渲染状态。
     inspectorEvents: new Map(),
@@ -651,6 +652,8 @@
       el('cancel-task').hidden = true;
       el('rail-stop').hidden = true;
       el('queue-task').hidden = true;
+      if (el('steer-task')) el('steer-task').hidden = true;
+      if (el('steering-status')) el('steering-status').hidden = true;
       el('composer-queue').hidden = true;
       text('session-status', '发送首条消息后以标准开发模式创建对话；需要读写文件或运行命令时才会创建默认目录。');
       return;
@@ -671,10 +674,15 @@
       : snapshot && snapshot.controls ? snapshot.controls.stopKind : hasManaged ? 'managed_process' : 'none';
     prompt.disabled = Boolean(state.workdirBusy) || !root.win7AgentComposerController.controls(snapshot, state.running, prompt.value).canDraft;
     const draftingWhileRunning = state.running && !prompt.disabled;
+    const steering = snapshot?.steering;
+    const steerButton = el('steer-task');
+    const steeringStatus = el('steering-status');
+    const submittingSteering = state.steeringUpdates.has(state.activeConversationId);
+    const steerVisible = Boolean(draftingWhileRunning && steering?.activeTurnId && typeof a9.steerTurn === 'function');
     prompt.placeholder = draftingWhileRunning
-      ? '起草下一条消息，当前任务结束后手动发送…'
+      ? (steerVisible ? '补充本轮要求，或起草下一条消息…' : '起草下一条消息，当前任务结束后手动发送…')
       : '描述要完成的任务，或询问当前代码…';
-    prompt.setAttribute('aria-label', draftingWhileRunning ? '下一条消息草稿' : '任务描述');
+    prompt.setAttribute('aria-label', steerVisible ? '本轮补充或下一条消息' : draftingWhileRunning ? '下一条消息草稿' : '任务描述');
     el('composer-send-guidance').hidden = draftingWhileRunning;
     el('composer-draft-guidance').hidden = !draftingWhileRunning;
     el('composer-guidance').classList.toggle('drafting', draftingWhileRunning);
@@ -682,8 +690,20 @@
     const queueButton = el('queue-task');
     if (queueButton) {
       queueButton.hidden = !state.running;
-      queueButton.disabled = state.workdirBusy || state.queueUpdates.has(state.activeConversationId)
+      queueButton.disabled = state.workdirBusy || submittingSteering || state.queueUpdates.has(state.activeConversationId)
         || !root.win7AgentComposerController.controls(snapshot, state.running, prompt.value).canQueue;
+    }
+    if (steerButton) {
+      steerButton.hidden = !steerVisible;
+      steerButton.disabled = !steerVisible || submittingSteering || state.queueUpdates.has(state.activeConversationId)
+        || steering.status === 'pending' || !prompt.value.trim() || prompt.value.trim().length > steering.remainingChars;
+    }
+    if (steeringStatus) {
+      const message = steering?.status === 'pending' ? '补充待生效'
+        : steering?.status === 'applied' ? `补充已在第 ${steering.step} 步生效`
+        : steering?.status === 'not_applied' ? '本轮已结束或暂停，补充未生效。' : '';
+      steeringStatus.textContent = message;
+      steeringStatus.hidden = !message;
     }
     renderQueue(snapshot);
     stop.hidden = !canStop;
@@ -705,7 +725,7 @@
     else if (blockedQuestion) text('session-status', '请先回答或取消上方的问题；等待期间不会继续执行，也不会自动同意任何操作。');
     else if (!snapshot.provider || !snapshot.provider.configured) text('session-status', '还没有连接模型。打开设置，填写服务地址、模型和密钥后即可开始。');
     else if (!snapshot.provider.probe || snapshot.provider.probe.classification !== 'tool_calling') text('session-status', '模型连接还没有通过检测。打开设置点「测试连接」，通过后即可发送。');
-    else if (state.running) text('session-status', '任务正在执行；可以先起草下一条消息，结束后再发送。');
+    else if (state.running) text('session-status', steerVisible ? '任务正在执行，可以补充本轮要求。' : '任务正在执行；可以先起草下一条消息，结束后再发送。');
     else if (hasManaged) {
       const recovered = activeManagedProcesses(snapshot).filter((item) => item.pidReusePossible === true);
       text('session-status', recovered.length > 0
@@ -1285,6 +1305,14 @@
         block.progressEl.appendChild(note);
         break;
       }
+      case 'turn_steering_applied': {
+        closeActivityGroup(block);
+        const note = document.createElement('p');
+        note.className = 'note-line';
+        note.textContent = `本轮补充 · 第 ${data.step} 步生效\n${clampText(data.content, NOTE_LIMIT)}`;
+        block.progressEl.appendChild(note);
+        break;
+      }
       case 'plan_updated': {
         closeActivityGroup(block);
         block.progressEl.appendChild(buildPlanCard(data));
@@ -1509,6 +1537,7 @@
     const unknown = (recovery.unknownResults || []).length;
     block.continueFacts.textContent = [
       `原目标：${recovery.originalGoal || '原目标不可用'}`,
+      ...(recovery.appliedSteering || []).map(text => `已应用的补充：${text}`),
       `已记录步骤：${(recovery.confirmedSteps || []).join('；') || '无'}`,
       `修改路径：${(recovery.changedPaths || []).join('、') || '未记录'}`,
       `验证：${recovery.verification === 'historical_verified' ? '历史检查已记录，继续后需重新验证' : '未验证'}`,
@@ -4628,7 +4657,8 @@
     if (state.browse && browseBlocked('修改队列')) return;
     const snapshot = state.snapshot;
     const conversationId = snapshot?.activeConversationId;
-    if (!conversationId || state.queueUpdates.has(conversationId)) return;
+    if (!conversationId || state.queueUpdates.has(conversationId)
+        || (operation === 'add' && state.steeringUpdates.has(conversationId))) return;
     const isVisible = bindConversationView(conversationId);
     const requestGeneration = state.snapshotGeneration;
     const isCurrent = () => isVisible() && state.snapshotGeneration === requestGeneration;
@@ -4652,6 +4682,41 @@
     } catch (error) { if (isCurrent()) setFieldError('a9-turn-error', errorMessage(error, '队列更新结果未知，请刷新核对后再操作。')); }
     finally {
       state.queueUpdates.delete(conversationId);
+      if (isVisible()) {
+        syncComposer();
+        await refreshSnapshot();
+      }
+    }
+  }
+
+  async function steerPrompt() {
+    if (state.browse && browseBlocked('补充本轮')) return;
+    const conversationId = state.activeConversationId;
+    const turnId = state.snapshot?.steering?.activeTurnId;
+    if (!conversationId || !turnId || el('steer-task').disabled) return;
+    const isVisible = bindConversationView(conversationId);
+    const generation = state.snapshotGeneration;
+    const isCurrent = () => isVisible() && state.snapshotGeneration === generation;
+    const prompt = el('task-prompt');
+    const originalText = prompt.value;
+    state.steeringUpdates.add(conversationId);
+    setFieldError('a9-turn-error', '');
+    syncComposer();
+    try {
+      const response = await a9.steerTurn(turnId, originalText.trim());
+      if (!isCurrent()) return;
+      if (!response?.ok) {
+        setFieldError('a9-turn-error', errorMessage(response, '补充未发送，输入仍保留。'));
+      } else if (prompt.value === originalText) {
+        if (state.draftTimer) { root.clearTimeout(state.draftTimer); state.draftTimer = null; }
+        prompt.value = '';
+        resizeComposer();
+        await saveDraftNow();
+      }
+    } catch (error) {
+      if (isCurrent()) setFieldError('a9-turn-error', errorMessage(error, '补充结果未知，请查看当前任务状态。'));
+    } finally {
+      state.steeringUpdates.delete(conversationId);
       if (isVisible()) {
         syncComposer();
         await refreshSnapshot();
@@ -7253,6 +7318,7 @@
       }
     });
     el('run-task').addEventListener('click', () => { void submitPrompt(); });
+    el('steer-task')?.addEventListener('click', () => { void steerPrompt(); });
     el('queue-task').addEventListener('click', () => { void updateQueue('add'); });
     el('queue-toggle').addEventListener('click', () => {
       const queue = state.snapshot && state.snapshot.queue;

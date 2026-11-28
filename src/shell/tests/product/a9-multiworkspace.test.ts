@@ -36,7 +36,7 @@ function shortTempBase(): string {
   return runnerTemp && runnerTemp.length < realTmp.length ? runnerTemp : realTmp;
 }
 
-async function fixture(options: { officeRoute?: (request: any) => any } = {}) {
+async function fixture(options: { officeRoute?: (request: any) => any; holdAfterFirstToolFor?: string } = {}) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(shortTempBase(), 'a9-52-')));
   const a = path.join(root, 'A 中文'), b = path.join(root, 'B space');
   fs.mkdirSync(a); fs.mkdirSync(b);
@@ -65,7 +65,8 @@ async function fixture(options: { officeRoute?: (request: any) => any } = {}) {
       }
       const prompt = data.messages.filter((m: any) => m.role === 'user').pop().content;
       const lastUser = data.messages.map((m: any) => m.role).lastIndexOf('user');
-      if (!data.messages.slice(lastUser + 1).some((m: any) => m.role === 'tool')) held.set(prompt, res);
+      const toolResults = data.messages.slice(lastUser + 1).filter((m: any) => m.role === 'tool');
+      if (!toolResults.length || (options.holdAfterFirstToolFor === prompt && toolResults.length === 1)) held.set(prompt, res);
       else send(res, { content: 'done' });
     });
   });
@@ -134,6 +135,163 @@ async function leaveQuestionForRestart(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe('A9-52 real SQLite/runtime multiworkspace isolation', () => {
+  it('supplements only the active scoped turn through IPC and discards its obsolete model reply', async () => {
+    const f = await fixture();
+    try {
+      const scope = f.scope();
+      const running = f.call('a9.turn.submit', { prompt: 'old plan' }, scope);
+      await until(() => f.held.has('old plan'));
+      const snapshot = () => f.registry.getActive().runtime.getSnapshot({ conversationPage: true });
+      const turnId = snapshot().steering.activeTurnId;
+      expect(turnId).toEqual(expect.any(String));
+      const payload = { turnId, text: '只写 revised.txt' };
+      expect(await f.call('a9.turn.steer', payload, undefined)).toMatchObject({ ok: false, error: { code: 'A9_SCOPE_REQUIRED' } });
+      expect(await f.call('a9.turn.steer', { ...payload, turnId: 'another-turn' }, scope))
+        .toMatchObject({ ok: false, error: { code: 'A9_STEERING_TURN_STALE' } });
+      expect(await f.call('a9.turn.steer', payload, { ...scope, conversationId: 'another-conversation' }))
+        .toMatchObject({ ok: false, error: { code: 'A9_SCOPE_STALE' } });
+      expect(await f.call('a9.turn.steer', payload, scope)).toEqual({ ok: true });
+      expect(snapshot().steering).toMatchObject({ activeTurnId: turnId, status: 'pending' });
+      expect(await f.call('a9.turn.steer', payload, scope))
+        .toMatchObject({ ok: false, error: { code: 'A9_STEERING_PENDING' } });
+      f.release('old plan', 'write', 'obsolete.txt');
+      const supplemented = () => [...f.held.keys()].find(prompt => prompt.includes('只写 revised.txt'));
+      await until(() => Boolean(supplemented()));
+      expect(snapshot().steering).toMatchObject({ activeTurnId: turnId, status: 'applied', step: 2 });
+      f.release(supplemented()!, 'write', 'revised.txt');
+      expect(await running).toMatchObject({ ok: true, result: { turnId, toolCallsExecuted: 1 } });
+      expect(fs.existsSync(path.join(f.a, 'obsolete.txt'))).toBe(false);
+      expect(fs.readFileSync(path.join(f.a, 'revised.txt'), 'utf8')).toContain('只写 revised.txt');
+      expect(snapshot().timeline.filter((event: any) => event.type === 'turn_started')).toHaveLength(1);
+      expect(snapshot().timeline).toContainEqual(expect.objectContaining({
+        type: 'turn_steering_applied', turnId, data: { schemaVersion: 1, step: 2, content: '只写 revised.txt' },
+      }));
+    } finally { await f.close(); }
+  });
+
+  it.each(['stop', 'audit failure'])('does not apply a waiting supplement after %s', async mode => {
+    const f = await fixture();
+    try {
+      const scope = f.scope();
+      const running = f.call('a9.turn.submit', { prompt: 'held before supplement' }, scope);
+      await until(() => f.held.has('held before supplement'));
+      const snapshot = () => f.registry.getActive().runtime.getSnapshot({ conversationPage: true });
+      expect(await f.call('a9.turn.steer', { turnId: snapshot().steering.activeTurnId, text: 'new direction' }, scope)).toEqual({ ok: true });
+      if (mode === 'stop') {
+        await f.call('a9.turn.stop', {}, scope);
+      } else {
+        const record = f.persistence.recordToolEvent.bind(f.persistence);
+        jest.spyOn(f.persistence, 'recordToolEvent').mockImplementation((...params: any[]) => {
+          if (params[2] === 'turn_steering_applied') throw new Error('injected audit failure');
+          return record(...params);
+        });
+        f.release('held before supplement', 'write');
+      }
+      const result = await running;
+      if (mode === 'stop') expect(result).toMatchObject({ result: { outcome: 'cancelled' } });
+      else expect(result).toMatchObject({ ok: false, error: { code: 'A9_AUDIT_PERSISTENCE_FAILED' } });
+      expect(f.requests).toHaveLength(1);
+      expect(snapshot().steering).toMatchObject({ activeTurnId: null, status: 'not_applied' });
+      expect(fs.existsSync(path.join(f.a, 'result.txt'))).toBe(false);
+    } finally { await f.close(); }
+  });
+
+  it('stops the old plan when SQLite rejects the pending supplement audit', async () => {
+    const f = await fixture();
+    try {
+      const scope = f.scope();
+      const running = f.call('a9.turn.submit', { prompt: 'pending audit must commit' }, scope);
+      await until(() => f.held.has('pending audit must commit'));
+      const runtime = f.registry.getActive().runtime;
+      const turnId = runtime.getSnapshot().steering.activeTurnId;
+      f.persistence.db.exec(`CREATE TRIGGER reject_steering_pending BEFORE INSERT ON a9_events
+        WHEN NEW.event_type = 'turn_steering_pending' BEGIN SELECT RAISE(ABORT, 'fixture rejection'); END;`);
+      const receipt = await f.call('a9.turn.steer', { turnId, text: 'replace the old plan' }, scope);
+      if (!f.held.get('pending audit must commit')?.destroyed) f.release('pending audit must commit', 'write', 'obsolete.txt');
+      const settled = await running;
+
+      const failure = { ok: false, error: { code: 'A9_AUDIT_PERSISTENCE_FAILED', failedEvent: 'turn_steering_pending' } };
+      expect({ receipt, settled, obsoleteWritten: fs.existsSync(path.join(f.a, 'obsolete.txt')) })
+        .toMatchObject({ receipt: failure, settled: failure, obsoleteWritten: false });
+      expect(f.requests).toHaveLength(1);
+      expect(runtime.getSnapshot().agentStatus).toBe('failed');
+      expect(await f.call('a9.turn.submit', { prompt: 'must stay blocked' }, scope)).toMatchObject(failure);
+    } finally { await f.close(); }
+  });
+
+  it('restores applied supplements in the original user turn after reopening the workspace', async () => {
+    const f = await fixture();
+    try {
+      const scope = f.scope();
+      const running = f.call('a9.turn.submit', { prompt: 'original goal' }, scope);
+      await until(() => f.held.has('original goal'));
+      const turnId = f.registry.getActive().runtime.getSnapshot().steering.activeTurnId;
+      const revision = '后续按修订规则处理';
+      expect(await f.call('a9.turn.steer', { turnId, text: revision }, scope)).toEqual({ ok: true });
+      f.release('original goal');
+      const supplemented = () => [...f.held.keys()].find(prompt => prompt.includes(revision));
+      await until(() => Boolean(supplemented()));
+      f.release(supplemented()!);
+      expect(await running).toMatchObject({ ok: true, result: { outcome: 'completed' } });
+      await f.registry.close(scope.workspaceId);
+      const requestsBeforeReopen = f.requests.length;
+      f.registry.activate(f.a);
+      expect(f.requests).toHaveLength(requestsBeforeReopen);
+
+      const next = f.call('a9.turn.submit', { prompt: 'use the rule again' }, f.scope());
+      await until(() => f.held.has('use the rule again'));
+      const messages = f.requests[f.requests.length - 1].messages.filter((message: any) => message.role === 'user');
+      f.release('use the rule again'); await next;
+      expect(messages).toHaveLength(2);
+      expect(messages[0].content).toContain('original goal');
+      expect(messages[0].content).toContain(revision);
+      expect(messages[1].content).toBe('use the rule again');
+
+      const runtime = f.registry.getActive().runtime;
+      const before = runtime.getSnapshot().provider;
+      await f.registry.configureProvider(runtime, { baseUrl: before.baseUrl + '/replacement', model: 'replacement', apiKey: 'NEW_ENDPOINT_KEY' });
+      const moved = f.call('a9.turn.submit', { prompt: 'new endpoint first request' }, f.scope());
+      await until(() => f.held.has('new endpoint first request'));
+      const newMessages = f.requests[f.requests.length - 1].messages.filter((message: any) => message.role === 'user');
+      f.release('new endpoint first request'); await moved;
+      expect(newMessages.map((message: any) => message.content)).toEqual(['new endpoint first request']);
+    } finally { await f.close(); }
+  });
+
+  it('resumes steering in the same turn after the approval decision commits', async () => {
+    const f = await fixture({ holdAfterFirstToolFor: 'approval before revision' });
+    try {
+      const scope = f.scope();
+      const runtime = f.registry.getActive().runtime;
+      const first = f.call('a9.turn.submit', { prompt: 'approval before revision' }, scope);
+      await until(() => f.held.has('approval before revision'));
+      f.release('approval before revision', 'delete');
+      const { result } = await first;
+      expect(result.outcome).toBe('needs_approval');
+      const { conversationId, taskId, turnId, approvalId, bindingDigest } = result.pendingApproval;
+      const revision = 'preserve note.txt after approval';
+      expect(await f.call('a9.turn.steer', { turnId, text: revision }, scope)).toMatchObject({ ok: false });
+      const reply = { conversationId, taskId, turnId, approvalId, bindingDigest, decision: 'denied' };
+      const resumed = f.call('a9.turn.resumeApproval', reply, scope);
+      await until(() => f.held.has('approval before revision'));
+      const target = runtime.getSnapshot().steering.activeTurnId;
+      const accepted = await f.call('a9.turn.steer', { turnId, text: revision }, scope);
+      expect(await f.call('a9.turn.resumeApproval', reply, scope))
+        .toMatchObject({ ok: false, error: { code: 'A9_APPROVAL_DECISION_IN_PROGRESS' } });
+      f.release('approval before revision', 'write', 'obsolete.txt');
+      if (accepted.ok) {
+        const supplemented = () => [...f.held.keys()].find(prompt => prompt.includes(revision));
+        await until(() => Boolean(supplemented()));
+        f.release(supplemented()!, 'read', 'note.txt');
+      }
+      const settled = await resumed;
+      expect({ target, accepted, obsoleteWritten: fs.existsSync(path.join(f.a, 'obsolete.txt')) })
+        .toEqual({ target: turnId, accepted: { ok: true }, obsoleteWritten: false });
+      expect(settled).toMatchObject({ ok: true, result: { turnId, outcome: 'completed' } });
+      expect(fs.readFileSync(path.join(f.a, 'note.txt'), 'utf8')).toBe('preserved');
+    } finally { await f.close(); }
+  });
+
   it('keeps A active when opening B, overlaps requests and stops A without cancelling B', async () => {
     const f = await fixture();
     try {
@@ -560,9 +718,15 @@ describe('A9-52 real SQLite/runtime multiworkspace isolation', () => {
       const fact = { schemaVersion: 1, conversationId: b.conversationId, workspace: f.a, taskId: 'recovered-question-task',
         turnId: 'recovered-question-turn', questionId: 'recovered-question', revision: 1, callId: 'ask', prompt: 'Which file?', options: [] };
       store.upsertTask(fact.taskId, b.conversationId, 'interrupted');
+      store.upsertTurn('earlier-question-turn', fact.taskId, b.conversationId, 'interrupted');
       store.upsertTurn(fact.turnId, fact.taskId, b.conversationId, 'interrupted');
       store.recordModelEvent(b.conversationId, null, 'conversation.request', { taskId: fact.taskId, requestPrompt: 'recover question' });
       store.recordQuestionPending(f.a, fact);
+      const earlier = 'y'.repeat(5000), latest = 'z'.repeat(8000);
+      store.recordToolEvent(b.conversationId, 'earlier-question-turn', 'turn_steering_applied',
+        { data: { schemaVersion: 1, step: 2, content: earlier } });
+      store.recordToolEvent(b.conversationId, fact.turnId, 'turn_steering_applied',
+        { data: { schemaVersion: 1, step: 2, content: latest } });
       const runtime = f.registry.activate(f.a).runtime;
       runtime.activateConversation(a.conversationId);
       const writer = f.call('a9.turn.submit', { prompt: 'A writer' }, a);
@@ -575,11 +739,24 @@ describe('A9-52 real SQLite/runtime multiworkspace isolation', () => {
       const resumed = f.call('a9.question.reply', reply, b);
       const recoveryPrompt = () => [...f.held.keys()].find(prompt => prompt.startsWith('用户已回答重启前的问询'));
       await until(() => Boolean(recoveryPrompt()));
-      runtime.activateConversation(a.conversationId);
+      expect(recoveryPrompt()).toContain(earlier);
+      expect(recoveryPrompt()).toContain(latest);
+      const steering = runtime.getSnapshot().steering;
+      expect(steering).toMatchObject({ activeTurnId: expect.any(String), remainingChars: 3000 });
+      expect(await f.call('a9.turn.steer', { turnId: steering.activeTurnId, text: 'w'.repeat(3001) }, b))
+        .toMatchObject({ ok: false, error: { code: 'A9_STEERING_LIMIT' } });
+      const fullRemaining = 'x'.repeat(3000);
+      expect(await f.call('a9.turn.steer', { turnId: steering.activeTurnId, text: fullRemaining }, b)).toEqual({ ok: true });
       f.release(recoveryPrompt()!);
+      const supplemented = () => [...f.held.keys()].find(prompt => prompt.includes(fullRemaining));
+      await until(() => Boolean(supplemented()));
+      runtime.activateConversation(a.conversationId);
+      f.release(supplemented()!);
       const response = await resumed;
       expect(response.ok).toBe(true);
-      expect(store.getCheckpoint(response.result.turnId).sessionId).toBe(b.conversationId);
+      expect(store.getCheckpoint(response.result.turnId)).toMatchObject({
+        sessionId: b.conversationId, payload: { appliedSteering: [earlier, latest, fullRemaining] },
+      });
       expect(store.getPendingQuestion(f.a, b.conversationId)).toBeNull();
     } finally { await f.close(); }
   });

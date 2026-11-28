@@ -93,6 +93,38 @@ it('restart and refresh send zero requests; concurrent duplicate/restart return 
     expect(JSON.stringify(messages)).not.toContain('old-approval'); expect(messages.filter((m: any) => m.role === 'tool')).toEqual([]);
   } finally { await f.close(); }
 });
+
+it.each([false, true])('continues with a full-size applied supplement across turns=%s', async (acrossTurns) => {
+  const f = await setup();
+  try {
+    const { conversationId } = f.fact();
+    const earlier = 'Earlier direction: ' + 'x'.repeat(4981);
+    const latest = 'Latest direction: ' + 'y'.repeat(7982);
+    const insert = f.db.prepare(`INSERT INTO a9_events(session_id,turn_id,kind,event_type,payload_json,created_at)
+      VALUES(?,?,'tool','turn_steering_applied',?,'2026-01-02')`);
+    const apply = (turnId: string, content: string) =>
+      insert.run(conversationId, turnId, JSON.stringify({ data: { schemaVersion: 1, step: 2, content } }));
+    if (acrossTurns) {
+      f.db.prepare(`INSERT INTO a9_turns(turn_id,task_id,session_id,status,outcome_json,created_at,updated_at)
+        VALUES('retry-turn','task',?,'interrupted','{}','2026-01-02','2026-01-02')`).run(conversationId);
+      apply('old-turn', earlier);
+    }
+    apply(acrossTurns ? 'retry-turn' : 'old-turn', latest);
+    await f.restart();
+    const fact = f.fact();
+    expect(fact).toMatchObject({ taskId: 'task', interruptedTurnId: acrossTurns ? 'retry-turn' : 'old-turn' });
+    expect(f.requests).toHaveLength(0);
+    expect(await f.click(fact)).toMatchObject({ ok: true, result: { outcome: 'completed' } });
+    expect(f.requests).toHaveLength(1);
+    const request = f.requests[0].messages.filter((message: any) => message.role === 'user').pop().content;
+    expect(request).toContain('修复 note.txt');
+    expect(request).toContain(latest);
+    if (acrossTurns) {
+      expect(request).toContain(earlier);
+      expect(request.indexOf(earlier)).toBeLessThan(request.indexOf(latest));
+    }
+  } finally { await f.close(); }
+});
 it.each(['revision', 'task', 'conversation', 'archived', 'residue', 'audit', 'budget', 'mode', 'unconfigured'])('rejects %s before Provider/new dispatch', async (condition) => {
   const f = await setup({ budget: condition === 'budget', unconfigured: condition === 'unconfigured' });
   try {

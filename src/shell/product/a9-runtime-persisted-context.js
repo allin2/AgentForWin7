@@ -8,6 +8,11 @@
 const PROVIDER_CONTEXT_MAX_ROUNDS = 20;
 const PROVIDER_CONTEXT_MAX_CHARS = 32_000;
 
+function restoredUserPrompt(fact) {
+  if (!fact.appliedSteering?.length) return fact.requestPrompt;
+  return [fact.requestPrompt, '用户在该轮已应用的补充要求（按时间顺序）：', ...fact.appliedSteering].join('\n');
+}
+
 /**
  * A9-66 F-007: same selection/statistics as buildPersistedTextContext, from the
  * bounded asynchronous scan summary (newest complete rounds in ascending order,
@@ -20,9 +25,10 @@ function buildPersistedTextContextFromSummary(summary) {
   let includedChars = 0;
   for (let index = recent.length - 1; index >= 0 && selected.length < PROVIDER_CONTEXT_MAX_ROUNDS; index -= 1) {
     const fact = recent[index];
-    const roundChars = fact.requestPrompt.length + fact.finalMessage.length;
+    const requestPrompt = restoredUserPrompt(fact);
+    const roundChars = requestPrompt.length + fact.finalMessage.length;
     if (includedChars + roundChars > PROVIDER_CONTEXT_MAX_CHARS) break;
-    selected.push(fact);
+    selected.push({ requestPrompt, finalMessage: fact.finalMessage });
     includedChars += roundChars;
   }
   selected.reverse();
@@ -55,11 +61,12 @@ function buildPersistedTextContext(facts, providerContextGeneration = 0) {
     && typeof fact.finalMessage === 'string' && fact.finalMessage.length > 0);
   const selected = [];
   let includedChars = 0;
-  for (let index = complete.length - 1; index >= 0 && selected.length < 20; index -= 1) {
+  for (let index = complete.length - 1; index >= 0 && selected.length < PROVIDER_CONTEXT_MAX_ROUNDS; index -= 1) {
     const fact = complete[index];
-    const roundChars = fact.requestPrompt.length + fact.finalMessage.length;
-    if (includedChars + roundChars > 32_000) break;
-    selected.push(fact);
+    const requestPrompt = restoredUserPrompt(fact);
+    const roundChars = requestPrompt.length + fact.finalMessage.length;
+    if (includedChars + roundChars > PROVIDER_CONTEXT_MAX_CHARS) break;
+    selected.push({ requestPrompt, finalMessage: fact.finalMessage });
     includedChars += roundChars;
   }
   selected.reverse();
@@ -74,8 +81,8 @@ function buildPersistedTextContext(facts, providerContextGeneration = 0) {
       includedChars,
       omittedRounds,
       visibleRounds: Array.isArray(facts) ? facts.length : 0,
-      maxRounds: 20,
-      maxChars: 32_000,
+      maxRounds: PROVIDER_CONTEXT_MAX_ROUNDS,
+      maxChars: PROVIDER_CONTEXT_MAX_CHARS,
       ...(omittedRounds > 0 ? { note: `更早的 ${omittedRounds} 个完整轮次仅在本地可见，未恢复给 Provider。` } : {}),
     },
   };

@@ -366,3 +366,5 @@
 | ADR-0361 | A9-70 配对转移 Windows 8.3 根目录别名边界与 CI 权限夹具登记 | Accepted |
 | ADR-0362 | 全项目体验与交互重构（复杂留给系统） | Accepted |
 | ADR-0364 | Staging State 与 Shell 修复合入 | Accepted |
+| ADR-0367 | 同轮补充的轮次绑定与重新规划 | Accepted |
+| ADR-0368 | A9-77 补充审计失败、审批恢复与持久化 | Accepted |

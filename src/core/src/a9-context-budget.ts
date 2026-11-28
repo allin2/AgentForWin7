@@ -40,7 +40,7 @@ export function estimateToolSchemaTokens(tools: ReadonlyArray<unknown>): number 
 function groupRounds(messages: A9LoopMessage[]): A9LoopMessage[][] {
   const rounds: A9LoopMessage[][] = [];
   for (const message of messages) {
-    if (message.role === 'user' || rounds.length === 0) rounds.push([message]);
+    if ((message.role === 'user' && !message.continuesTurn) || rounds.length === 0) rounds.push([message]);
     else rounds[rounds.length - 1].push(message);
   }
   return rounds;
