@@ -57,11 +57,11 @@ function A976-WindowActive([DateTime]$at) {
   if ($text -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$') { return $false }
   $start = [DateTime]::ParseExact($text,'yyyy-MM-ddTHH:mm:ss.fffZ',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]'AssumeUniversal,AdjustToUniversal')
   $end = $start.AddMinutes(120)
-  return ($at -ge $start -and $at -lt $end -and $end -le [DateTime]::Parse('2026-11-28T00:00:00Z').ToUniversalTime())
+  return ($at -ge $start -and $at -lt $end -and $end -le [DateTime]::Parse('2026-11-30T00:00:00Z').ToUniversalTime())
 }
 function Assert-Active {
   if ($D['holder'] -ceq 'a976-rehearsal' -and -not (A976-WindowActive ([DateTime]::UtcNow))) { throw 'A976_WINDOW_INACTIVE' }
-  $expiry = [DateTime]::Parse('2026-11-28T00:00:00Z'); $expiry = $expiry.ToUniversalTime()
+  $expiry = [DateTime]::Parse('2026-11-30T00:00:00Z'); $expiry = $expiry.ToUniversalTime()
   if ([DateTime]::UtcNow -ge $expiry) { throw 'AUTHORIZATION_EXPIRED' }
 }
 function Lock-Rows {

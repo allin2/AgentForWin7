@@ -424,7 +424,7 @@ function Trace([string]$event,[string]$data) {
       if ($script:BoundHolder -ceq 'a942-751c-7f41ca1c' -and [DateTime]::UtcNow -ge $fifthStart -and [DateTime]::UtcNow -lt $fifthEnd -and $script:BoundExpires -le $fifthEnd) { $devLimit = 35000000000 }
       $a976Now = [DateTime]::UtcNow
       $a976Start = $script:BoundExpires.AddMinutes(-120)
-      $r2End = [DateTime]::Parse('2026-11-28T00:00:00Z').ToUniversalTime()
+      $r2End = [DateTime]::Parse('2026-11-30T00:00:00Z').ToUniversalTime()
       if ($script:BoundHolder -ceq 'a976-rehearsal' -and $a976Now -ge $a976Start -and $a976Now -lt $script:BoundExpires -and $script:BoundExpires -le $r2End) { $devLimit = 37000000000 }
       [long]$devUsed = Measure-DevelopmentRoot 'C:\A9-DEV' $devLimit
       $channelExists = [bool](Test-Path -LiteralPath 'C:\A9-DEV' -ErrorAction Stop)

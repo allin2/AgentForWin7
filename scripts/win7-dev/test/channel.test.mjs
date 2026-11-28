@@ -296,7 +296,7 @@ test('run-scoped stop releases lock; successful close does not reconnect to a de
   assert.deepEqual(closed.calls.map((c) => c.d.operation), ['acquire', 'close']);
 });
 test('expired authority rejects writing before a connection, allows read-only status and scoped cleanup', async () => {
-  const expiry = new Date('2026-11-28T00:00:00Z');
+  const expiry = new Date('2026-11-30T00:00:00Z');
   const before = new DevChannel({ env: { WIN7_DEV_IDENTITY: path.join(dir(), 'mock-identity') }, spawn: fakeTransport().spawn,
     out: dir(), now: () => new Date(expiry.getTime() - 1) });
   const beforeFile = path.join(before.out, 'before.ps1'); fs.writeFileSync(beforeFile, "Write-Output 'hello'");
@@ -397,7 +397,7 @@ test('A9-76 handover sends the approved holder and window and refuses out-of-win
   const start = '2026-11-26T03:00:00.000Z';
   const env = { WIN7_DEV_HOLDER: 'a976-rehearsal', WIN7_A976_REHEARSAL_START: start };
   assert.throws(() => configuration({ ...env, WIN7_DEV_HOLDER: 'other' }), /A976_WINDOW_INVALID/);
-  assert.throws(() => configuration({ ...env, WIN7_A976_REHEARSAL_START: '2026-11-27T23:00:00.000Z' }), /A976_WINDOW_INVALID/);
+  assert.throws(() => configuration({ ...env, WIN7_A976_REHEARSAL_START: '2026-11-29T23:00:00.000Z' }), /A976_WINDOW_INVALID/);
   const fake = fakeTransport({ conflict: true });
   const out = dir();
   const script = path.join(out, 'handover.ps1');

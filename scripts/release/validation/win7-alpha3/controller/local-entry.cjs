@@ -51,7 +51,7 @@ function check(ctx, options, reserve) {
       && scope.machine_name === ctx.budget.target_machine, 'DEV_SCOPE');
     need(now >= context.time(ctx.window.starts_at_utc, 'DEV_START') && now < context.time(ctx.window.expires_at_utc, 'DEV_END')
       && context.time(ctx.window.expires_at_utc, 'DEV_END') <= context.time(scope.expires_at_utc, 'DEV_SCOPE_END')
-      && context.time(scope.expires_at_utc, 'DEV_SCOPE_END') <= Date.parse('2026-11-28T00:00:00Z'), 'DEV_SCOPE_WINDOW');
+      && context.time(scope.expires_at_utc, 'DEV_SCOPE_END') <= Date.parse('2026-11-30T00:00:00Z'), 'DEV_SCOPE_WINDOW');
     if (binding.kind === 'WIN7_65_EXECUTION_BINDING'
       || scope.authorization === 'A9-76/ALPHA11-REHEARSAL' || settings.lockHolder === 'a976-rehearsal') {
       const start = context.time(ctx.window.starts_at_utc, 'A976_START');
