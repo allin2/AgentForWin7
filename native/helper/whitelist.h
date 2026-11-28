@@ -93,6 +93,10 @@ TrustedShellDecision CheckTrustedShellHost(
     bool identityVerified,
     const WhitelistConfig& config);
 
+// Resolve the layout relative to the already-canonical helper image.
+// An empty result means the helper has no matching runner parent.
+std::wstring PackagedOfficeRoot(const std::wstring& canonicalHelper);
+
 TrustedShellDecision CheckPackagedOfficeHost(
     const std::wstring& executable, const std::vector<std::wstring>& argv,
     const std::wstring& command, const std::wstring& kind,

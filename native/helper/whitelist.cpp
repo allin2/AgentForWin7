@@ -214,6 +214,13 @@ TrustedShellDecision CheckTrustedShellHost(
     return TrustedShellDecision::Allow;
 }
 
+std::wstring PackagedOfficeRoot(const std::wstring& canonicalHelper) {
+    if (ClassifyPathShape(canonicalHelper) != PathShape::Absolute) return {};
+    const std::wstring runner = PathDirectory(canonicalHelper);
+    if (!PathsEqualIgnoreCase(Basename(runner), L"runner")) return {};
+    return PathDirectory(runner) + L"\\office";
+}
+
 TrustedShellDecision CheckPackagedOfficeHost(
     const std::wstring& executable, const std::vector<std::wstring>& argv,
     const std::wstring& command, const std::wstring& kind,
@@ -231,7 +238,11 @@ TrustedShellDecision CheckPackagedOfficeHost(
     if (!PathsEqualIgnoreCase(identity, sha256)) return TrustedShellDecision::RejectBinding;
 
     if (python) {
-        if (ClassifyPathShape(command) != PathShape::Absolute || ToLower(Basename(command)) != L"a9-run.py" ||
+        // ClassifyPathShape already rejects dot and dot-dot components.
+        // Keep the script argument in the caller's drive-absolute path form.
+        if (ClassifyPathShape(command) != PathShape::Absolute || command.find(L'/') != std::wstring::npos ||
+            command.find(L"\\\\") != std::wstring::npos || command.find(L':', 2) != std::wstring::npos ||
+            ToLower(Basename(command)) != L"a9-run.py" ||
             argv != std::vector<std::wstring>{L"-X", L"utf8", L"-B", command}) {
             return TrustedShellDecision::RejectArgv;
         }

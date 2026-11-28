@@ -2087,31 +2087,53 @@ int RunHelperLoop() {
                                    PathsEqualIgnoreCase(canonicalShell, config.executable);
             const bool cwdBound = ResolveDirPath(config.workingDirectory, &canonicalCwd,
                                                  &pathError);
-            const bool identityBound = pathBound &&
-                ComputeFileSha256(config.executable, &identity, &pathError) &&
-                LowerAscii(identity) == LowerAscii(config.shellIdentity);
+            const bool identityRead = pathBound && ComputeFileSha256(config.executable, &identity, &pathError);
+            const bool identityBound = identityRead && LowerAscii(identity) == LowerAscii(config.shellIdentity);
             TrustedShellDecision decision = TrustedShellDecision::RejectBinding;
+            const char* message = "trusted shell path, identity, argv, or cwd binding failed";
             if (config.shellSource != L"package_fixed") {
                 decision = CheckTrustedShellHost(config.executable, config.argv, config.command,
                     config.shellKind, config.shellSource, identityBound, whitelist);
-            } else if (identityBound) {
+            } else if (!cwdBound) {
+                message = "packaged program working directory could not be resolved";
+            } else if (!pathBound) {
+                message = "packaged executable and shell path binding failed";
+            } else if (!identityRead) {
+                message = "packaged executable SHA-256 could not be read";
+            } else if (!identityBound) {
+                message = "packaged executable does not match the declared SHA-256";
+            } else {
                 wchar_t helperPath[MAX_PATH * 2] = {};
                 const DWORD length = GetModuleFileNameW(nullptr, helperPath, MAX_PATH * 2);
                 std::wstring canonicalHelper;
-                if (length != 0 && length < MAX_PATH * 2 &&
-                    ResolveExecutablePath(std::wstring(helperPath, length), &canonicalHelper, &pathError)) {
-                    const std::wstring nativeRoot = PathDirectory(PathDirectory(canonicalHelper));
-                    decision = CheckPackagedOfficeHost(config.executable, config.argv, config.command,
-                        config.shellKind, nativeRoot + L"\\office", identity);
+                if (length == 0 || length >= MAX_PATH * 2 ||
+                    !ResolveExecutablePath(std::wstring(helperPath, length), &canonicalHelper, &pathError)) {
+                    message = "packaged helper location could not be resolved";
+                } else {
+                    const std::wstring officeRoot = PackagedOfficeRoot(canonicalHelper);
+                    if (officeRoot.empty()) {
+                        message = "packaged helper must be in its runner directory";
+                    } else {
+                        decision = CheckPackagedOfficeHost(config.executable, config.argv, config.command,
+                            config.shellKind, officeRoot, identity);
+                        const bool python = config.shellKind == L"python";
+                        if (decision == TrustedShellDecision::RejectBinding) {
+                            message = python ? "packaged Python does not match its built-in SHA-256 pin"
+                                             : "packaged BusyBox does not match its built-in SHA-256 pin";
+                        } else if (decision == TrustedShellDecision::RejectExecutable) {
+                            message = "packaged executable is outside its fixed package path";
+                        } else if (decision == TrustedShellDecision::RejectArgv) {
+                            message = python ? "packaged Python argv does not match its fixed template"
+                                             : "packaged BusyBox argv does not match its fixed template";
+                        }
+                    }
                 }
             }
             if (!cwdBound || decision != TrustedShellDecision::Allow) {
                 const char* code = !cwdBound ? "WORKING_DIRECTORY_REJECTED" :
                     decision == TrustedShellDecision::RejectBinding
                         ? "SHELL_IDENTITY_REJECTED" : "SHELL_HOST_REJECTED";
-                const std::string out = RenderErrorJson(
-                    requestId, code, "trusted shell path, identity, argv, or cwd binding failed",
-                    config.schemaVersion);
+                const std::string out = RenderErrorJson(requestId, code, message, config.schemaVersion);
                 std::fwrite(out.data(), 1, out.size(), stdout);
                 std::fputc('\n', stdout);
                 std::fflush(stdout);
