@@ -148,6 +148,10 @@ function decodeHtml(bytes, mimeCharset) {
   }
 }
 
+function isValidCssEscapeAt(css, i) {
+  return css[i] === '\\' && i + 1 < css.length && css[i + 1] !== '\n' && css[i + 1] !== '\r' && css[i + 1] !== '\f';
+}
+
 function skipCssEscape(css, i) {
   if (i + 1 >= css.length) return i + 1;
   const next = css[i + 1];
@@ -160,6 +164,67 @@ function skipCssEscape(css, i) {
     return j;
   }
   return i + 2;
+}
+
+function isCssIdentChar(ch) {
+  return /[a-zA-Z_-]/.test(ch) || ch.charCodeAt(0) >= 0x80;
+}
+
+function isCssIdentStart(css, i) {
+  if (i >= css.length) return false;
+  const ch = css[i];
+  if (ch === '-') {
+    const next = css[i + 1] || '';
+    return next === '-' || isCssIdentChar(next) || isValidCssEscapeAt(css, i + 1);
+  }
+  return isCssIdentChar(ch) || isValidCssEscapeAt(css, i);
+}
+
+function readCssIdentEnd(css, i) {
+  while (i < css.length) {
+    const ch = css[i];
+    if (/[a-zA-Z0-9_-]/.test(ch) || ch.charCodeAt(0) >= 0x80) {
+      i++;
+    } else if (isValidCssEscapeAt(css, i)) {
+      i = skipCssEscape(css, i);
+    } else {
+      break;
+    }
+  }
+  return i;
+}
+
+function readCssNumberEnd(css, i) {
+  const ch = css[i];
+  let j = i;
+  if (ch === '+' || ch === '-') j++;
+  if (j >= css.length) return -1;
+  if (!/\d/.test(css[j]) && !(css[j] === '.' && /\d/.test(css[j + 1] || ''))) return -1;
+  while (j < css.length && /\d/.test(css[j])) j++;
+  if (css[j] === '.' && /\d/.test(css[j + 1] || '')) {
+    j++;
+    while (j < css.length && /\d/.test(css[j])) j++;
+  }
+  if ((css[j] === 'e' || css[j] === 'E') && (/\d/.test(css[j + 1] || '')
+      || ((css[j + 1] === '+' || css[j + 1] === '-') && /\d/.test(css[j + 2] || '')))) {
+    j += css[j + 1] === '+' || css[j + 1] === '-' ? 2 : 1;
+    while (j < css.length && /\d/.test(css[j])) j++;
+  }
+  return isCssIdentStart(css, j) ? readCssIdentEnd(css, j) : j;
+}
+
+function consumeUnquotedUrlEnd(css, openParenIndex) {
+  let j = openParenIndex + 1;
+  while (j < css.length) {
+    const ch = css[j];
+    if (ch === ')') return j + 1;
+    if (ch === '\\') {
+      j = isValidCssEscapeAt(css, j) ? skipCssEscape(css, j) : j + 1;
+      continue;
+    }
+    j++;
+  }
+  return css.length;
 }
 
 function stripCssCommentsAndStrings(css) {
@@ -188,6 +253,36 @@ function stripCssCommentsAndStrings(css) {
         i++;
       }
       out += '""';
+      continue;
+    }
+    if ((ch === '#' || ch === '@') && (ch === '#'
+        ? (/[a-zA-Z0-9_-]/.test(css[i + 1] || '') || (css.charCodeAt(i + 1) >= 0x80) || isValidCssEscapeAt(css, i + 1))
+        : isCssIdentStart(css, i + 1))) {
+      const end = readCssIdentEnd(css, i + 1);
+      out += css.slice(i, end);
+      i = end;
+      continue;
+    }
+    const numEnd = readCssNumberEnd(css, i);
+    if (numEnd > i) {
+      out += css.slice(i, numEnd);
+      i = numEnd;
+      continue;
+    }
+    if (isCssIdentStart(css, i)) {
+      const end = readCssIdentEnd(css, i);
+      const ident = css.slice(i, end);
+      if (css[end] === '(' && decodeCssEscapes(ident).toLowerCase() === 'url') {
+        let k = end + 1;
+        while (k < css.length && /[\t\n\r\f ]/.test(css[k])) k++;
+        if (css[k] !== '"' && css[k] !== "'") {
+          out += 'url()';
+          i = consumeUnquotedUrlEnd(css, end);
+          continue;
+        }
+      }
+      out += ident;
+      i = end;
       continue;
     }
     if (ch === '\\') {
@@ -220,13 +315,20 @@ const CSS_HIDE_DECL = new RegExp(
 
 function splitCssDeclarations(stripped) {
   const decls = [];
+  const closers = [];
   let start = 0;
   for (let i = 0; i < stripped.length;) {
-    if (stripped[i] === '\\') {
+    const ch = stripped[i];
+    if (ch === '\\') {
       i = skipCssEscape(stripped, i);
       continue;
     }
-    if (stripped[i] === ';') {
+    if (ch === '(' || ch === '[' || ch === '{') {
+      if (closers.length >= 32) fail('PAGE_STRUCTURE_LIMIT');
+      closers.push(ch === '(' ? ')' : ch === '[' ? ']' : '}');
+    } else if (closers.length && ch === closers[closers.length - 1]) {
+      closers.pop();
+    } else if (ch === ';' && !closers.length) {
       decls.push(stripped.slice(start, i));
       start = i + 1;
     }
@@ -278,6 +380,17 @@ function collectHidingRules(html) {
         i = skipCssEscape(stripped, i);
         continue;
       }
+      if (ch === '(' || ch === '[') {
+        if (stack.length >= 32) fail('PAGE_STRUCTURE_LIMIT');
+        stack.push({ kind: ch === '(' ? 'paren' : 'bracket', close: ch === '(' ? ')' : ']' });
+        i++;
+        continue;
+      }
+      if (ch === ')' || ch === ']') {
+        if (stack.length && stack[stack.length - 1].close === ch) stack.pop();
+        i++;
+        continue;
+      }
       if (ch === ';') {
         if (!stack.length || stack[stack.length - 1].kind === 'group') preludeStart = i + 1;
         i++;
@@ -288,7 +401,7 @@ function collectHidingRules(html) {
         const rawPrelude = stripped.slice(preludeStart, i).trim();
         const atPrelude = rawPrelude.startsWith('@') ? decodeCssEscapes(rawPrelude).trim() : '';
         const top = stack[stack.length - 1];
-        if (top?.kind === 'skip') {
+        if (top?.kind === 'skip' || top?.kind === 'paren' || top?.kind === 'bracket') {
           stack.push({ kind: 'skip' });
         } else if (top && (top.kind === 'rule' || top.kind === 'nested-rule')) {
           top.ownParts.push(stripped.slice(top.chunkStart, i));
@@ -306,8 +419,13 @@ function collectHidingRules(html) {
         continue;
       }
       if (ch === '}') {
-        preludeStart = i + 1;
-        if (stack.length) closeFrame(stack.pop(), i);
+        const top = stack[stack.length - 1];
+        if (!top) {
+          preludeStart = i + 1;
+        } else if (top.kind !== 'paren' && top.kind !== 'bracket') {
+          closeFrame(stack.pop(), i);
+          if (!stack.length || stack[stack.length - 1].kind === 'group') preludeStart = i + 1;
+        }
       }
       i++;
     }

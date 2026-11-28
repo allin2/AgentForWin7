@@ -132,6 +132,38 @@ test('CSS escapes cannot close rules early, fabricate declarations, or smuggle s
   );
 });
 
+test('CSS unquoted url() and parenthesized/bracketed blocks cannot swallow hiding declarations', async () => {
+  const markup = utf8(`
+    <style>
+      .url-comment { background: url(https://x.test/*); display: none; }
+      .url-quote { background: url(http://example.com/a'b); display: none; }
+      .url-dquote { background: \\75 rl(http://example.com/a"b\\)/*); display: none; }
+      .url-brace { background: url(https://x.test/}); display: none; }
+      .url-visible { background: url(https://x.test/;display:none); }
+      .url-quoted { background: url("https://x.test/)/*" /* c */); display: none; }
+      .paren-brace { --x: ( } ); display: none; }
+      .bracket-brace { --x: [ } ]; display: none; }
+      .paren-nested { --x: ({ a: 1 }); display: none; }
+      .paren-semi-visible { --x: (a; display: none); }
+      .paren-semi-hidden { --x: (a; b); display: none; }
+    </style>
+    <p class="url-comment">LEAKED_URL_COMMENT</p>
+    <p style="background: url(https://x.test/*); display: none">LEAKED_INLINE_COMMENT</p>
+    <p class="url-quote">LEAKED_URL_QUOTE</p>
+    <p style="background: url(http://example.com/a'b); display: none">LEAKED_INLINE_QUOTE</p>
+    <p class="url-dquote">LEAKED_ESCAPED_URL</p>
+    <p class="url-brace">LEAKED_URL_BRACE</p>
+    <p class="url-visible">可见链接</p>
+    <p class="url-quoted">LEAKED_QUOTED_URL</p>
+    <p class="paren-brace">LEAKED_PAREN_BRACE</p>
+    <p class="bracket-brace">LEAKED_BRACKET_BRACE</p>
+    <p class="paren-nested">LEAKED_PAREN_NESTED</p>
+    <p class="paren-semi-visible">可见括号分号</p>
+    <p class="paren-semi-hidden">LEAKED_PAREN_SEMI</p>
+  `);
+  assert.equal((await parseOfflinePage(markup, '.html')).text, '可见链接\n可见括号分号');
+});
+
 test('GBK metadata, GB2312 quoted-printable, and UTF-8 base64 use the right bytes', async () => {
   const html = Buffer.concat([utf8('<meta http-equiv="content-type" content="text/html; charset=GBK"><p>'), cn, utf8('</p>')]);
   assert.equal((await parseOfflinePage(html, '.htm')).text, '中文');
