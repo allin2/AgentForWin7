@@ -207,3 +207,23 @@ test('input hashes bind raw bytes and exact Session in both local entries', () =
   const payloadBytes=bytes({...f.payload,run_context_sha256:H(rawContext)});
   expectCode(()=>formal({...common,payloadBytes,receiptBytes:bytes(receipt(H(payloadBytes))),runContextBytes:rawContext}),'EXECUTION_INPUT_SESSION_MISMATCH');
 });
+
+test('WIN7_65_EXECUTION_BINDING is accepted in DEV_CHANNEL and refused by formal Gate A until unlocked', () => {
+  const root = tmp();
+  const devFile = write(root, 'dev-w65.json', { ...binding(), kind: 'WIN7_65_EXECUTION_BINDING' });
+  assert.equal(development({ executionBindingBytes: devFile.bytes, runId: RUN_ID }).execution_binding.kind, 'WIN7_65_EXECUTION_BINDING');
+
+  const f = formalFixture(root);
+  const formalBindingFile = write(root, 'formal-w65.json', { ...binding('FORMAL_GATE_A_EXECUTION'), kind: 'WIN7_65_EXECUTION_BINDING' });
+  const updatedPayload = { ...f.payload, execution_binding: { path: formalBindingFile.file, sha256: formalBindingFile.sha256 } };
+  const updatedPayloadFile = write(root, 'formal-w65-payload.json', updatedPayload);
+  const updatedReceiptFile = write(root, 'formal-w65-receipt.json', receipt(updatedPayloadFile.sha256));
+  expectCode(() => formal({
+    payloadPath: updatedPayloadFile.file,
+    payloadSha256: updatedPayloadFile.sha256,
+    receiptPath: updatedReceiptFile.file,
+    executionBindingPath: formalBindingFile.file,
+    denySetPath: f.denyFile.file,
+    now: NOW,
+  }), 'EXECUTION_BINDING_KIND');
+});

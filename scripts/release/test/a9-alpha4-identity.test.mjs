@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { candidateIdentity, createCandidateContract } from '../a9-candidate-suite.mjs';
-import { packageApplicationName, validateA9Lock, verifyV26CommittedInputs } from '../build-a9-product-v3.mjs';
+import { assembleBatch2Validation, copyContractEvidence, packageApplicationName, validateA9Lock, verifyV26CommittedInputs } from '../build-a9-product-v3.mjs';
 import { alpha4Lock, assembleSuite, historicalLock, repositoryRoot, require, sha256, sourceCommit } from './a9-candidate-suite-fixture.mjs';
 
 const original = require('../../../release/win7-product-v3/a9-batch2-fixtures.cjs');
@@ -25,9 +26,61 @@ const HISTORICAL_SUITE = {
   'validation/a9-batch2-desktop-controller.ps1': '15fc17c9c7cb5a2bf15430a0dbdb6d69cebda53e26b5fb12e89847164ea6e6e0',
   'validation/a9-batch2-driver.cjs': '2097bb2b4e32e8d6eae57d20ac5e189f1f348374eb124b995c6b2bc408689bf9',
 };
+const HISTORICAL_INPUT_PATHS = [
+  'release/win7-product-v3/A9_BATCH2_WIN7_VALIDATION.md',
+  'release/win7-product-v3/RUN_A9_BATCH2_INTEGRITY.cmd',
+  'release/win7-product-v3/RUN_A9_BATCH2_SMOKE.cmd',
+  'release/win7-product-v3/RUN_A9_BATCH2_REPORT_VERIFY.cmd',
+  'release/win7-product-v3/a9-batch2-package-integrity.cjs',
+  'release/win7-product-v3/a9-batch2-report.cjs',
+  'release/win7-product-v3/a9-batch2-smoke.cjs',
+  'release/win7-product-v3/a9-batch2-fixtures.cjs',
+  'release/win7-product-v3/a9-batch2-desktop-request.cjs',
+  'release/win7-product-v3/a9-batch2-desktop-controller.ps1',
+  'release/win7-product-v3/a9-batch2-input-lock.json',
+  'src/shell/tests/product/a9-batch2-driver-entry.cjs',
+  'docs/prds/WIN7_TRUSTED_CODING_AGENT_REQUIREMENTS_V1.md',
+  'docs/tasks/A9_TRUSTED_AGENT_RUNTIME.md',
+  'docs/tasks/A9_09_D013_TRUSTED_SHELL_PROFILE.md',
+  'docs/status/a9-01-to-a9-06-developer-gates-20260823.json',
+  'docs/tasks/A9_43_ALPHA3_WIN7_56_RELEASE.md',
+  'docs/tasks/A9_39_ALPHA2_FINAL_CANDIDATE.md',
+  'docs/tasks/A9_30_SHELL_STREAMING.md',
+  'docs/tasks/A9_31_BACKGROUND_PROCESS_TOOLS.md',
+  'docs/tasks/A9_32_EXPLICIT_TASK_CONTINUE.md',
+  'docs/tasks/A9_33_BATCH_2_WIN7_ACCEPTANCE.md',
+  'docs/plans/A9_BATCH_2_INCREMENTAL_VALIDATION.md',
+  'docs/plans/A9_BATCH_2_ACCEPTANCE_COVERAGE.md',
+];
+
+function assembleHistoricalSuite(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'win7-coding-agent-a943-hist-'));
+  t.after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+    assert.equal(fs.existsSync(root), false, 'test-owned historical root removed');
+  });
+  const sourceRoot = path.join(root, 'source');
+  const stage = path.join(root, '中文 空格 candidate');
+  for (const relPath of HISTORICAL_INPUT_PATHS) {
+    const bytes = execFileSync('git', ['show', `${sourceCommit}:${relPath}`], { cwd: repositoryRoot, maxBuffer: 16 * 1024 * 1024 });
+    const destination = path.join(sourceRoot, relPath);
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.writeFileSync(destination, bytes);
+  }
+  const profile = validateA9Lock(historicalLock);
+  assembleBatch2Validation(sourceRoot, stage, sourceCommit, historicalLock, profile);
+  fs.copyFileSync(path.join(sourceRoot, 'release/win7-product-v3', profile.lockFile), path.join(stage, profile.lockFile));
+  copyContractEvidence(sourceRoot, stage, profile);
+  return {
+    sourceRoot,
+    stage,
+    profile,
+    kit: JSON.parse(fs.readFileSync(path.join(stage, profile.kitFile), 'utf8')),
+  };
+}
 
 test('historical Profile and kit serialize exactly as the original WIN7-56 producer', (t) => {
-  const suite = assembleSuite(t, historicalLock);
+  const suite = assembleHistoricalSuite(t);
   const producerPath = 'scripts/release/build-a9-product-v3.mjs';
   const previous = execFileSync('git', ['show', `${sourceCommit}:${producerPath}`], { cwd: repositoryRoot, encoding: 'utf8' });
   const current = fs.readFileSync(path.join(repositoryRoot, producerPath), 'utf8');
@@ -38,19 +91,19 @@ test('historical Profile and kit serialize exactly as the original WIN7-56 produ
   const oldKitFunction = previous.slice(previous.indexOf('function createBatch2ValidationKit('), previous.indexOf('\nfunction createWin42ValidationKit('));
   const context = { loadBatch2Fixtures: () => original };
   vm.runInNewContext(`${oldKitFunction}\nthis.makeKit = createBatch2ValidationKit;`, context, { timeout: 1000 });
-  const oldKit = context.makeKit(repositoryRoot, sourceCommit, historicalLock, suite.profile, suite.kit.suite_sha256);
+  const oldKit = context.makeKit(suite.sourceRoot, sourceCommit, historicalLock, suite.profile, suite.kit.suite_sha256);
   assert.deepEqual(fs.readFileSync(path.join(suite.stage, suite.profile.kitFile)), Buffer.from(`${JSON.stringify(oldKit, null, 2)}\n`));
 });
 
 test('WIN7-56 generated CONTRACT and all 11 suite files retain their frozen bytes', (t) => {
-  const suite = assembleSuite(t, historicalLock);
+  const suite = assembleHistoricalSuite(t);
   assert.deepEqual(createCandidateContract(candidateIdentity(historicalLock.lock_id, suite.profile)), original.CONTRACT);
   assert.deepEqual(Object.keys(suite.kit.suite_sha256).sort(), Object.keys(HISTORICAL_SUITE).sort());
   for (const [name, expected] of Object.entries(HISTORICAL_SUITE)) {
     const emitted = fs.readFileSync(path.join(suite.stage, name));
     const source = name.endsWith('a9-batch2-driver.cjs') ? 'src/shell/tests/product/a9-batch2-driver-entry.cjs'
       : `release/win7-product-v3/${path.basename(name)}`;
-    assert.deepEqual(emitted, fs.readFileSync(path.join(repositoryRoot, source)), name);
+    assert.deepEqual(emitted, fs.readFileSync(path.join(suite.sourceRoot, source)), name);
     assert.equal(sha256(emitted), expected, name);
     assert.equal(suite.kit.suite_sha256[name], expected, name);
   }

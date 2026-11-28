@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新于 2026-11-25 UTC。当前开发工作区 main；本页只保留当前有效基准、进行中的工作与未签发/已知限制声明，已结算历史交付记录迁入 [STATUS_LOG](STATUS_LOG.md#2026-11-17-自-status-迁入的已结算历史交付记录adr-0340)（ADR-0340）。
+更新于 2026-11-28 UTC。当前开发工作区 main；本页只保留当前有效基准、进行中的工作与未签发/已知限制声明，已结算历史交付记录迁入 [STATUS_LOG](STATUS_LOG.md#2026-11-17-自-status-迁入的已结算历史交付记录adr-0340)（ADR-0340）。
 
 ## 产品与可试用结果
 
@@ -12,7 +12,9 @@
 
 ## 当前交付、进行中的工作与授权
 
-- [A9-77 运行中补充本轮](tasks/A9_77_IN_TURN_STEERING.md) 在 `dev/a9-turn-steering` 达到 `A9_77_DEVELOPER_VERIFIED`。3 项 P1 与 1 项 P2 已修复，5 个原反例、开发机日常回归及 Electron 同轮补充通过。证据绑定 `f2ee0f7a…` 加本地差异，Win7 为 `NOT_PERFORMED`。独立复审遗留的 2 项 P2 已在云端修复，见 [ADR-0369](DECISIONS.md#adr-0369-a9-77-补充接收计量的持久化与草稿消费)。第二轮复审遗留的只读查看期间回执 P2 已在 `dev/a9-turn-steering-r2` 修复，待独立复审。
+- [A9-76 Alpha.11 正式验收与发布](tasks/A9_76_ALPHA11_RELEASE.md) 在 `release/a9-alpha11`（`4a523ac5…`）保留独立候选构建线（不含 A9-77），工具、扫描与守卫修复已并入 `main`。r9 已结束；Win7 `DEV_CHANNEL` run `f0b65273…` 为 `HALTED`；p10 证据扫描器已完成开发机修复与隔离验证；通道 r2 期限至 `2026-11-30T00:00:00Z` 与目标 `192.168.1.4` 见 [ADR-0370](DECISIONS.md#adr-0370-win7-开发通道-r2-期限续期至-2026-11-30-及-a9-76-预演授权) 与 [ADR-0371](DECISIONS.md#adr-0371-win7-总控局域网目标地址更新为-19216814)。正式门 A 前仍须处理 `authority.cjs:280` 解锁与 PS2 观察器实测。Win7 复验、正式门 A/B 与发布均为 `NOT_PERFORMED`。
+
+- [A9-77 运行中补充本轮](tasks/A9_77_IN_TURN_STEERING.md) 已完成两轮云端 P2 修复并取得 GPT‑6.2 Sol XHigh 独立复审 `PASS`（绑定提交 `2699980a…`），经 Claude Opus 5.5 High 合并前审查与开发机验证后并入 `main`（私有 Staging）。适用合同见 [ADR-0367](DECISIONS.md#adr-0367-同轮补充的轮次绑定与重新规划) ～ [ADR-0369](DECISIONS.md#adr-0369-a9-77-补充接收计量的持久化与草稿消费)。Win7 实机、正式门 A/B 与公开推送均为 `NOT_PERFORMED`。
 
 - [Staging State 与 Shell 修复合入](tasks/README.md#当前工作与待批准任务) 基于私有主线 `9c7d1ad3…`，移植 `95055739…` 的 State/Shell 修复与对应测试。内容涵盖损坏元数据、Provider 入场、目录改名和锁续期诊断。Linux 开发机的同源码组合通过 State 定向回归 331 项、Shell 定向回归 87 项。Windows 夹具沿用主线 `76d8327a…`。本组合的 Win7 实机验证为 `NOT_PERFORMED`，PID 复用导致的锁接管仍为 `BLOCKED`。见 [ADR-0364](DECISIONS.md#adr-0364-staging-state-与-shell-修复合入)。
 

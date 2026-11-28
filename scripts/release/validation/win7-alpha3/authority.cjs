@@ -277,6 +277,7 @@ function validateFormal(options) {
   assertBoundPath(options.executionBindingPath, payload.execution_binding.path, 'GATE_A_EXECUTION_BINDING_PATH_MISMATCH');
   if (sha256(bindingBytes) !== payload.execution_binding.sha256) reject('GATE_A_EXECUTION_BINDING_SHA256_MISMATCH');
   const binding = validateExecutionBinding(parseJson(bindingBytes, 'EXECUTION_BINDING_JSON_INVALID'));
+  // Intentional Gate-A guard: DEV_CHANNEL rehearsal permits WIN7_65_EXECUTION_BINDING, while formal Gate A stays locked to WIN7_56 until separately authorized.
   if (binding.kind !== EXECUTION_KIND) reject('EXECUTION_BINDING_KIND');
   if (binding.evidence_class !== EVIDENCE_CLASSES.FORMAL_GATE_A_EXECUTION) reject('FORMAL_EXECUTION_BINDING_CLASS');
   if (binding.run_id !== payload.run_id) reject('FORMAL_RUN_ID_MISMATCH');

@@ -3,7 +3,7 @@
 ```text
 Status: APPROVED_FOR_IMPLEMENTATION
 Task Type: PRODUCT_EXPERIENCE
-Target Branch: dev/a9-turn-steering
+Target Branch: main (merged from dev/a9-turn-steering -> dev/a9-turn-steering-r2 @ 2699980a76bc48f777d48f4a8a72df6c25aa590c)
 Source Baseline: f2ee0f7a08517495d687d42442e359592bfdbeac
 Phase-Gate: A9_77_DEVELOPER_VERIFIED
 Win7-Validation: NOT_PERFORMED
@@ -107,3 +107,7 @@ GPT‑6.2 Sol 对 `82d77d2a…` 的独立复审结论为开发机 FAIL，P0 与 
 | `green-review-probe.log` | 复审探针 35 项通过 | `decc8f0643313613c13d92f927efcd0a41c70d8b63d652d5e2b64176c5d5514a` |
 | `green-verify-shell.log` | 静态门、编译、lint 与四个指定文件 203 项通过 | `c18c07d34e507bf55a5bd11d075a26d30b506e92faf9aba52a23ec719a87006d` |
 | `green-shell-draft-related.log` | 18 个文件 1094 项通过 | `68f464d148c10864fdb693baf39edc00867928bc60351fa1d77b2666ce0bd295` |
+
+### 独立复审闭环与合入
+
+GPT‑6.2 Sol XHigh 对 `2699980a76bc48f777d48f4a8a72df6c25aa590c` 的第二轮独立只读复审结论为开发机 **PASS**（P0 0 项，P1 0 项，P2 0 项）：复验了父提交 `82d77d2a…` 上只读查看期间回执未清空保存的反例及本轮所有退出路径（返回按钮、点击执行行、从 D 直切同工作区 B、跨工作区切换、作用域变化与失败/未知回执边界），四个指定 Shell 文件 203/203 通过；P2-1 额度与原三项 P1 由同字节 `a9-persistence.ts`、`a9-agent-runtime.js` 的第一轮直接探针及本轮 Shell 回归共同覆盖。随后经 Claude Opus 5.5 High 合并前审查与开发机 7 模块验证并入 `main`（私有 Staging）。Win7 实机、打包、正式门 A/B 与公开推送均为 `NOT_PERFORMED`。

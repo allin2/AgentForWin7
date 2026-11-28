@@ -5912,3 +5912,15 @@ Claude P2-1、P2-3 已补测试，P2-4 已修复；P2-2 按裁决保留为 K7。
 - State 写入时按计量检查每轮 8000 和每任务 16000 字符。计量缺失、非整数、小于脱敏文本长度或超过 8000 时报告 `A9_STEERING_METERING_INVALID`。显式继续和重启问询按恢复事实中的 `appliedSteeringChars` 扣减任务余量，不再按脱敏文本长度重算。未应用的补充不进入轮次记录，不计入后续轮次。
 - 旧记录兼容：ADR-0368 的 `schemaVersion: 1` 记录和仅存于审计事件的旧记录无法还原接收计量。恢复时照常带入其脱敏文本，`appliedSteeringChars` 为 `null`，不按文本长度推算。该任务后续不再接受补充，Shell 返回 `A9_STEERING_LIMIT`，State 写入返回 `A9_STEERING_METERING_UNKNOWN`。
 - Renderer 按工作区和会话记录本次发送的草稿版本。成功回执只在该会话可见、且草稿自发送后未被编辑时清空并保存空草稿。回执到达时不在原会话，就在再次载入原会话草稿时消费。发送后的任何输入，包括重新输入相同文字，都视为新版本并保留。失败或结果未知时保留原草稿。IPC 9 动作与载荷不变。
+
+## ADR-0370 Win7 开发通道 r2 期限续期至 2026-11-30 及 A9-76 预演授权
+
+- 状态：Accepted（2026-11-28 UTC，负责人批准将 r2 写入口期限延至 `2026-11-30T00:00:00Z`，仅限 A9-76 预演使用）。
+- 决定：将 [ENGINEERING_03](tasks/ENGINEERING_03_WIN7_DEV_CHANNEL.md) §10.2 常设授权 r2 的工具内置写入口截止时间由 `2026-11-28T00:00:00Z` 延长至 `2026-11-30T00:00:00Z`（同步涵盖 `scripts/win7-dev/win7-dev.mjs`、`remote/common.ps1`、`controller/local-entry.cjs`、`controller/run-rehearsal.cjs`、`controller/run-admin.ps1` 与 `scripts/win7-dev/README.md`）。
+- 边界：该续期及 `a976-rehearsal` 的 120 分钟预演窗口、37 GB 开发根上限、对未活动 `a9staging-real` 锁的单次交接与最多 24 次产品真实模型请求仅限 A9-76 Alpha.11 `DEV_CHANNEL` 预演使用，到期（`2026-11-30T00:00:00Z`）自动失效；不延长正式门 A/B、不授权公开推送与发版。
+
+## ADR-0371 Win7 总控局域网目标地址更新为 192.168.1.4
+
+- 状态：Accepted（2026-11-28 UTC，负责人确认 `192.168.1.4` 为当前批准的 Win7 目标地址）。
+- 决定：更新 ADR-0284 的单一局域网地址限制，批准总控在 `DEV_CHANNEL` 与 `FORMAL_GATE_A_EXECUTION` 路径同时允许直连 `192.168.1.4`（连同原 `192.168.1.9`，见 `scripts/release/validation/win7-alpha3/controller/run-context.cjs`、`admin-input.ps1`、`run-admin.ps1` 与 `run-rehearsal.cjs`）。
+- 边界：严格 SSH 主机键校验、`Win7 SP1 x64 build 7601` 实测、机器名/SID/Session 与 non-reparse 等 fail-closed 身份校验不变；R1 误连非 Win7 SP1 x64 目标时仍立即中止。

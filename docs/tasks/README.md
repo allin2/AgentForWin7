@@ -8,7 +8,7 @@
 任务书路径保持稳定，不通过移动文件表达生命周期。
 
 本轮 A9-76 Alpha.11 正式验收与发布 为 `APPROVED_FOR_IMPLEMENTATION`。负责人明确选择正式验收。
-实际分支 `release/a9-alpha11`，发布基线 `f2ee0f7a…`。范围为版本打包、同包全阶段 Win7 预演、双干净构建、冻结、独立审核、正式门 A/B 和同字节发布。
+实际分支 `release/a9-alpha11`（保留在 Staging 隔离 Alpha.11 候选构建，`4a523ac5…` 起不含 A9-77；工具与守卫修复已并入 `main`），发布基线 `f2ee0f7a…`。范围为版本打包、同包全阶段 Win7 预演、双干净构建、冻结、独立审核、正式门 A/B 和同字节发布。
 沿用已锁定原生输入与现有权限边界。目标窗口、容量例外与模型预算按对应授权执行。门 A/B 与准确产物发布保持逐次签发。
 
 负责人批准 R14 `p07-safe` 观察器本地修复，状态为 `APPROVED_FOR_IMPLEMENTATION`。实际分支 `release/a9-alpha11`，基线 `8309a6d9…`。
@@ -19,8 +19,8 @@
 范围为在现有首败记录加入固定原因码。沿用回查顺序、拒绝、故障闭锁和证据回收判据。验证使用 PowerShell 拒绝反例和健康对照，并运行控制器回归。实机诊断使用另行批准的窗口。
 负责人同意以 `A37-01` 和 `A38-03` 的真实 Electron 驱动作为定向诊断样本。范围包括独立 `DEV_CHANNEL` 启动材料和本地核验，沿用现有包、进程身份校验及退出判据。开发机验证覆盖包闭包、隔离目录、回环模型夹具、范围拒绝和管理脚本解析。实机派发及收尾绑定单独批准的窗口和 run。
 负责人回复「就做这个」，批准 A9-77 运行中补充本轮（`APPROVED_FOR_IMPLEMENTATION`）。
-在 `dev/a9-turn-steering` 从 `f2ee0f7a…` 实现同轮重排后续步骤、待生效与已生效提示及必要回归。
-审批、问询、取消、工作区单写与验收边界见任务书和 ADR-0367。
+原在 `dev/a9-turn-steering`（`099109b5…`）从 `f2ee0f7a…` 实施，经云端两轮 P2 修复与 GPT‑6.2 Sol XHigh 独立复审 `PASS`（最终提交 `2699980a…`）后已并入 `main`；临时开发分支随后清理。
+审批、问询、取消、工作区单写与验收边界见任务书和 ADR-0367～0369。
 
 本轮 State/Shell 修复合入私有 Staging（负责人指令“按照建议直接推进”）为 `APPROVED_FOR_IMPLEMENTATION`。
 实际分支 `box/staging-state-shell-integration`，基线 `9c7d1ad3…`。移植 `95055739…` 相对 `c6ce8d68…` 的六个 State/Shell 源码和测试文件，并登记 [ADR-0364](../DECISIONS.md#adr-0364-staging-state-与-shell-修复合入)。沿用主线的 Workspace 修复 `76d8327a…`。

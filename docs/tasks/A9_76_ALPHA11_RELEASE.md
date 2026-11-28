@@ -64,3 +64,10 @@ Win7 实机 `DEV_CHANNEL` run `f0b65273-4b70-419e-8e30-5e586854249e` 保持 `HAL
 
 扫描器和本任务书随 Alpha.11 ZIP 装配。后续使用固定版本时需要新源码提交、新 ZIP、manifest、kit 和新 run 绑定。
 候选外执行工具的逐文件哈希已核对，执行工具清单仍须按新包 `source_commit` 生成。开发构建、修复版 Win7 复验、正式门 A/B 和发布为 `NOT_PERFORMED`。
+
+## 6. 门 A 前待办与合入边界
+
+1. **分支隔离**：Staging 远端保留 `release/a9-alpha11`（当前基准 `4a523ac5…`）。Alpha.11（`WIN7-65`）候选构建沿该发布分支推进，不含已并入 `main` 的 A9-77 功能变更；`main` 同时整合 A9-76 准备工具修复与 A9-77。
+2. **正式门 A 解锁**：[authority.cjs](../../scripts/release/validation/win7-alpha3/authority.cjs#L280) 的 `validateFormal` 当前刻意仍锁定为 `WIN7_56_EXECUTION_BINDING`（仅 `DEV_CHANNEL` 放行 `WIN7_65_EXECUTION_BINDING`）。进入正式门 A 前须按独立授权放行 `WIN7_65_EXECUTION_BINDING` 并重新生成执行工具清单。
+3. **Win7 写入者观察器测试**：[writer-registry.test.ps1](../../scripts/release/validation/win7-alpha3/controller/test/writer-registry.test.ps1) 当前包含 `$PSScriptRoot` 与 `ConvertFrom-Json`（PS 3+ 语法），在 Linux 宿主未执行且无法直接在 Win7 PowerShell 2.0 原样运行；预演或门 A 前须在 Win7 / 兼容 PS2 条件下完成对应观测器实测补证。
+4. **续期与地址决策**：开发通道 r2 期限续期至 `2026-11-30T00:00:00Z` 与局域网目标 `192.168.1.4` 已由 [ADR-0370](../DECISIONS.md#adr-0370-win7-开发通道-r2-期限续期至-2026-11-30-及-a9-76-预演授权) 与 [ADR-0371](../DECISIONS.md#adr-0371-win7-总控局域网目标地址更新为-19216814) 追认；历史 `WIN7-56` 冻结字节守卫已改为按 `7e45ee5c…` 历史输入校验以解耦主线演进。
