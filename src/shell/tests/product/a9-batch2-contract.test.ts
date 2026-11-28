@@ -3339,7 +3339,7 @@ describe('A9-33 batch-2 smoke pieces', () => {
       const code = slice(rendererSource, 'function defaultModeKey(', 'function canApplyDefaultMode(')
         + slice(rendererSource, 'function canSubmit()', '// ADR-0114 事件数据层');
       const box: any = {
-        state: { snapshot, running, queueUpdates: new Set(), defaultModePending: new Set() },
+        state: { snapshot, running, queueUpdates: new Set(), steeringUpdates: new Set(), defaultModePending: new Set() },
         SUPPORTED_MODES: new Set(['full_access', 'read_only']), el: node,
         text: (id: string, value: any) => { node(id).textContent = String(value); }, runtimeDiagnostic: () => 'diagnostic',
       };

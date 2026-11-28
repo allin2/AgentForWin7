@@ -32,8 +32,9 @@ async function parent() {
     const tool = prompt.endsWith('-ASK') ? { name: 'ask_user', arguments: JSON.stringify({ prompt: `确认 ${prompt}` }) }
       : prompt.endsWith('-SHELL') ? { name: 'shell', arguments: JSON.stringify({ command: `printf '%s' '${prompt}' > shell-result.txt; pwd` }) }
       : prompt === 'A9-71-B-READ' ? { name: 'read', arguments: '{"path":"note.txt"}' }
-      : { name: 'write', arguments: JSON.stringify({ path: 'result.txt', content: prompt }) };
-    const tools = prompt === 'A9-71-B-WRITE' ? [{ name: 'read', arguments: '{"path":"result.txt"}' }, tool] : [tool];
+      : { name: 'write', arguments: JSON.stringify({ path: prompt === 'A9-77-OLD' ? 'keep.txt' : 'result.txt', content: prompt }) };
+    const tools = prompt === 'A9-71-B-WRITE' ? [{ name: 'read', arguments: '{"path":"result.txt"}' }, tool]
+      : prompt.includes('A9-77-NEW') ? [{ name: 'update_plan', arguments: '{"plan":"按新要求写入结果"}' }, tool] : [tool];
     send(res, { tool_calls: tools.map((fn, index) => ({ index, id: `call-${prompt}-${index}`, function: fn })) }, 'tool_calls');
   };
   const server = http.createServer((req, res) => {
@@ -55,6 +56,11 @@ async function parent() {
         const lastUser = data.messages.map(item => item.role).lastIndexOf('user');
         const tool = data.messages.slice(lastUser + 1).find(item => item.role === 'tool');
         if (tool) {
+          if (prompt === 'A9-77-OLD') {
+            held.set('A9-77-OLD-NEXT', res);
+            res.once('close', () => { if (held.get('A9-77-OLD-NEXT') === res) held.delete('A9-77-OLD-NEXT'); });
+            return;
+          }
           if (prompt.endsWith('-ASK')) {
             held.set(prompt + '-ANSWER', res);
             res.once('close', () => { if (held.get(prompt + '-ANSWER') === res) held.delete(prompt + '-ANSWER'); });
@@ -71,7 +77,8 @@ async function parent() {
   try {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const fixture = `http://127.0.0.1:${server.address().port}`;
-    const phases = arg('same-workspace') ? ['same-workspace'] : arg('geometry-only') ? ['geometry'] : ['first', 'restart'];
+    const phases = arg('steering-only') ? ['steering']
+      : arg('same-workspace') ? ['same-workspace'] : arg('geometry-only') ? ['geometry'] : ['first', 'restart'];
     for (const phase of phases) {
       const env = { ...process.env, WIN7AGENT_A9_DATAROOT: path.join(temporary, 'data'), WIN7AGENT_A9_ELECTRON_SQLITE: native };
       for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'WIN7AGENT_A9_WORKSPACE', 'WIN7AGENT_PORTABLE']) delete env[key];
@@ -86,7 +93,10 @@ async function parent() {
       const detail = JSON.parse(fs.readFileSync(path.join(out, phase + '.json'), 'utf8'));
       report.phases.push({ phase, ...result, detail }); assert.strictEqual(result.code, 0, detail.error); assert.strictEqual(detail.status, 'PASS', detail.error);
     }
-    if (arg('same-workspace')) {
+    if (arg('steering-only')) {
+      assert(fs.readFileSync(path.join(a, 'result.txt'), 'utf8').includes('A9-77-NEW'));
+      assert.strictEqual(fs.readFileSync(path.join(a, 'keep.txt'), 'utf8'), 'A9-77-OLD');
+    } else if (arg('same-workspace')) {
       assert.strictEqual(fs.readFileSync(path.join(a, 'result.txt'), 'utf8'), 'A9-71-A-WRITE');
     } else if (!arg('geometry-only')) {
     assert.strictEqual(fs.readFileSync(path.join(b, 'result.txt'), 'utf8'), 'B-WRITE');
@@ -103,6 +113,11 @@ async function parent() {
       assert.strictEqual(report.sqlite.integrity, 'ok'); assert(report.sqlite.active.every(count => count === 0)); assert.strictEqual(report.sqlite.locks, 0);
     } finally { db.close(); }
     report.sourceFiles = ['main.js', 'preload.js', 'a9-product-ipc.js', 'a9-workspace-registry.js', 'a9-agent-runtime.js', 'renderer/a9-workbench.js', 'renderer/workbench.html', 'renderer/a9-workbench.css'].map(file => ({ file, sha256: sha(path.join(product, file)) }));
+    if (arg('steering-only')) {
+      for (const file of ['../../core/dist/a9-agent-loop.js', '../../state/dist/a9-persistence.js']) {
+        report.sourceFiles.push({ file, sha256: sha(path.resolve(product, file)) });
+      }
+    }
     report.status = 'PASS';
   } catch (error) { report.status = 'FAIL'; report.error = error.stack; }
   finally {
@@ -214,6 +229,49 @@ async function child() {
       await evaluate(() => { document.querySelector('input[name="a9-mode-choice"][value="read_only"]').checked = true; document.getElementById('a9-mode-apply').click(); });
       await until(async () => (await snapshot()).mode === 'read_only', 'geometry mode');
       await check('responsive_directory_and_composer', responsive);
+    } else if (phase === 'steering') {
+      await evaluate(url => {
+        document.querySelector('input[name="a9-mode-choice"][value="full_access"]').checked = true;
+        document.getElementById('a9-mode-apply').click();
+        document.getElementById('a9-provider-url').value = url + '/v1';
+        document.getElementById('a9-provider-model').value = 'local-a977';
+        document.getElementById('a9-provider-apply').click();
+      }, fixture);
+      await until(async () => (await snapshot()).provider.probe?.classification === 'tool_calling', 'provider configured');
+      await refresh();
+      await check('same_turn_supplement_from_composer', async () => {
+        await submit('A9-77-OLD');
+        await control('/release?prompt=A9-77-OLD');
+        await until(async () => (await control('/facts')).held.includes('A9-77-OLD-NEXT'), 'first old-plan write completed');
+        const { activeTurnId } = (await snapshot()).steering;
+        assert(activeTurnId);
+        win.setMinimumSize(500, 400);
+        win.setContentSize(780, 620);
+        await until(() => evaluate(() => innerWidth === 780 && innerHeight === 620), 'narrow viewport');
+        await input('A9-77-NEW');
+        await until(() => evaluate(() => {
+          const button = document.getElementById('steer-task');
+          const rect = button.getBoundingClientRect();
+          return !button.hidden && !button.disabled && button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        }), 'supplement enabled');
+        await click('steer-task');
+        await until(() => evaluate(() => document.getElementById('steering-status').textContent === '补充待生效'), 'pending UI');
+        await control('/release?prompt=A9-77-OLD-NEXT');
+        let revisedPrompt;
+        await until(async () => {
+          revisedPrompt = (await control('/facts')).held.find(prompt => prompt.includes('A9-77-NEW'));
+          return Boolean(revisedPrompt);
+        }, 'revised model request');
+        assert(!fs.existsSync(path.join(temporary, 'A 中文', 'result.txt')), 'obsolete write was dispatched');
+        await until(() => evaluate(() => document.getElementById('steering-status').textContent.includes('第 3 步生效')), 'applied UI');
+        assert.strictEqual((await snapshot()).steering.activeTurnId, activeTurnId);
+        await control('/release?prompt=' + encodeURIComponent(revisedPrompt));
+        await until(async () => ['completed', 'completed_with_warnings'].includes((await snapshot()).agentStatus), 'same turn fulfilled');
+        const s = await snapshot();
+        assert.strictEqual(s.timeline.filter(event => event.type === 'turn_started').length, 1);
+        await until(() => evaluate(() => document.body.textContent.includes('按新要求写入结果')), 'revised plan visible');
+        return { turnId: activeTurnId, step: s.steering.step, documentScrollWidth: await evaluate(() => document.documentElement.scrollWidth) };
+      });
     } else if (phase === 'same-workspace') {
       const selectConversation = async id => {
         await evaluate(value => {

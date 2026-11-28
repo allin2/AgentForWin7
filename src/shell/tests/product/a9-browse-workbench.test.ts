@@ -762,3 +762,294 @@ describe('A9-57 read-only browsing while the execution conversation runs', () =>
     expect(view.writes()).toEqual([]);
   });
 });
+
+// A9-77 P2-2: the full product Renderer with a scoped preload double. The fixture
+// controls when the supplement receipt arrives; drafts are stored per scope.
+describe('A9-77 supplement receipts consume only their own draft version', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => { jest.clearAllTimers(); jest.useRealTimers(); });
+
+  function steeringView(drafts: Record<string, string>) {
+    const view = workbench();
+    let active = 'conv-a';
+    const build = () => snapshot({
+      scope: { ...scopeA, conversationId: active }, activeConversationId: active,
+      agentStatus: active === 'conv-a' ? 'running' : 'idle',
+      conversationControls: { canActivate: true, canSwitch: false },
+      steering: active === 'conv-a'
+        ? { activeTurnId: 'turn-a', status: 'ready', remainingChars: 8000 }
+        : { activeTurnId: null, status: 'ready', remainingChars: 0 },
+      draft: { text: drafts[active] || '', persistence: 'dpapi' },
+    });
+    view.handlers.snapshot = async () => ({ ok: true, snapshot: build() });
+    // The preload double records the scope with each call; a save lands in that scope only.
+    view.handlers.saveDraft = async (text: string) => {
+      const call = view.calls[view.calls.length - 1];
+      drafts[call.scope.conversationId] = text;
+      return { ok: true, persistence: 'dpapi' };
+    };
+    view.handlers.activateConversation = async (id: string) => { active = id; return { ok: true }; };
+    return view;
+  }
+
+  async function type(view: View, value: string) {
+    const prompt = view.node('task-prompt');
+    prompt.value = value;
+    await prompt.fire('input');
+    await jest.advanceTimersByTimeAsync(600);
+    await view.settle();
+  }
+
+  async function send(view: View) {
+    const receipt = deferred<any>();
+    view.handlers.steerTurn = () => receipt.promise;
+    expect(view.node('steer-task').hidden).toBe(false);
+    expect(view.node('steer-task').disabled).toBe(false);
+    const clicked = view.node('steer-task').fire('click');
+    await view.settle();
+    return { receipt, clicked };
+  }
+
+  const steerCalls = (view: View) => view.calls.filter(call => call.method === 'steerTurn')
+    .map(call => [call.scope, call.args]);
+
+  it('does not reload an accepted supplement after switching away before the receipt', async () => {
+    const drafts: Record<string, string> = { 'conv-b': 'B 的草稿' };
+    const view = steeringView(drafts);
+    await view.ready();
+    // Send before the 450 ms debounce fires; the switch-time save then persists A's draft.
+    const prompt = view.node('task-prompt');
+    prompt.value = '  只改 revised.txt  ';
+    await prompt.fire('input');
+    const { receipt, clicked } = await send(view);
+    expect(steerCalls(view)).toEqual([[scopeA, ['turn-a', '只改 revised.txt']]]);
+    expect(drafts['conv-a']).toBeUndefined();
+    await openB(view);
+    expect(view.writes().filter(call => ['saveDraft', 'activateConversation'].includes(call.method))
+      .map(call => [call.method, call.scope.conversationId, call.args[0]]).slice(0, 2))
+      .toEqual([['saveDraft', 'conv-a', '  只改 revised.txt  '], ['activateConversation', 'conv-a', 'conv-b']]);
+    await jest.advanceTimersByTimeAsync(1500);
+    expect(drafts['conv-a']).toBe('  只改 revised.txt  ');
+    expect(view.node('task-prompt').value).toBe('B 的草稿');
+    receipt.resolve({ ok: true });
+    await clicked;
+    await view.settle();
+    expect(view.node('task-prompt').value).toBe('B 的草稿');
+    await openB(view, 'conv-a');
+    expect(view.node('task-prompt').value).toBe('');
+    expect(drafts).toEqual({ 'conv-a': '', 'conv-b': 'B 的草稿' });
+  });
+
+  it('keeps an edit made after sending, including the same text retyped', async () => {
+    const drafts: Record<string, string> = {};
+    const view = steeringView(drafts);
+    await view.ready();
+    await type(view, '同一句补充');
+    const { receipt, clicked } = await send(view);
+    await type(view, '');
+    await type(view, '同一句补充');
+    receipt.resolve({ ok: true });
+    await clicked;
+    await view.settle();
+    expect(view.node('task-prompt').value).toBe('同一句补充');
+    expect(drafts['conv-a']).toBe('同一句补充');
+  });
+
+  it('keeps a retyped draft after switching away and back', async () => {
+    const drafts: Record<string, string> = { 'conv-b': '另一会话' };
+    const view = steeringView(drafts);
+    await view.ready();
+    await type(view, '补充一');
+    const { receipt, clicked } = await send(view);
+    await type(view, '补充一');
+    await openB(view);
+    receipt.resolve({ ok: true });
+    await clicked;
+    await openB(view, 'conv-a');
+    expect(view.node('task-prompt').value).toBe('补充一');
+    expect(drafts).toEqual({ 'conv-a': '补充一', 'conv-b': '另一会话' });
+  });
+
+  it('leaves the B draft alone even when it matches the text sent from A', async () => {
+    const drafts: Record<string, string> = { 'conv-b': '相同文字' };
+    const view = steeringView(drafts);
+    await view.ready();
+    await type(view, '相同文字');
+    const { receipt, clicked } = await send(view);
+    await openB(view);
+    receipt.resolve({ ok: true });
+    await clicked;
+    await view.settle();
+    await jest.advanceTimersByTimeAsync(1500);
+    expect(view.node('task-prompt').value).toBe('相同文字');
+    expect(drafts['conv-b']).toBe('相同文字');
+    expect(view.calls.filter(call => call.method === 'saveDraft' && call.scope.conversationId === 'conv-b'
+      && call.args[0] === '')).toEqual([]);
+  });
+
+  it.each([
+    ['rejected', (receipt: any) => receipt.resolve({ ok: false, error: { code: 'A9_STEERING_LIMIT', message: '超出上限' } })],
+    ['unknown', (receipt: any) => receipt.resolve(Promise.reject(new Error('IPC lost')))],
+  ])('keeps the original draft when the receipt is %s', async (_label, settle) => {
+    const drafts: Record<string, string> = { 'conv-b': 'B' };
+    const view = steeringView(drafts);
+    await view.ready();
+    await type(view, '失败时保留');
+    const { receipt, clicked } = await send(view);
+    await openB(view);
+    settle(receipt);
+    await clicked;
+    await view.settle();
+    expect(view.node('a9-turn-error').textContent).toBe('');
+    await openB(view, 'conv-a');
+    expect(view.node('task-prompt').value).toBe('失败时保留');
+    expect(drafts).toEqual({ 'conv-a': '失败时保留', 'conv-b': 'B' });
+  });
+
+  it('consumes the sent draft when the switch fails before the receipt arrives', async () => {
+    const drafts: Record<string, string> = { 'conv-b': 'B' };
+    const view = steeringView(drafts);
+    await view.ready();
+    await type(view, '切换失败');
+    const { receipt, clicked } = await send(view);
+    view.handlers.activateConversation = async () => ({ ok: false, error: { code: 'A9_CONVERSATION_NOT_FOUND' } });
+    await openB(view);
+    expect(view.node('task-prompt').value).toBe('切换失败');
+    receipt.resolve({ ok: true });
+    await clicked;
+    await view.settle();
+    expect(view.node('task-prompt').value).toBe('');
+    expect(drafts).toEqual({ 'conv-a': '', 'conv-b': 'B' });
+  });
+
+  it('clears the sent draft in place and drops the pending debounce save', async () => {
+    const drafts: Record<string, string> = {};
+    const view = steeringView(drafts);
+    await view.ready();
+    await type(view, '已保存');
+    const prompt = view.node('task-prompt');
+    prompt.value = '立即发送';
+    await prompt.fire('input');
+    const { receipt, clicked } = await send(view);
+    receipt.resolve({ ok: true });
+    await clicked;
+    await jest.advanceTimersByTimeAsync(1500);
+    await view.settle();
+    expect(prompt.value).toBe('');
+    expect(drafts['conv-a']).toBe('');
+    expect(view.calls.filter(call => call.method === 'saveDraft').map(call => call.args[0]).slice(-1)).toEqual(['']);
+  });
+  describe('a receipt that arrives during read-only browsing', () => {
+    // Exactly the user's saved A draft is sent, then archived D is opened read-only.
+    async function sendThenBrowse(drafts: Record<string, string>, sent: string) {
+      const view = steeringView(drafts);
+      await view.ready();
+      await type(view, sent);
+      expect(drafts['conv-a']).toBe(sent);
+      const { receipt, clicked } = await send(view);
+      expect(steerCalls(view)).toEqual([[scopeA, ['turn-a', sent]]]);
+      await openB(view, 'conv-d');
+      expect(browsing(view)).toBe(true);
+      const writesBefore = view.writes().length;
+      return { view, receipt, clicked, writesDuringBrowse: () => view.writes().slice(writesBefore) };
+    }
+
+    async function reload(drafts: Record<string, string>) {
+      const reloaded = steeringView(drafts);
+      await reloaded.ready();
+      return reloaded.node('task-prompt').value;
+    }
+
+    const saves = (view: View) => view.calls.filter(call => call.method === 'saveDraft')
+      .map(call => [call.scope.conversationId, call.args[0]]);
+
+    it.each([
+      ['the return button', (view: View) => view.node('browse-return').fire('click')],
+      ['the execution row', (view: View) => view.row('conv-a').fire('click')],
+    ])('writes nothing while browsing and consumes the sent draft on return through %s', async (_label, leave) => {
+      const sent = '已保存的原补充';
+      const drafts: Record<string, string> = { 'conv-b': 'B 的草稿' };
+      const { view, receipt, clicked, writesDuringBrowse } = await sendThenBrowse(drafts, sent);
+      receipt.resolve({ ok: true });
+      await clicked;
+      await jest.advanceTimersByTimeAsync(1500);
+      await view.settle();
+      // A9-57: the receipt changes nothing while D is shown read-only.
+      expect(writesDuringBrowse()).toEqual([]);
+      expect(view.node('task-prompt').value).toBe(sent);
+      expect(drafts['conv-a']).toBe(sent);
+      const before = saves(view).length;
+      await leave(view);
+      await view.settle();
+      expect(browsing(view)).toBe(false);
+      expect(saves(view).slice(before)).toEqual([['conv-a', '']]);
+      expect(view.node('task-prompt').value).toBe('');
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(drafts).toEqual({ 'conv-a': '', 'conv-b': 'B 的草稿' });
+      expect(await reload(drafts)).toBe('');
+    });
+
+    it.each([
+      ['rejected', (receipt: any) => receipt.resolve({ ok: false, error: { code: 'A9_STEERING_LIMIT', message: '超出上限' } })],
+      ['unknown', (receipt: any) => receipt.resolve(Promise.reject(new Error('IPC lost')))],
+    ])('keeps the draft after return when the receipt is %s', async (_label, settle) => {
+      const drafts: Record<string, string> = { 'conv-b': 'B 的草稿' };
+      const { view, receipt, clicked, writesDuringBrowse } = await sendThenBrowse(drafts, '失败时保留');
+      settle(receipt);
+      await clicked;
+      await view.settle();
+      expect(writesDuringBrowse()).toEqual([]);
+      await view.node('browse-return').fire('click');
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(view.node('task-prompt').value).toBe('失败时保留');
+      expect(saves(view).filter(([, text]) => text === '')).toEqual([]);
+      expect(drafts).toEqual({ 'conv-a': '失败时保留', 'conv-b': 'B 的草稿' });
+      expect(await reload(drafts)).toBe('失败时保留');
+    });
+
+    it('consumes the sent draft in its own scope before a cross-workspace activation leaves browsing', async () => {
+      const drafts: Record<string, string> = {};
+      const { view, receipt, clicked, writesDuringBrowse } = await sendThenBrowse(drafts, '跨工作区前已发送');
+      receipt.resolve({ ok: true });
+      await clicked;
+      await view.settle();
+      expect(writesDuringBrowse()).toEqual([]);
+      view.handlers.activateWorkspace = async () => ({ ok: true });
+      await view.row('conv-x').fire('click');
+      await view.settle();
+      expect(browsing(view)).toBe(false);
+      // Every save before the activation goes to A's own scope and holds the consumed (empty) draft.
+      const ordered = writesDuringBrowse().filter(call => ['saveDraft', 'activateWorkspace'].includes(call.method));
+      const activation = ordered.findIndex(call => call.method === 'activateWorkspace');
+      expect(activation).toBeGreaterThan(0);
+      expect(ordered[activation].args).toEqual([{ workspaceId: OTHER_WS, conversationId: 'conv-x' }]);
+      expect(ordered.slice(0, activation).map(call => [call.method, call.scope, call.args]))
+        .toEqual(Array(activation).fill(['saveDraft', scopeA, ['']]));
+      expect(drafts['conv-a']).toBe('');
+    });
+
+    it('waits for the A draft to be shown again when the execution scope itself changes during browsing', async () => {
+      const drafts: Record<string, string> = { 'conv-c': '跨会话同文' };
+      const { view, receipt, clicked } = await sendThenBrowse(drafts, '跨会话同文');
+      receipt.resolve({ ok: true });
+      await clicked;
+      await view.settle();
+      const ownSnapshot = view.handlers.snapshot;
+      view.handlers.snapshot = async () => ({ ok: true, snapshot: snapshot({
+        // Still running, so the poll keeps going and later reports A again.
+        scope: { ...scopeA, conversationId: 'conv-c' }, activeConversationId: 'conv-c',
+        draft: { text: drafts['conv-c'], persistence: 'dpapi' } }) });
+      await jest.advanceTimersByTimeAsync(600);
+      await view.settle();
+      expect(browsing(view)).toBe(false);
+      expect(view.node('task-prompt').value).toBe('跨会话同文');
+      expect(saves(view).filter(([, text]) => text === '')).toEqual([]);
+      expect(drafts).toEqual({ 'conv-a': '跨会话同文', 'conv-c': '跨会话同文' });
+      view.handlers.snapshot = ownSnapshot;
+      await jest.advanceTimersByTimeAsync(600);
+      await view.settle();
+      expect(view.node('task-prompt').value).toBe('');
+      expect(drafts).toEqual({ 'conv-a': '', 'conv-c': '跨会话同文' });
+    });
+  });
+});

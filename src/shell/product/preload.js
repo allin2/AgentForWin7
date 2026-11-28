@@ -127,6 +127,7 @@ function createA9Api(scope) {
     previewImage: (conversationId, reference) => boundRequest('a9.image.preview', { conversationId, reference }),
     configureShell: (values) => boundRequest('a9.shell.configure', values),
     submitTurn: (prompt) => boundRequest('a9.turn.submit', { prompt }),
+    steerTurn: (turnId, text) => boundRequest('a9.turn.steer', { turnId, text }),
     continueTask: (conversationId, taskId, interruptedTurnId, recoveryRevision) => boundRequest('a9.task.continue', {
       conversationId, taskId, interruptedTurnId, recoveryRevision,
     }),

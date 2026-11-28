@@ -79,6 +79,7 @@ export interface A9LoopEvent {
     | 'approval_required'
     | 'question_required'
     | 'plan_updated'
+    | 'turn_steering_applied'
     | 'turn_completed'
     | 'turn_failed';
   turnId: string;
@@ -99,6 +100,8 @@ export interface A9ModelToolCall {
 export interface A9LoopMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
+  /** A user supplement inside a live turn belongs to its original budget group. */
+  continuesTurn?: true;
   /** Request-only pixels; omitted from both conversation and persisted history. */
   images?: Array<{ mimeType: 'image/png'; data: string }>;
   toolCallId?: string;
@@ -324,6 +327,7 @@ export interface A9AgentLoopConfig {
   onEvent?: (event: A9LoopEvent) => void;
   /** Synchronous mandatory persistence; product assembly always supplies this port. */
   onAuditEvent?: (event: A9LoopEvent) => void;
+  pendingSteering?: (turnId: string) => string | undefined;
   /** Host secret redaction, applied before verification commands leave Core. */
   redactText?: (value: string) => string;
   loadProjectInstructions?: () => ProjectInstructionResult;
@@ -609,13 +613,13 @@ export class A9AgentLoop {
   }
 
   /** scale=1 为完整预算；溢出重试使用 0.5（字符与 Token 预算同时折半，工具定义成本不变）。 */
-  private assembleRequest(scale = 1) {
-    const firstNonSystem = this.conversationHistory.findIndex((message) => message.role !== 'system');
-    return assembleWithinBudget(this.conversationHistory, {
+  private assembleRequest(scale = 1, messages = this.conversationHistory) {
+    const firstNonSystem = messages.findIndex((message) => message.role !== 'system');
+    return assembleWithinBudget(messages, {
       budgetChars: Math.floor(this.contextBudgetChars() * scale),
       budgetTokens: Math.floor(this.contextBudgetTokens() * scale),
       toolSchemaTokens: this.toolSchemaTokens(),
-      fixedPrefixCount: firstNonSystem < 0 ? this.conversationHistory.length : firstNonSystem,
+      fixedPrefixCount: firstNonSystem < 0 ? messages.length : firstNonSystem,
     });
   }
 
@@ -1004,6 +1008,7 @@ export class A9AgentLoop {
     // execution. Use that signal for the approved call itself, not only for the
     // following model loop, otherwise Stop cannot reach a long-running command.
     const resumeSignal = options.signal ?? suspended.signal;
+    if (resumeSignal?.aborted) return this.cancelTurn(turnId, suspended.stepCount, suspended.toolCallsExecuted);
     const result = await this.executeValidatedToolCall(turnId, suspended.pending, resumeSignal, suspended.stepCount,
       officePrepared ? { approvalId: input.approvalId, bindingSha256: officePrepared.bindingSha256 } : undefined);
     if (result.residueRisk) {
@@ -1034,6 +1039,13 @@ export class A9AgentLoop {
     }, 'turn_failed', { error: 'residue risk', ...(logPaths ? { logPaths } : {}) });
   }
 
+  private cancelTurn(turnId: string, totalSteps: number, toolCallsExecuted: number): A9TurnResult {
+    const finalMessage = 'Turn cancelled by user';
+    return this.finalize(turnId, {
+      turnId, outcome: TurnOutcome.CANCELLED, finalMessage, totalSteps, toolCallsExecuted,
+    }, 'turn_completed', { outcome: TurnOutcome.CANCELLED, finalMessage });
+  }
+
   private async runLoop(
     turnId: string,
     signal: AbortSignal | undefined,
@@ -1058,17 +1070,18 @@ export class A9AgentLoop {
 
     while (stepCount < maxSteps) {
       if (signal?.aborted) {
-        return this.finalize(turnId, {
-          turnId,
-          outcome: TurnOutcome.CANCELLED,
-          finalMessage: 'Turn cancelled by user',
-          totalSteps: stepCount,
-          toolCallsExecuted,
-        }, 'turn_completed', { outcome: TurnOutcome.CANCELLED, finalMessage: 'Turn cancelled by user' });
+        return this.cancelTurn(turnId, stepCount, toolCallsExecuted);
       }
 
       stepCount++;
       this.currentSteps = stepCount;
+
+      const steering = this.config.pendingSteering?.(turnId);
+      let supplement: A9LoopMessage | undefined = steering ? {
+        role: 'user',
+        continuesTurn: true,
+        content: `用户补充本轮要求。保留已经完成的操作和证据，按最新要求重新安排后续步骤；用 update_plan 更新可见计划。\n${steering}`,
+      } : undefined;
 
       this.emitEvent({
         type: 'model_thinking',
@@ -1095,7 +1108,7 @@ export class A9AgentLoop {
       let chunkBytesThisResponse = 0;
       try {
         const send = (scale: number) => {
-          const assembled = this.assembleRequest(scale);
+          const assembled = this.assembleRequest(scale, supplement ? [...this.conversationHistory, supplement] : this.conversationHistory);
           if (assembled.budgetExceeded) {
             const error = new Error('输入上下文超过预算，请缩短当前输入或项目说明后重试');
             Object.assign(error, { code: 'A9_CONTEXT_BUDGET_EXCEEDED', budgetChars: assembled.stats.budgetChars,
@@ -1104,6 +1117,16 @@ export class A9AgentLoop {
                 budgetTokens: assembled.stats.budgetTokens, estimatedTokens: assembled.stats.estimatedTokens,
                 toolSchemaTokens: assembled.stats.toolSchemaTokens } : {}) });
             throw error;
+          }
+          if (supplement) {
+            this.emitEvent({
+              type: 'turn_steering_applied', turnId, timestamp: new Date().toISOString(),
+              data: { schemaVersion: 1, step: stepCount, content: steering },
+            });
+            this.conversationHistory.push(supplement);
+            this.visiblePlan = undefined;
+            this.loopDetector.reset();
+            supplement = undefined;
           }
           return this.config.provider.sendStreamRequest(
             {
@@ -1137,6 +1160,7 @@ export class A9AgentLoop {
           response = await send(1);
         } catch (firstError: any) {
           if (!isContextOverflowError(firstError) || signal?.aborted) throw firstError;
+          if (this.config.pendingSteering?.(turnId)) continue;
           try {
             response = await send(0.5);
           } catch (retryError: any) {
@@ -1158,13 +1182,7 @@ export class A9AgentLoop {
         // 用户主动取消（stop）打断模型请求 → cancelled，而不是 failed；
         // Provider 网络/鉴权异常仍是 failed（F5 状态语义）。
         if (signal?.aborted) {
-          return this.finalize(turnId, {
-            turnId,
-            outcome: TurnOutcome.CANCELLED,
-            finalMessage: 'Turn cancelled by user',
-            totalSteps: stepCount,
-            toolCallsExecuted,
-          }, 'turn_completed', { outcome: TurnOutcome.CANCELLED, finalMessage: 'Turn cancelled by user' });
+          return this.cancelTurn(turnId, stepCount, toolCallsExecuted);
         }
         this.emitEvent({
           type: 'turn_failed',
@@ -1186,6 +1204,7 @@ export class A9AgentLoop {
         });
       }
 
+      if (signal?.aborted) return this.cancelTurn(turnId, stepCount, toolCallsExecuted);
       // Pixels belong only to the immediately preceding request.
       this.pendingImages = [];
       // C-1：未以 chunk 到达的内容字节 + 全部工具参数字节（每字节只计一次）。
@@ -1217,6 +1236,9 @@ export class A9AgentLoop {
           });
         }
       }
+
+      // A supplement received during the model request supersedes the entire decision.
+      if (this.config.pendingSteering?.(turnId)) continue;
 
       // C-2：截断响应不执行任何工具；发出带中文 content 的 model_note。
       if (response.truncated) {
@@ -1379,7 +1401,9 @@ export class A9AgentLoop {
     | { kind: 'final'; result: A9TurnResult }
   > {
     let executed = toolCallsExecuted;
-    for (let index = 0; index < queue.length; index++) {
+    let index = 0;
+    for (; index < queue.length; index++) {
+      if (this.config.pendingSteering?.(turnId)) break;
       const tc = queue[index];
       // C-3：截断的工具调用不执行，向对话历史追加说明。
       if (tc.truncated) {
@@ -1393,16 +1417,7 @@ export class A9AgentLoop {
         continue;
       }
       if (signal?.aborted) {
-        return {
-          kind: 'final',
-          result: this.finalize(turnId, {
-            turnId,
-            outcome: TurnOutcome.CANCELLED,
-            finalMessage: 'Turn cancelled by user',
-            totalSteps: stepCount,
-            toolCallsExecuted: executed,
-          }, 'turn_completed', { outcome: TurnOutcome.CANCELLED, finalMessage: 'Turn cancelled by user' }),
-        };
+        return { kind: 'final', result: this.cancelTurn(turnId, stepCount, executed) };
       }
 
       let parsedArgs: Record<string, unknown>;
@@ -1487,11 +1502,17 @@ export class A9AgentLoop {
           this.frozenBaseline = await this.config.externalChangePort.freezeTurnBaseline(turnId, { signal });
           this.baselineFrozen = true;
         } catch (err) {
+          if (signal?.aborted) return { kind: 'final', result: this.cancelTurn(turnId, stepCount, executed) };
           const detail = `freezeTurnBaseline failed: ${err instanceof Error ? err.message : String(err)}`;
           this.eventHandlerErrors.push(detail);
           // No side effect may run without a durable Turn-entry baseline.
           // Failing closed here is the only way to keep crash recovery honest.
           throw new Error(`A9_CHECKPOINT_BASELINE_FAILED: ${detail}`);
+        }
+        if (signal?.aborted) return { kind: 'final', result: this.cancelTurn(turnId, stepCount, executed) };
+        if (this.config.pendingSteering?.(turnId)) {
+          this.turnStats.attempted -= 1;
+          break;
         }
       }
 
@@ -1619,6 +1640,11 @@ export class A9AgentLoop {
               content: `Error: office preview rejected: ${String(error.code || error.message).slice(0, 200)}` });
             continue;
           }
+          if (signal?.aborted) return { kind: 'final', result: this.cancelTurn(turnId, stepCount, executed) };
+          if (this.config.pendingSteering?.(turnId)) {
+            this.turnStats.attempted -= 1;
+            break;
+          }
         }
         const approval = buildA9ApprovalRequest(turnId, tc.id, tc.name, validatedCall.args, reason, preparedSummary, selection);
         this.emitEvent({
@@ -1660,6 +1686,14 @@ export class A9AgentLoop {
       if (execResult.residueRisk) {
         return { kind: 'final', result: this.residueStop(turnId, stepCount, executed, execResult.logPaths) };
       }
+    }
+    // Retain protocol pairs for the previous assistant batch without recording
+    // fake tool execution or carrying its old approval forward.
+    for (const skipped of queue.slice(index)) {
+      this.conversationHistory.push({
+        role: 'tool', toolCallId: skipped.id, toolName: skipped.name,
+        content: 'A9_TOOL_SUPERSEDED: 已收到用户补充，本调用未执行。',
+      });
     }
     return { kind: 'continue', stepCount, toolCallsExecuted: executed };
   }

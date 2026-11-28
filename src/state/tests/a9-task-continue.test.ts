@@ -32,6 +32,103 @@ function seed(manager: A9PersistenceManager) {
   manager.recordToolEvent('c', 'old', 'tool_start', { data: { callId: 'old-write', toolName: 'edit', args: { path: '中文 文件.txt', old_text: 'secret OLD COMMAND', new_text: 'new' } } });
   return manager.getTaskRecovery('/workspace', 'c', 'task')!;
 }
+it('recovers only applied turn supplements and binds them to the recovery revision', () => {
+  const manager = open();
+  const initial = seed(manager);
+  manager.recordToolEvent('c', 'old', 'turn_steering_pending', { data: { schemaVersion: 1, content: '未应用' } });
+  expect(manager.getTaskRecovery('/workspace', 'c', 'task')).toEqual(initial);
+  manager.recordToolEvent('c', 'old', 'turn_steering_applied', { data: { schemaVersion: 1, step: 2, content: '只检查已修改文件', meteredChars: 8 } });
+  const changed = manager.getTaskRecovery('/workspace', 'c', 'task')!;
+  expect(changed.originalGoal).toBe(initial.originalGoal);
+  expect(changed.appliedSteering).toEqual(['只检查已修改文件']);
+  expect(changed.recoveryRevision).not.toBe(initial.recoveryRevision);
+
+  manager.upsertTurn('old', 'task', 'c', 'interrupted', { schemaVersion: 1, outcome: 'cancelled' });
+  const saved = manager.getTaskRecovery('/workspace', 'c', 'task')!;
+  manager.db.prepare("UPDATE a9_events SET created_at = '2000-01-01' WHERE event_type LIKE 'turn_steering_%'").run();
+  expect(manager.enforceRetention().purgedEvents).toBe(2);
+  expect(manager.getTaskRecovery('/workspace', 'c', 'task')).toEqual(saved);
+  expect(saved.appliedSteering).toEqual(['只检查已修改文件']);
+});
+it('rolls back the applied audit if SQLite cannot write its recovery fact', () => {
+  const manager = open();
+  const initial = seed(manager);
+  manager.db.exec(`CREATE TRIGGER ignore_steering_fact BEFORE UPDATE OF outcome_json ON a9_turns
+    WHEN OLD.turn_id = 'old' BEGIN SELECT RAISE(IGNORE); END;`);
+  expect(() => manager.recordToolEvent('c', 'old', 'turn_steering_applied',
+    { data: { schemaVersion: 1, step: 2, content: 'blocked by SQLite', meteredChars: 17 } }))
+    .toThrow('A9 applied steering fact');
+  expect(manager.db.prepare("SELECT count(*) AS n FROM a9_events WHERE event_type = 'turn_steering_applied'").get()).toEqual({ n: 0 });
+  expect(manager.getTaskRecovery('/workspace', 'c', 'task')).toEqual(initial);
+});
+function applySteering(manager: A9PersistenceManager, turnId: string, content: string, meteredChars: number) {
+  return manager.recordToolEvent('c', turnId, 'turn_steering_applied',
+    { data: { schemaVersion: 1, step: 2, content, meteredChars } });
+}
+it('A9-77 P2-1: keeps the admission count of a redacted supplement across turns', () => {
+  const manager = open();
+  seed(manager);
+  applySteering(manager, 'old', 'a'.repeat(8000), 8000);
+  manager.upsertTurn('retry', 'task', 'c', 'interrupted');
+  const redacted = 'Second rule. authorization: ***redacted*** keep it short';
+  applySteering(manager, 'retry', redacted, 8000);
+  const fact = manager.getTaskRecovery('/workspace', 'c', 'task')!;
+  expect(fact.appliedSteering).toEqual(['a'.repeat(8000), redacted]);
+  expect(fact).toMatchObject({ appliedSteeringChars: 16000 });
+  const row = manager.db.prepare("SELECT outcome_json FROM a9_turns WHERE turn_id = 'retry'").get() as any;
+  expect(JSON.parse(row.outcome_json).appliedSteering).toEqual({ schemaVersion: 2, entries: [{ text: redacted, chars: 8000 }] });
+  manager.upsertTurn('third', 'task', 'c', 'active');
+  expect(() => applySteering(manager, 'third', 'x', 1)).toThrow(expect.objectContaining({ code: 'A9_STEERING_LIMIT' }));
+});
+it('A9-77 P2-1: enforces the exact 8000-per-turn and 16000-per-task metered boundaries', () => {
+  const manager = open();
+  seed(manager);
+  applySteering(manager, 'old', 'short', 7999);
+  expect(() => applySteering(manager, 'old', 'y', 2)).toThrow(expect.objectContaining({ code: 'A9_STEERING_LIMIT' }));
+  applySteering(manager, 'old', 'y', 1);
+  expect(() => applySteering(manager, 'old', 'z', 1)).toThrow(expect.objectContaining({ code: 'A9_STEERING_LIMIT' }));
+  manager.upsertTurn('retry', 'task', 'c', 'interrupted');
+  applySteering(manager, 'retry', 'w', 7999);
+  expect(() => applySteering(manager, 'retry', 'v', 2)).toThrow(expect.objectContaining({ code: 'A9_STEERING_LIMIT' }));
+  applySteering(manager, 'retry', 'v', 1);
+  manager.upsertTurn('third', 'task', 'c', 'interrupted');
+  expect(() => applySteering(manager, 'third', 'u', 1)).toThrow(expect.objectContaining({ code: 'A9_STEERING_LIMIT' }));
+  expect(manager.getTaskRecovery('/workspace', 'c', 'task')).toMatchObject({
+    appliedSteering: ['short', 'y', 'w', 'v'], appliedSteeringChars: 16000,
+  });
+  for (const invalid of [undefined, 0, 3, 8001, 1.5, '6']) {
+    expect(() => applySteering(manager, 'third', 'text', invalid as any)).toThrow(expect.objectContaining({ code: 'A9_STEERING_METERING_INVALID' }));
+  }
+  expect(manager.db.prepare("SELECT count(*) AS n FROM a9_events WHERE turn_id = 'third' AND event_type = 'turn_steering_applied'").get()).toEqual({ n: 0 });
+});
+it('A9-77 P2-1: restores legacy supplements without inventing their admission count', () => {
+  const manager = open();
+  seed(manager);
+  const insert = manager.db.prepare(`INSERT INTO a9_events(session_id,turn_id,kind,event_type,payload_json,created_at)
+    VALUES('c',?,'tool','turn_steering_applied',?,'2026-01-02')`);
+  insert.run('old', JSON.stringify({ data: { schemaVersion: 1, step: 2, content: 'legacy audit only' } }));
+  expect(manager.getTaskRecovery('/workspace', 'c', 'task')).toMatchObject({
+    appliedSteering: ['legacy audit only'], appliedSteeringChars: null,
+  });
+  manager.upsertTurn('retry', 'task', 'c', 'interrupted');
+  manager.db.prepare("UPDATE a9_turns SET outcome_json = ? WHERE turn_id = 'retry'")
+    .run(JSON.stringify({ appliedSteering: { schemaVersion: 1, texts: ['legacy turn fact'] } }));
+  const fact = manager.getTaskRecovery('/workspace', 'c', 'task')!;
+  expect(fact).toMatchObject({ appliedSteering: ['legacy audit only', 'legacy turn fact'], appliedSteeringChars: null });
+  manager.upsertTurn('third', 'task', 'c', 'active');
+  expect(() => applySteering(manager, 'third', 'new', 3)).toThrow(expect.objectContaining({ code: 'A9_STEERING_METERING_UNKNOWN' }));
+  expect(manager.listAppliedTurnSteering('c', 'retry')).toEqual(['legacy turn fact']);
+});
+it('A9-77 P2-1: a rejected audit insert leaves neither the applied fact nor its count', () => {
+  const manager = open();
+  const initial = seed(manager);
+  manager.db.exec(`CREATE TRIGGER reject_steering_event BEFORE INSERT ON a9_events
+    WHEN NEW.event_type = 'turn_steering_applied' BEGIN SELECT RAISE(ABORT, 'fixture rejection'); END;`);
+  expect(() => applySteering(manager, 'old', 'blocked', 9)).toThrow('fixture rejection');
+  const row = manager.db.prepare("SELECT outcome_json FROM a9_turns WHERE turn_id = 'old'").get() as any;
+  expect(JSON.parse(row.outcome_json).appliedSteering).toBeUndefined();
+  expect(manager.getTaskRecovery('/workspace', 'c', 'task')).toEqual(initial);
+});
 it('derives stable identity and result_unknown from durable tool facts without copying commands or assistant text', () => {
   const manager = open();
   try {

@@ -342,6 +342,30 @@ describe('R2: immutable approval objects', () => {
 });
 
 describe('R3: durable Shell baseline gate', () => {
+  it('does not dispatch Shell when the turn is aborted during an in-flight baseline freeze', async () => {
+    const controller = new AbortController();
+    const runner = { execute: jest.fn() } as unknown as A9RunnerPort;
+    const loop = new A9AgentLoop({
+      workspaceRoot: '/ws',
+      provider: modelReturning([{ id: 's1', name: 'shell', arguments: '{"command":"echo safe"}' }]),
+      workspaceService: makeWorkspace(),
+      runner,
+      permissionMode: PermissionMode.FULL_ACCESS,
+      externalChangePort: {
+        freezeTurnBaseline: async () => {
+          await Promise.resolve();
+          controller.abort();
+          return {};
+        },
+        collectExternalChanges: jest.fn().mockResolvedValue([]),
+      },
+    });
+
+    await expect(loop.runTurn('run it', { signal: controller.signal }))
+      .resolves.toMatchObject({ outcome: 'cancelled', toolCallsExecuted: 0 });
+    expect(runner.execute).not.toHaveBeenCalled();
+  });
+
   it('does not execute Shell when the Turn-entry baseline cannot be persisted', async () => {
     const runner = { execute: jest.fn() } as unknown as A9RunnerPort;
     const loop = new A9AgentLoop({

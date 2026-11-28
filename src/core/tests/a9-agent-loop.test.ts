@@ -126,6 +126,56 @@ describe('A9-05: A9AgentLoop and Coding Workflow', () => {
     }
   });
 
+  it('finishes the current tool and replans without dispatching the rest of its old batch', async () => {
+    let pending: string | undefined;
+    const write = jest.fn(async () => {
+      pending = '保留已完成的文件，只读取结果';
+      return { bytesWritten: 4, created: true };
+    });
+    const provider: A9ModelPort = { sendStreamRequest: jest.fn()
+      .mockResolvedValueOnce({ id: 'old', content: '', finishReason: 'tool_calls', toolCalls: [
+        { id: 'completed', name: 'write', arguments: '{"path":"keep.txt","content":"keep"}' },
+        { id: 'superseded', name: 'write', arguments: '{"path":"old.txt","content":"old"}' },
+      ] })
+      .mockResolvedValueOnce({ id: 'new', content: 'revised', finishReason: 'stop' }) };
+    const applied: Array<{ turnId: string; step: unknown }> = [];
+    const loop = new A9AgentLoop({ workspaceRoot: '/test/workspace', provider,
+      workspaceService: { ...mockWorkspace, write }, runner: mockRunner,
+      pendingSteering: () => pending,
+      onAuditEvent: event => {
+        if (event.type !== 'turn_steering_applied') return;
+        applied.push({ turnId: event.turnId, step: event.data.step });
+        pending = undefined;
+      },
+    });
+    const result = await loop.runTurn('write two files');
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(result.toolCallsExecuted).toBe(1);
+    expect(applied).toEqual([{ turnId: result.turnId, step: 2 }]);
+    const [nextRequest] = (provider.sendStreamRequest as jest.Mock).mock.calls[1];
+    expect(nextRequest.messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ toolCallId: 'completed', role: 'tool' }),
+      expect.objectContaining({ toolCallId: 'superseded', content: expect.stringContaining('A9_TOOL_SUPERSEDED') }),
+      expect.objectContaining({ role: 'user', content: expect.stringContaining('保留已完成的文件，只读取结果') }),
+    ]));
+    expect(nextRequest.id).toBe(`req-${result.turnId}-2`);
+  });
+
+  it('keeps a supplement that cannot fit the turn budget out of model history', async () => {
+    const supplement = 's'.repeat(8000);
+    const provider: A9ModelPort = { sendStreamRequest: jest.fn() };
+    const events: string[] = [];
+    const loop = new A9AgentLoop({ workspaceRoot: '/test/workspace', provider,
+      workspaceService: mockWorkspace, runner: mockRunner, contextBudgetChars: 16000,
+      pendingSteering: () => supplement, onAuditEvent: event => events.push(event.type),
+    });
+    const result = await loop.runTurn('u'.repeat(9000));
+    expect(result.outcome).toBe(TurnOutcome.FAILED);
+    expect(provider.sendStreamRequest).not.toHaveBeenCalled();
+    expect(events).not.toContain('turn_steering_applied');
+    expect(loop.getConversationHistory().some(message => message.content.includes(supplement))).toBe(false);
+  });
+
   it('runs complete coding agent loop: read -> edit -> test -> complete', async () => {
     let callCount = 0;
     const mockModel: A9ModelPort = {

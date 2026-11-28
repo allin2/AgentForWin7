@@ -130,6 +130,8 @@ export {
   A9_SCHEMA_VERSION,
   A9_DEFAULT_RETENTION_DAYS,
   A9_MAX_ACTIVE_CONVERSATIONS,
+  A9_TURN_STEERING_LIMIT,
+  A9_TASK_STEERING_LIMIT,
   A9PermissionModeValue,
   A9ConversationStateValue,
   A9ConversationActivityValue,

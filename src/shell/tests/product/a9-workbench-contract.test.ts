@@ -440,7 +440,7 @@ describe('A9 unified desktop workbench contract', () => {
     const ready = { status: 'ready', mode: 'read_only', agentStatus: 'running',
       provider: { configured: true, probe: { classification: 'tool_calling' } } };
     const context: any = { root: { win7AgentComposerController: require('../../product/renderer/a9-composer-controller') }, renderQueue: () => {},
-      state: { snapshot: ready, running: true, queueUpdates: new Set(), defaultModePending: new Set() }, el: node,
+      state: { snapshot: ready, running: true, queueUpdates: new Set(), steeringUpdates: new Set(), defaultModePending: new Set() }, el: node,
       text: (id: string, value: string) => { node(id).textContent = value; },
       SUPPORTED_MODES: new Set(['read_only', 'full_access']), activeManagedProcesses: () => [], runtimeDiagnostic: () => 'restricted' };
     const source = defaultModeKeySource + script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function renderManagedProcesses('))
@@ -476,7 +476,7 @@ describe('A9 unified desktop workbench contract', () => {
     const ready = { status: 'ready', mode: 'full_access', agentStatus: 'idle', activeConversationId: 'c1',
       provider: { configured: true, probe: { classification: 'tool_calling' } } };
     const context: any = { root: { win7AgentComposerController: require('../../product/renderer/a9-composer-controller') }, renderQueue: () => {},
-      state: { snapshot: ready, running: false, activeConversationId: 'c1', draftTimer: null, queueUpdates: new Set(),
+      state: { snapshot: ready, running: false, activeConversationId: 'c1', draftTimer: null, queueUpdates: new Set(), steeringUpdates: new Set(),
         defaultModePending: new Set() }, el: node,
       text: (id: string, value: string) => { node(id).textContent = value; }, a9: { saveDraft: jest.fn() }, resizeComposer: () => {},
       SUPPORTED_MODES: new Set(['read_only', 'full_access']), activeManagedProcesses: () => [], runtimeDiagnostic: () => 'restricted' };
@@ -484,6 +484,8 @@ describe('A9 unified desktop workbench contract', () => {
     const source = defaultModeKeySource + script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function renderManagedProcesses('))
       + script.slice(script.indexOf('  function syncComposer('), script.indexOf('  function resizeComposer('))
       + next('  function hydrateDraft(')
+      // A9-77 P2-2: hydration settles an accepted supplement's draft through these helpers.
+      + script.slice(script.indexOf('  function viewDraftKey('), script.indexOf('  function sortedConversationFacts('))
       + script.slice(script.indexOf('  async function saveDraftNow('), script.indexOf('  function scheduleDraftSave('));
     vm.runInNewContext(source + ';this.sync = syncComposer;this.hydrate = hydrateDraft;this.save = saveDraftNow;', context);
     context.sync();

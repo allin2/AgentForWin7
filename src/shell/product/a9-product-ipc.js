@@ -26,6 +26,7 @@ const A9_ACTIONS = Object.freeze({
   IMAGE_PREVIEW: 'a9.image.preview',
   SHELL_CONFIGURE: 'a9.shell.configure',
   TURN_SUBMIT: 'a9.turn.submit',
+  TURN_STEER: 'a9.turn.steer',
   TASK_CONTINUE: 'a9.task.continue',
   TURN_RESUME_APPROVAL: 'a9.turn.resumeApproval',
   OFFICE_SELECT: 'a9.approval.select',
@@ -123,7 +124,7 @@ function createA9ProductRequestHandler(options) {
         throw Object.assign(new Error(`A9_ACTION_UNAVAILABLE:${request.action}`), { code: 'A9_ACTION_UNAVAILABLE' });
       }
       const registry = config.workspaceRegistry;
-      if ([A9_ACTIONS.CONVERSATION_BROWSE, A9_ACTIONS.HISTORY_SEARCH, A9_ACTIONS.HISTORY_LOCATE, A9_ACTIONS.DELIVERY_GET].includes(request.action) &&
+      if ([A9_ACTIONS.CONVERSATION_BROWSE, A9_ACTIONS.HISTORY_SEARCH, A9_ACTIONS.HISTORY_LOCATE, A9_ACTIONS.DELIVERY_GET, A9_ACTIONS.TURN_STEER].includes(request.action) &&
           (request.schemaVersion !== 9 || !request.scope || !registry)) {
         throw Object.assign(new Error('A9_SCOPE_REQUIRED'), { code: 'A9_SCOPE_REQUIRED' });
       }
@@ -398,6 +399,14 @@ function createA9ProductRequestHandler(options) {
         case A9_ACTIONS.TURN_SUBMIT: {
           exactObject(payload, ['prompt'], 'A9_PAYLOAD_INVALID');
           return await runtime.submitTurn(payload.prompt);
+        }
+        case A9_ACTIONS.TURN_STEER: {
+          exactObject(payload, ['turnId', 'text'], 'A9_PAYLOAD_INVALID');
+          if (typeof payload.turnId !== 'string' || !payload.turnId || payload.turnId.length > 256
+              || typeof payload.text !== 'string' || !payload.text.trim() || payload.text.length > 8000) {
+            throw Object.assign(new Error('A9_PAYLOAD_INVALID: invalid turn supplement'), { code: 'A9_PAYLOAD_INVALID' });
+          }
+          return runtime.steerTurn(request.scope.conversationId, payload);
         }
         case A9_ACTIONS.OFFICE_SELECT: {
           exactObject(payload, ['approvalId', 'bindingDigest', 'conversationId', 'taskId', 'turnId', 'selectedActionIds'], 'A9_PAYLOAD_INVALID');
