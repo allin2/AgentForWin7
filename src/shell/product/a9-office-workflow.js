@@ -30,7 +30,12 @@ function createOfficeApprovalAuthority() {
 }
 const HELP = Object.freeze({
   schemaVersion: 1,
-  workspace_scan_metadata: { request: { path: '', hash: 'size_groups', maxFiles: 2000 } },
+  workspace_scan_metadata: {
+    request: { path: '', glob: '**/*.xlsx', extensions: ['xlsx'], minSizeBytes: 0,
+      sortBy: 'mtime', sortDirection: 'desc', topN: 20, groupBy: 'extension' },
+    optional: ['maxSizeBytes', 'minMtimeMs', 'maxMtimeMs', 'summaryOnly', 'hash', 'maxFiles', 'maxFileBytes', 'maxReturnBytes'],
+    note: '查询选项只匹配文件。glob 使用工作区相对路径与 /，支持 *、? 和整段 **。时间为 Unix 毫秒，区间含端点。sortBy 可为 name/size/mtime，groupBy 可为 extension/directory。统计覆盖本次有界扫描内全部匹配文件，topN 只截取明细。仅传 path 可包含目录条目。',
+  },
   batch_organize_plan: { request: { actions: [{ kind: 'move', source: '来源.txt', destination: '整理/文件.txt' }] },
     kinds: ['move', 'rename', 'quarantine_duplicate', 'skip_conflict'],
     note: 'quarantine_duplicate 必须指定 duplicateOf，只确认相同字节且有业务依据的副本；不按文件名自动删旧稿。' },
@@ -103,7 +108,7 @@ const HELP = Object.freeze({
   },
   office_install_skills: {
     request: { skillNames: ['office-file-organize', 'office-template-report', 'office-mail-triage'] },
-    note: 'skillNames 可选（默认安装全部 3 份内置办公技能至 .agents/skills/）；目标已存在时拒绝覆盖。',
+    note: 'skillNames 可选（默认安装全部内置办公技能至 .agents/skills/）；目标已存在时拒绝覆盖。',
   },
   limits: {
     actions: 100,
@@ -125,7 +130,7 @@ const HELP = Object.freeze({
   },
 });
 function createOfficeWorkflow({ service, identity, authority, containsSensitiveData, assertAvailable,
-  workspaceModule, transferWorkspaces, withTransferReservation, archiveAvailable, templateAvailable, reportAvailable, mailAvailable }) {
+  workspaceModule, transferWorkspaces, withTransferReservation, archiveAvailable, templateAvailable, reportAvailable, mailAvailable, documents }) {
   const transfers = workspaceModule?.OfficeTransferService && transferWorkspaces && withTransferReservation
     ? new workspaceModule.OfficeTransferService(transferWorkspaces, { async consume(id, binding) {
       await authority.port.consume(id, { bindingSha256: binding.digest }); return true;
@@ -143,6 +148,7 @@ function createOfficeWorkflow({ service, identity, authority, containsSensitiveD
     ? ['mail_source_list', 'mail_source_read', 'mail_extract_plan', 'mail_extract_attachments']
     : [];
   const skillsTools = typeof service.planInstallOfficeSkills === 'function' ? ['office_install_skills'] : [];
+  const documentTools = documents ? ['document_extract', 'document_diff', 'document_search'] : [];
   const pendingCachedPlans = new Map();
   function cachedPlanKey(name, args, turnId) {
     return crypto.createHash('sha256').update(JSON.stringify([turnId, name, String(args && args.request || '')])).digest('hex');
@@ -252,7 +258,26 @@ function createOfficeWorkflow({ service, identity, authority, containsSensitiveD
     } else if (['transfer_reconcile', 'transfer_undo_plan'].includes(name) && transfers) {
       object(input, ['transferId', 'sourceWorkspaceId', 'targetWorkspaceId'], ['transferId', 'sourceWorkspaceId', 'targetWorkspaceId']);
     } else if (['transfer_execute', 'transfer_undo'].includes(name) && transfers) object(input, ['planId'], ['planId']);
-    else if (name === 'workspace_scan_metadata') object(input, ['path', 'hash', 'maxFiles', 'maxFileBytes', 'maxReturnBytes']);
+    else if (name === 'workspace_scan_metadata') {
+      object(input, ['path', 'hash', 'maxFiles', 'maxFileBytes', 'maxReturnBytes', 'glob', 'extensions',
+        'minSizeBytes', 'maxSizeBytes', 'minMtimeMs', 'maxMtimeMs', 'sortBy', 'sortDirection', 'topN', 'summaryOnly', 'groupBy']);
+      if (input.path !== undefined && typeof input.path !== 'string') fail('A9_OFFICE_REQUEST_INVALID');
+    }
+    else if (name === 'document_search' && documents) {
+      object(input, ['paths', 'query', 'start', 'limit'], ['paths', 'query']);
+      if (!Array.isArray(input.paths) || !input.paths.length || input.paths.length > 40 ||
+          input.paths.some(target => typeof target !== 'string' || !target || target.length > 4096 || containsSensitiveData?.(target)) ||
+          typeof input.query !== 'string' || !input.query.trim() || input.query.length > 256 || containsSensitiveData?.(input.query) ||
+          (input.start !== undefined && (!Number.isSafeInteger(input.start) || input.start < 0 || input.start >= 100)) ||
+          (input.limit !== undefined && (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 100))) fail('A9_OFFICE_REQUEST_INVALID');
+    }
+    else if (documentTools.includes(name)) {
+      const paths = name === 'document_extract' ? ['path'] : ['left', 'right'];
+      const hashes = name === 'document_extract' ? ['fileSha256'] : ['leftSha256', 'rightSha256'];
+      object(input, [...paths, ...hashes, 'start', 'limit'], paths);
+      if (paths.some(key => typeof input[key] !== 'string' || !input[key] || input[key].length > 4096 || containsSensitiveData?.(input[key])) ||
+          hashes.some(key => input[key] !== undefined && (typeof input[key] !== 'string' || !/^[a-f0-9]{64}$/.test(input[key])))) fail('A9_OFFICE_REQUEST_INVALID');
+    }
     else if (name === 'batch_organize_plan') {
       object(input, ['actions'], ['actions']);
       if (!Array.isArray(input.actions) || input.actions.length > 100) fail('A9_OFFICE_REQUEST_INVALID');
@@ -341,10 +366,16 @@ function createOfficeWorkflow({ service, identity, authority, containsSensitiveD
     return { planId: input.planId, selectedActionIds: input.selectedActionIds, identity: identity(turnId), signal };
   }
   return {
-    supportedTools: ['office_workflow_help', 'workspace_scan_metadata', 'batch_organize_plan', 'batch_organize', ...transferTools, ...archiveTools, ...templateTools, ...reportTools, ...mailTools, ...skillsTools],
+    supportedTools: ['office_workflow_help', 'workspace_scan_metadata', 'batch_organize_plan', 'batch_organize', ...documentTools, ...transferTools, ...archiveTools, ...templateTools, ...reportTools, ...mailTools, ...skillsTools],
     async read(name, args, turnId, signal) {
       const input = request(name, args);
-      if (name === 'office_workflow_help') return { ...HELP, ...(transfers ? {
+      if (name === 'office_workflow_help') return { ...HELP, ...(documents ? {
+        document_extract: { request: { path: '资料/原稿.docx', start: 0, limit: 20 }, note: '使用 nextStart 续读，传 fileSha256 固定原件身份。' },
+        document_diff: { request: { left: '资料/原稿.docx', right: '资料/修订稿.docx', start: 0, limit: 20 },
+          note: '使用 nextStart 续读，传 leftSha256 和 rightSha256 固定双方身份。' },
+        document_search: { request: { paths: ['资料/原稿.docx', '资料/协议.txt'], query: '采购条款', start: 0, limit: 20 },
+          note: '只搜索 paths 中明确选定的资料。提取文本进入本工作区的本地索引。查询为字面匹配，返回至多前 100 条。' },
+      } : {}), ...(transfers ? {
         registeredWorkspaces: transferWorkspaces.list?.() || [],
         transfer_plan: { request: { source: '源文件.txt', destination: '目标文件.txt', targetWorkspaceId: '已打开目标工作区的 ID' }, note: '两个工作区均须 Full Access 且目标空闲。父目录须已存在；每计划一个文件。' },
         transfer_execute: { request: { planId: '配对计划 ID' } },
@@ -367,6 +398,9 @@ function createOfficeWorkflow({ service, identity, authority, containsSensitiveD
         const { path = '', ...options } = input;
         return service.scanMetadata(path, { ...options, signal });
       }
+      if (name === 'document_extract') return documents.extract(input, signal);
+      if (name === 'document_diff') return documents.diff(input, signal);
+      if (name === 'document_search') return documents.search(input, signal);
       if (name === 'batch_organize_plan') return service.planOrganize(identity(turnId), input.actions, signal);
       if (name === 'archive_plan') return service.planArchive(identity(turnId), input, signal);
       if (name === 'template_inspect') return service.inspectTemplate(input.path, signal);

@@ -332,6 +332,13 @@ function createA9AgentRuntime(options) {
     if (!officeService) officeService = officeModule.createOfficeService({
       workspaceRoot, workspace: modules.workspace, workspaceService: sharedWorkspaceService,
       containsSensitiveData: containsSensitiveProjectInstructionData,
+      documentIndex: () => {
+        const root = fs.realpathSync.native(dataRoot);
+        const id = crypto.createHash('sha256').update(canonicalWorkspace).digest('hex');
+        return { dataRoot: root, file: path.join(root, `a9-document-index-${id}.sqlite`),
+          sqliteModule: config.electronSqliteRoot
+            ? path.resolve(config.electronSqliteRoot, 'node_modules', 'better-sqlite3') : require.resolve('better-sqlite3') };
+      },
     });
     return officeService;
   }
@@ -938,6 +945,19 @@ function createA9AgentRuntime(options) {
     };
   }
 
+  function normalizeQuickModels(model, choices) {
+    if (choices === undefined) return undefined;
+    if (!Array.isArray(choices) || choices.length > 8 ||
+      choices.some(value => typeof value !== 'string' || !value.trim() || value.length > 256 || /[\x00-\x1f\x7f]/.test(value))) {
+      throw Object.assign(new Error('A9_PROVIDER_QUICK_MODELS_INVALID: 填写最多 8 个有效的模型 ID。'), { code: 'A9_PROVIDER_QUICK_MODELS_INVALID' });
+    }
+    const result = Array.from(new Set([model.trim(), ...choices.map(value => value.trim())]));
+    if (result.length > 8 || result.some(value => value.length > 256 || /[\x00-\x1f\x7f]/.test(value))) {
+      throw Object.assign(new Error('A9_PROVIDER_QUICK_MODELS_INVALID: 填写最多 8 个有效的模型 ID。'), { code: 'A9_PROVIDER_QUICK_MODELS_INVALID' });
+    }
+    return result;
+  }
+
   function readPersistedProviderConfig() {
     try {
       if (!fs.existsSync(providerConfigPath)) return null;
@@ -963,6 +983,7 @@ function createA9AgentRuntime(options) {
           code: 'A9_PROVIDER_CONFIG_INVALID',
         });
       }
+      doc.quickModels = normalizeQuickModels(doc.model, doc.quickModels);
       if (doc.proxy !== undefined) {
         const proxy = doc.proxy;
         if (!proxy || typeof proxy !== 'object' || Array.isArray(proxy) ||
@@ -1093,6 +1114,7 @@ function createA9AgentRuntime(options) {
     providerConfig = {
       baseUrl: doc.baseUrl,
       model: doc.model,
+      quickModels: doc.quickModels,
       imageInputEnabled: doc.imageInputEnabled === true,
       customHeaderNames: doc.customHeaderNames || [],
       contextBudgetChars: doc.contextBudgetChars ?? DEFAULT_CONTEXT_BUDGET_CHARS,
@@ -2378,6 +2400,24 @@ function createA9AgentRuntime(options) {
           templateAvailable: officePorts.availability().template,
           reportAvailable: officePorts.availability().report,
           mailAvailable: true,
+          documents: officeModule.officeAvailable() ? {
+            extract: (args, signal) => {
+              ensureWorkdir(true, sessionId);
+              validateWorkdirPath(args.path, sessionId);
+              return getOfficeService().extractDocument(args, signal).then(redactForProjection);
+            },
+            diff: (args, signal) => {
+              ensureWorkdir(true, sessionId);
+              validateWorkdirPath(args.left, sessionId);
+              validateWorkdirPath(args.right, sessionId);
+              return getOfficeService().diffDocuments(args, signal).then(redactForProjection);
+            },
+            search: (args, signal) => {
+              ensureWorkdir(true, sessionId);
+              args.paths.forEach(target => validateWorkdirPath(target, sessionId));
+              return getOfficeService().searchDocuments(args, signal).then(redactForProjection);
+            },
+          } : undefined,
         }) } : {}),
         runner: runnerAdapter,
         managedProcesses: {
@@ -2650,6 +2690,16 @@ function createA9AgentRuntime(options) {
     }
     if (typeof values.model !== 'string' || values.model.trim().length === 0) {
       throw new Error('A9_PROVIDER_CONFIG_INVALID: model 必须是手工填写的模型 ID');
+    }
+    if (values.quickSwitch === true && (Object.keys(values).some(key => !['quickSwitch', 'baseUrl', 'model'].includes(key)) ||
+      providerConfig?.baseUrl !== validatedBaseUrl || !providerConfig?.quickModels?.includes(values.model))) {
+      throw Object.assign(new Error('A9_PROVIDER_QUICK_MODEL_UNAVAILABLE: 快捷模型或服务地址已变化，请刷新后重试。'), { code: 'A9_PROVIDER_QUICK_MODEL_UNAVAILABLE' });
+    }
+    const keepQuickModels = providerConfig?.baseUrl === validatedBaseUrl && providerConfig.quickModels?.includes(values.model.trim());
+    const quickModels = normalizeQuickModels(values.model, values.quickModels !== undefined ? values.quickModels
+      : keepQuickModels ? providerConfig.quickModels : undefined);
+    if (quickModels?.some(value => containsSensitiveProjectInstructionData(value) || value === values.apiKey)) {
+      throw Object.assign(new Error('A9_PROVIDER_QUICK_MODELS_INVALID: 模型 ID 不能包含凭据。'), { code: 'A9_PROVIDER_QUICK_MODELS_INVALID' });
     }
     // 新配置尝试从干净诊断状态开始；本次 DPAPI/probe 失败会重新写入真实原因。
     providerDiagnostics = null;
@@ -2926,6 +2976,7 @@ function createA9AgentRuntime(options) {
     providerConfig = {
       baseUrl: validatedBaseUrl,
       model: values.model.trim(),
+      quickModels,
       imageInputEnabled,
       customHeaderNames,
       contextBudgetChars: retainedContextBudgetChars,
@@ -2998,6 +3049,7 @@ function createA9AgentRuntime(options) {
       schemaVersion: PROVIDER_CONFIG_SCHEMA_VERSION,
       baseUrl: providerConfig.baseUrl,
       model: providerConfig.model,
+      ...(providerConfig.quickModels ? { quickModels: providerConfig.quickModels } : {}),
       customHeaderNames,
       imageInputEnabled: providerConfig.imageInputEnabled,
       contextBudgetChars: providerConfig.contextBudgetChars,
@@ -3483,7 +3535,7 @@ function createA9AgentRuntime(options) {
       if (session.providerContext.isRestorePending()) await awaitProviderContextForEntry(session);
       const activeLoop = ensureRuntime(session);
       if (options.onAccepted) options.onAccepted({ ok: true, accepted: true });
-      const result = await activeLoop.runTurn(requestPrompt, { signal: ownedController.signal });
+      const result = await activeLoop.runTurn(requestPrompt, { signal: ownedController.signal, toolScenario: options.toolScenario });
       if (result.auditIncomplete) return presentAuditFailure(session, result);
       // turn_started 已写入 active turn/run；这里补齐句柄（幂等）。
       const runId = session.activeLifecycle && session.activeLifecycle.runId ? session.activeLifecycle.runId : `run-${result.turnId}`;
@@ -4157,6 +4209,7 @@ function createA9AgentRuntime(options) {
           configured: true,
           baseUrl: providerConfig.baseUrl,
           model: providerConfig.model,
+          ...(providerConfig.quickModels ? { quickModels: providerConfig.quickModels.slice() } : {}),
           contextBudgetChars: providerConfig.contextBudgetChars,
           composerMaxChars: providerConfig.composerMaxChars,
           ...(providerConfig.contextWindowTokens !== undefined ? { contextWindowTokens: providerConfig.contextWindowTokens } : {}),
@@ -4828,9 +4881,11 @@ function createA9AgentRuntime(options) {
       // Main-only first-message admission. Ordinary turn.submit still waits for
       // the result; both paths use the same execution, audit and queue lifecycle.
       if (options.acceptOnly === true) return new Promise(resolve => {
-        finishQueueOperation(trackAsyncStateOperation(() => submitTurn(admissionSession, prompt, { onAccepted: resolve })), admissionSession).then(resolve);
+        finishQueueOperation(trackAsyncStateOperation(() => submitTurn(admissionSession, prompt, {
+          onAccepted: resolve, toolScenario: options.toolScenario,
+        })), admissionSession).then(resolve);
       });
-      return finishQueueOperation(trackAsyncStateOperation(() => submitTurn(admissionSession, prompt)), admissionSession);
+      return finishQueueOperation(trackAsyncStateOperation(() => submitTurn(admissionSession, prompt, { toolScenario: options.toolScenario })), admissionSession);
     },
     updateQueue,
     continueTask: input => trackAsyncStateOperation(() => continueTask(input)),

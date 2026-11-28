@@ -107,7 +107,7 @@ describe('A9 unified desktop workbench contract', () => {
     expect((html.match(/id="a9-approval-card"/g) || [])).toHaveLength(1);
     expect(html).not.toContain('id="a9-prompt"');
     expect(html.indexOf('id="a9-approval-card"')).toBeLessThan(html.indexOf('id="task-prompt"'));
-    expect(script).toContain('await a9.submitTurn(prompt)');
+    expect(script).toContain('await a9.submitTurn(prompt, ...(toolScenario ? [toolScenario] : []))');
     expect(script).toContain("snapshot.provider.probe.classification === 'tool_calling'");
     expect(script).not.toContain('api.submitTask');
     expect(script).toContain('activeManagedProcesses(snapshot)');
@@ -2097,7 +2097,7 @@ describe('A9 unified desktop workbench contract', () => {
     expect(t.forScope).not.toHaveBeenCalled();
     expect(t.state.snapshot.scope).toEqual(scope);
     expect(t.state.snapshot.workdir.created).toBe(false);
-    expect(script).toContain("response = await api.a9.startDefaultConversation(prompt, DEFAULT_CONVERSATION_MODE);");
+    expect(script).toContain('await api.a9.startDefaultConversation(prompt, DEFAULT_CONVERSATION_MODE, ...(toolScenario ? [toolScenario] : []))');
     expect(script).toContain("const DEFAULT_CONVERSATION_MODE = 'full_access';");
     // 常规快照渲染仍按各工作区自己的模式显示，并清掉发送前提示。
     expect(script).toContain("'只读并行' : modeLabel(snapshot.mode)}`;\n    modeButton.title = snapshot.mode === 'full_access'");

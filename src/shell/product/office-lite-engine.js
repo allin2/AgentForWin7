@@ -222,6 +222,11 @@ async function generate(content, format) {
   if (JSON.stringify(expected) !== JSON.stringify(actual)) fail('A9_OFFICE_READBACK_MISMATCH');
   return { schemaVersion: 1, format, buffer, unitCount: result.units.length, fidelity: 'content_only', warnings: result.warnings };
 }
+function extractOfficeUnits(buffer, format) {
+  if (!['docx', 'xlsx'].includes(format) || !(buffer instanceof Uint8Array)) fail('A9_OFFICE_FORMAT_UNSUPPORTED');
+  return collectUnits(checkedParts(buffer, format), format);
+}
+
 async function processOffice(input) {
   if (!input || !['docx', 'xlsx'].includes(input.format) || !['write', 'read', 'inspect'].includes(input.action)) fail('A9_OFFICE_FORMAT_UNSUPPORTED');
   if (input.action === 'write') return generate(input.content, input.format);
@@ -243,4 +248,4 @@ async function processOffice(input) {
   const next = Math.min(result.units.length, start + selected.length);
   return { ...response, units: selected, nextStart: next < result.units.length ? next : null, truncated: next < result.units.length || selected.some(u => u.contentTruncated) };
 }
-module.exports = { processOffice };
+module.exports = { processOffice, extractOfficeUnits };

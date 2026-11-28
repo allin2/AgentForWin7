@@ -12,6 +12,8 @@
 
 ## 当前交付、进行中的工作与授权
 
+- [A9-78 纯内网办公与执行第 1 批](tasks/A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md) 在 `dev/a9-78-local-office-power` 本地开发，基线 `f2ee0f7a…`。文件筛选、场景工具与同服务模型快切已接入。DOCX、XLSX、EML 和纯文本提取与检索已有开发机证据。便携执行、XLS 资料适配、PDF 及 Excel 产品写入链路待完成。Win7 实机、性能实测、正式门 A/B 与发布为 `NOT_PERFORMED`。
+
 - [Staging State 与 Shell 修复合入](tasks/README.md#当前工作与待批准任务) 基于私有主线 `9c7d1ad3…`，移植 `95055739…` 的 State/Shell 修复与对应测试。内容涵盖损坏元数据、Provider 入场、目录改名和锁续期诊断。Linux 开发机的同源码组合通过 State 定向回归 331 项、Shell 定向回归 87 项。Windows 夹具沿用主线 `76d8327a…`。本组合的 Win7 实机验证为 `NOT_PERFORMED`，PID 复用导致的锁接管仍为 `BLOCKED`。见 [ADR-0364](DECISIONS.md#adr-0364-staging-state-与-shell-修复合入)。
 
 - [A9-71 同目录并行](tasks/A9_71_SAME_WORKSPACE_READONLY_CONCURRENCY.md#9-主线集成) 与 [A9-74 收件箱和提醒](tasks/A9_72_INBOX_REMINDERS.md#11-主线集成与验证) 完成开发机集成验证。合并父提交为 `8ec0174b…` 与 `76affa21…`，后者包含 A9-71 交接 `8e8caa57…`。Electron 22 同目录 6 项、跨工作区 10 项、提醒 4 项通过。历史 Win7 r7 绑定 `76affa21…` 的开发包，当前组合的目标机验证为 `NOT_PERFORMED`。

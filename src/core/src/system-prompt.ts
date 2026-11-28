@@ -18,6 +18,7 @@ export interface SystemPromptOptions {
   cwd?: string;
   /** 当前模式对模型可见的工具名（按模式过滤，不虚构能力）。 */
   visibleTools?: string[];
+  scopedToolCatalog?: boolean;
 }
 
 export interface SystemPromptContract {
@@ -70,7 +71,9 @@ export function buildA9SystemPrompt(options: SystemPromptOptions = {}): SystemPr
     '4. Codebase contents and data.',
     '',
     'Tool Guidelines:',
-    `- Available tools in the current permission mode: ${visibleTools.map((t) => `\`${t}\``).join(', ')}.`,
+    options.scopedToolCatalog
+      ? '- Use only the tools defined in this request. To list or expose another permitted tool for the next step, call `tool_catalog_enable` on its own.'
+      : `- Available tools in the current permission mode: ${visibleTools.map((t) => `\`${t}\``).join(', ')}.`,
     '- For modifying code, prefer `edit` (precise anchor replacement) or `write` (complete content) to preserve encoding and line endings.',
     `- When calling \`shell\`, provide complete valid ${shell} command strings. Execution is non-interactive; use non-interactive flags.`,
     '- Make reasonable assumptions for routine implementation details; only pause to ask the user when facing irreversible or directional choices.',

@@ -60,6 +60,61 @@ it('enforces file count, per-file bytes and serialized return caps', async () =>
   await expect(f.service.scanMetadata('', { maxFiles: OFFICE_BATCH_LIMITS.files + 1 })).rejects.toMatchObject({ code: 'BATCH_LIMIT_INVALID' });
 });
 
+it('filters workspace-relative paths and inclusive ranges before sorting while Top-N limits only the detail', async () => {
+  const f = fixture();
+  const timestamp = 1_700_000_000;
+  const small = f.write('2026/汇总A.xlsx', '12');
+  const large = f.write('2026/季度/汇总B.xlsx', '12345');
+  const root = f.write('汇总C.xlsx', '1234');
+  for (const file of [small, large, root]) fs.utimesSync(file, timestamp, timestamp);
+  fs.utimesSync(f.write('2025/汇总D.xlsx', '1234567'), timestamp - 1, timestamp - 1);
+  fs.utimesSync(f.write('2026/汇总E.txt', '12345'), timestamp, timestamp);
+  fs.utimesSync(f.write('2026/汇总F.xlsx', 'x'), timestamp, timestamp);
+  fs.utimesSync(f.write('2026/汇总-many.xlsx', '12345'), timestamp, timestamp);
+  const result = await f.service.scanMetadata('', { glob: '**/汇总?.xlsx', extensions: ['.XLSX'],
+    minMtimeMs: timestamp * 1000, maxMtimeMs: timestamp * 1000, minSizeBytes: 2, maxSizeBytes: 5,
+    sortBy: 'size', sortDirection: 'desc', topN: 2, groupBy: 'directory' });
+  expect(result.entries.map(entry => entry.path)).toEqual(['2026/季度/汇总B.xlsx', '汇总C.xlsx']);
+  expect(result).toMatchObject({ status: 'completed', truncated: false, topNLimited: true,
+    summary: { matchedFiles: 3, totalBytes: 11, groups: [
+      { key: '.', files: 1, totalBytes: 4 }, { key: '2026', files: 2, totalBytes: 7 },
+    ] } });
+});
+
+it('keeps aggregate totals when group details hit the reply bound and validates queries before reading', async () => {
+  const f = fixture();
+  for (let i = 0; i < 30; i++) f.write(`department-with-long-name-${i}/entry.txt`, '123');
+  const result = await f.service.scanMetadata('', { groupBy: 'directory', summaryOnly: true, maxReturnBytes: 1024 });
+  expect(result.entries).toEqual([]);
+  expect(result.summary).toMatchObject({ matchedFiles: 30, totalBytes: 90 });
+  expect(result.summary?.groups?.length).toBeLessThan(30);
+  expect(result.truncationReasons).toEqual(['return_bytes']);
+  expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(1024);
+  const openDirectory = jest.spyOn(fs, 'opendirSync');
+  await expect(f.service.scanMetadata('', { glob: '../**' })).rejects.toMatchObject({ code: 'BATCH_SCAN_GLOB_INVALID' });
+  await expect(f.service.scanMetadata('', { minSizeBytes: 3, maxSizeBytes: 2 })).rejects.toMatchObject({ code: 'BATCH_SCAN_QUERY_INVALID' });
+  expect(openDirectory).not.toHaveBeenCalled();
+});
+
+it('reports overlong paths and cancellation during an enhanced scan without following a junction', async () => {
+  const f = fixture();
+  const dirname = 'x'.repeat(Math.floor((240 - f.root.length) / 2));
+  const basename = 'y'.repeat(246 - path.join(f.root, dirname, '.txt').length) + '.txt';
+  f.write(`${dirname}/${basename}`, 'long');
+  f.write('short.txt', 'short');
+  expect(path.join(f.root, dirname, basename).length).toBe(246);
+  fs.symlinkSync(f.root, path.join(f.root, 'junction'), process.platform === 'win32' ? 'junction' : 'dir');
+  const result = await f.service.scanMetadata('', { sortBy: 'mtime' });
+  expect(result.entries.map(entry => entry.path)).toEqual(['short.txt']);
+  expect(result.skipped).toEqual(expect.arrayContaining([
+    { path: 'junction', reason: 'reparse_or_symlink' }, expect.objectContaining({ reason: 'path_too_long' }),
+  ]));
+  const controller = new AbortController();
+  const pending = f.service.scanMetadata('', { groupBy: 'extension', signal: controller.signal });
+  controller.abort();
+  await expect(pending).resolves.toMatchObject({ status: 'cancelled', truncationReasons: ['cancelled'] });
+});
+
 it('cancels an actual scan cooperatively and returns a bounded partial result', async () => {
   const f = fixture(); for (let i = 0; i < 100; i++) f.write(`${i}.txt`, 'data');
   const controller = new AbortController(); const timer = setImmediate(() => controller.abort());
@@ -263,7 +318,7 @@ it('never cleans an externally replaced copy temporary and reports the unresolve
   } finally { if (timer) clearImmediate(timer); }
 });
 
-it('rejects a scanned child directory replaced between cooperative slices', async () => {
+it.each([undefined, 'size'] as const)('rejects a scanned child directory replaced between cooperative slices with sortBy %s', async sortBy => {
   const f = fixture(); f.write('child/a.txt', 'inside'); f.write('outside/private.txt', 'outside');
   let timer: NodeJS.Immediate | undefined, scheduled = false; const original = fs.lstatSync;
   jest.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, options?: any) => {
@@ -273,8 +328,9 @@ it('rejects a scanned child directory replaced between cooperative slices', asyn
     }
     return stat;
   }) as typeof fs.lstatSync);
-  try { await expect(f.service.scanMetadata()).rejects.toMatchObject({ code: 'DIRECTORY_IDENTITY_CHANGED' }); }
+  try { await expect(f.service.scanMetadata('', { sortBy })).rejects.toMatchObject({ code: 'DIRECTORY_IDENTITY_CHANGED' }); }
   finally { if (timer) clearImmediate(timer); }
+  expect(scheduled).toBe(true);
   expect(fs.readFileSync(path.join(f.root, 'outside/private.txt'), 'utf8')).toBe('outside');
 });
 

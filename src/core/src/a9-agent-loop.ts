@@ -22,7 +22,8 @@ import { PolicyEngine } from './policy';
 import { ToolRegistry } from './tools';
 import { a9ToolSpecs, normalizeToolCallArgs } from './a9-tools';
 import { officeWorkflowToolSpecs, isOfficeRead, isOfficeWrite } from './a9-office-tools';
-import { buildA9SystemPrompt } from './system-prompt';
+import { A9_TOOL_SCENARIOS, A9ToolScenario, catalogEnableTool } from './a9-tool-scenarios';
+import { A9_SYSTEM_PROMPT_VERSION, buildA9SystemPrompt } from './system-prompt';
 import { LoopDetector, TurnOutcome } from './loop-control';
 import * as crypto from 'crypto';
 import * as path from 'path';
@@ -486,7 +487,7 @@ export interface A9ContinuationContext {
   unknownPaths: string[];
   opaqueUnknown: boolean;
 }
-export interface A9TurnOptions { signal?: AbortSignal; continuation?: A9ContinuationContext }
+export interface A9TurnOptions { signal?: AbortSignal; continuation?: A9ContinuationContext; toolScenario?: A9ToolScenario }
 
 export interface A9TurnResult {
   turnId: string;
@@ -592,7 +593,17 @@ export class A9AgentLoop {
   }
 
   private cachedToolSchemaTokens: number | undefined;
-  /** 工具定义随每次请求发送，其 Token 成本必须计入预算；工具集在构造后不再变化，估算一次即可。 */
+  private toolScenario?: A9ToolScenario;
+  private extraTool?: string;
+
+  private visibleToolSpecs() {
+    const specs = this.toolRegistry.list();
+    if (!this.toolScenario) return specs.filter(spec => spec.name !== catalogEnableTool.name);
+    const allowed = new Set<string>(A9_TOOL_SCENARIOS[this.toolScenario]);
+    return specs.filter(spec => spec.name === catalogEnableTool.name || spec.name === this.extraTool || allowed.has(spec.name));
+  }
+
+  /** 工具定义随每次请求发送，场景或展开变化时重新估算 Token。 */
   private toolSchemaTokens(): number {
     if (this.cachedToolSchemaTokens === undefined) {
       this.cachedToolSchemaTokens = estimateToolSchemaTokens(this.modelToolDefinitions());
@@ -601,7 +612,7 @@ export class A9AgentLoop {
   }
 
   private modelToolDefinitions() {
-    return this.toolRegistry.list().map((t) => ({
+    return this.visibleToolSpecs().map((t) => ({
       name: t.name,
       description: t.description,
       parameters: t.inputSchema as unknown as Record<string, unknown>,
@@ -631,6 +642,7 @@ export class A9AgentLoop {
     for (const spec of officeWorkflowToolSpecs(this.permissionMode, config.officeWorkflow?.supportedTools ?? [])) {
       this.toolRegistry.register(spec);
     }
+    this.toolRegistry.register(catalogEnableTool);
   }
 
   private async officeApproval(name: string, args: Record<string, unknown>, turnId: string) {
@@ -647,7 +659,7 @@ export class A9AgentLoop {
 
   /** 当前对模型可见的工具名列表（Read Only 下不含写、删除和 shell）。 */
   getVisibleTools(): string[] {
-    return this.toolRegistry.list().map((spec) => spec.name);
+    return this.visibleToolSpecs().map((spec) => spec.name);
   }
 
   getCurrentPlan(): A9VisiblePlan | undefined {
@@ -676,6 +688,9 @@ export class A9AgentLoop {
   }
 
   private async runAuditedTurn(userPrompt: string, options: A9TurnOptions): Promise<A9TurnResult> {
+    this.toolScenario = options.toolScenario && Object.prototype.hasOwnProperty.call(A9_TOOL_SCENARIOS, options.toolScenario) ? options.toolScenario : undefined;
+    this.extraTool = undefined;
+    this.cachedToolSchemaTokens = undefined;
     this.pendingImages = [];
     this.imageReads = 0;
     this.suspended = undefined;
@@ -715,7 +730,9 @@ export class A9AgentLoop {
       projectInstructions = { status: 'decode_error', bytes: 0 };
     }
 
-    if (!this.conversationHistory.some((m) => m.role === 'system')) {
+    const generatedPromptIndex = this.conversationHistory.findIndex(message =>
+      message.role === 'system' && message.content.startsWith(`[${A9_SYSTEM_PROMPT_VERSION}] `));
+    if (generatedPromptIndex >= 0 || !this.conversationHistory.some((m) => m.role === 'system')) {
       const systemPromptContract = buildA9SystemPrompt({
         cwd: this.config.workspaceRoot,
         targetOs: this.config.targetOs,
@@ -723,8 +740,11 @@ export class A9AgentLoop {
         shell: this.config.shellOptions?.kind,
         ...(this.config.shellOptions?.version ? { shellVersion: this.config.shellOptions.version } : {}),
         visibleTools: this.getVisibleTools(),
+        scopedToolCatalog: this.toolScenario !== undefined,
       });
-      this.conversationHistory.push({ role: 'system', content: systemPromptContract.content });
+      const promptMessage: A9LoopMessage = { role: 'system', content: systemPromptContract.content };
+      if (generatedPromptIndex >= 0) this.conversationHistory[generatedPromptIndex] = promptMessage;
+      else this.conversationHistory.push(promptMessage);
     }
 
     const previousIndex = this.conversationHistory.findIndex(isProjectInstructionMessage);
@@ -1047,14 +1067,12 @@ export class A9AgentLoop {
 
     // 先消费审批挂起时未执行的同一批 tool call。
     if (leadingQueue.length > 0) {
-      const queueResult = await this.drainToolCallQueue(turnId, signal, leadingQueue, stepCount, toolCallsExecuted);
+      const queueResult = await this.drainToolCallQueue(turnId, signal, leadingQueue, stepCount, toolCallsExecuted, false);
       if (queueResult.kind === 'suspended') return queueResult.result;
       if (queueResult.kind === 'final') return queueResult.result;
       stepCount = queueResult.stepCount;
       toolCallsExecuted = queueResult.toolCallsExecuted;
     }
-
-    const openAITools = this.modelToolDefinitions();
 
     while (stepCount < maxSteps) {
       if (signal?.aborted) {
@@ -1093,6 +1111,7 @@ export class A9AgentLoop {
       };
 
       let chunkBytesThisResponse = 0;
+      const openAITools = this.modelToolDefinitions();
       try {
         const send = (scale: number) => {
           const assembled = this.assembleRequest(scale);
@@ -1373,12 +1392,14 @@ export class A9AgentLoop {
     queue: A9ModelToolCall[],
     stepCount: number,
     toolCallsExecuted: number,
+    freshModelBatch = true,
   ): Promise<
     | { kind: 'continue'; stepCount: number; toolCallsExecuted: number }
     | { kind: 'suspended'; result: A9TurnResult }
     | { kind: 'final'; result: A9TurnResult }
   > {
     let executed = toolCallsExecuted;
+    const advertisedTools = new Set(this.getVisibleTools());
     for (let index = 0; index < queue.length; index++) {
       const tc = queue[index];
       // C-3：截断的工具调用不执行，向对话历史追加说明。
@@ -1423,7 +1444,7 @@ export class A9AgentLoop {
 
       // The question tool was attempted in the suspended model batch. On answer
       // it completes as a successful information request.
-      if (tc.name !== 'ask_user') this.turnStats.attempted += 1;
+      if (tc.name !== 'ask_user' && tc.name !== catalogEnableTool.name) this.turnStats.attempted += 1;
 
       // 循环卡死检测（同一 Turn 内连续重复）。
       if (this.loopDetector.observe(tc.name, parsedArgs)) {
@@ -1442,6 +1463,7 @@ export class A9AgentLoop {
       // 未知工具：结构化回执，不执行。
       let specApprovalLevel: ApprovalLevel;
       try {
+        if (!advertisedTools.has(tc.name)) throw new Error('Tool was not advertised');
         specApprovalLevel = this.toolRegistry.resolve(tc.name).approvalLevel;
       } catch (_err) {
         this.conversationHistory.push({
@@ -1470,6 +1492,27 @@ export class A9AgentLoop {
           toolName: tc.name,
           content: `Error: tool input validation failed for ${tc.name}: ${err.message}`,
         });
+        continue;
+      }
+
+      if (tc.name === catalogEnableTool.name) {
+        const requested = validatedCall.args.name;
+        const hidden = this.toolRegistry.list().map(tool => tool.name).filter(name => !advertisedTools.has(name));
+        let result: Record<string, unknown>;
+        if (!freshModelBatch || queue.length !== 1) {
+          result = { code: 'A9_TOOL_CATALOG_REQUIRES_SOLO_CALL' };
+        } else if (requested === undefined) {
+          result = { available: hidden };
+        } else if (typeof requested === 'string' && hidden.includes(requested)) {
+          this.extraTool = requested;
+          this.cachedToolSchemaTokens = undefined;
+          result = { enabled: requested };
+        } else {
+          result = { code: 'A9_TOOL_CATALOG_UNAVAILABLE' };
+        }
+        this.conversationHistory.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, content: JSON.stringify(result) });
+        this.emitEvent({ type: 'tool_end', turnId, timestamp: new Date().toISOString(),
+          data: { toolName: tc.name, callId: tc.id, step: stepCount, ...result } });
         continue;
       }
 

@@ -366,3 +366,9 @@
 | ADR-0361 | A9-70 配对转移 Windows 8.3 根目录别名边界与 CI 权限夹具登记 | Accepted |
 | ADR-0362 | 全项目体验与交互重构（复杂留给系统） | Accepted |
 | ADR-0364 | Staging State 与 Shell 修复合入 | Accepted |
+| ADR-0369 | A9-78 工作区文件扫描筛选与聚合 | Accepted |
+| ADR-0370 | A9-78 按轮裁剪模型工具定义 | Accepted |
+| ADR-0371 | A9-78 同服务模型快捷切换 | Accepted |
+| ADR-0372 | A9-78 本地资料片段与只读文字差异 | Accepted |
+| ADR-0373 | A9-78 按需资料全文索引 | Accepted |
+| ADR-0374 | A9-78 Excel 对账的精确数值与预览 | Accepted |

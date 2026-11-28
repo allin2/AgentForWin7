@@ -110,7 +110,9 @@ function createA9Api(scope) {
     activateWorkspace: values => a9Request('a9.workspace.activate', values),
     closeWorkspace: workspaceId => a9Request('a9.workspace.close', { workspaceId, confirmed: true }),
     forScope: scope => createA9Api(scope),
-    startDefaultConversation: (prompt, mode) => a9Request('a9.workdir.start', { prompt, ...(mode !== undefined ? { mode } : {}) }),
+    startDefaultConversation: (prompt, mode, toolScenario) => a9Request('a9.workdir.start', {
+      prompt, ...(mode !== undefined ? { mode } : {}), ...(toolScenario !== undefined ? { toolScenario } : {}),
+    }),
     getWorkdir: () => boundRequest('a9.workdir.get', {}),
     openWorkdir: () => boundRequest('a9.workdir.open', {}),
     renameWorkdir: name => boundRequest('a9.workdir.rename', { name }),
@@ -126,7 +128,7 @@ function createA9Api(scope) {
     probeProvider: () => boundRequest('a9.provider.probe', {}),
     previewImage: (conversationId, reference) => boundRequest('a9.image.preview', { conversationId, reference }),
     configureShell: (values) => boundRequest('a9.shell.configure', values),
-    submitTurn: (prompt) => boundRequest('a9.turn.submit', { prompt }),
+    submitTurn: (prompt, toolScenario) => boundRequest('a9.turn.submit', { prompt, ...(toolScenario !== undefined ? { toolScenario } : {}) }),
     continueTask: (conversationId, taskId, interruptedTurnId, recoveryRevision) => boundRequest('a9.task.continue', {
       conversationId, taskId, interruptedTurnId, recoveryRevision,
     }),

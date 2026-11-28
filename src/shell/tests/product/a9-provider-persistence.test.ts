@@ -715,6 +715,42 @@ describe('R4: provider config persistence and DPAPI integration', () => {
     }
   }, 30_000);
 
+  it('A9-78 switches only between saved same-endpoint models and restores the selection from disk', async () => {
+    const requests: any[] = [];
+    const fixture = await startRecordingModel(requests, { secondModelTextOnly: true });
+    let runtime = makeRuntime();
+    try {
+      runtime.setMode('full_access');
+      await runtime.configureProvider({ baseUrl: fixture.baseUrl, model: 'qwen-27b', quickModels: ['deepseek-flash'] });
+      fs.writeFileSync(path.join(env.workspaceRoot, 'note.txt'), 'prior evidence', 'utf8');
+      expect((await runtime.submitTurn('MARKER-FIRST-USER', { toolScenario: 'office' })).ok).toBe(true);
+      const scoped = requests.find(request => request.tools.some((tool: any) => tool.function.name === 'tool_catalog_enable'));
+      expect(scoped).toBeDefined();
+      expect(scoped.tools.length).toBeLessThanOrEqual(11);
+      expect(scoped.tools.some((tool: any) => tool.function.name === 'shell')).toBe(false);
+      const count = requests.length;
+      await expect(runtime.configureProvider({ quickSwitch: true, baseUrl: fixture.baseUrl, model: 'invented' }))
+        .rejects.toMatchObject({ code: 'A9_PROVIDER_QUICK_MODEL_UNAVAILABLE' });
+      await expect(runtime.configureProvider({ quickSwitch: true, baseUrl: fixture.baseUrl + '/other', model: 'deepseek-flash' }))
+        .rejects.toMatchObject({ code: 'A9_PROVIDER_QUICK_MODEL_UNAVAILABLE' });
+      expect(requests).toHaveLength(count);
+      expect(await runtime.configureProvider({ quickSwitch: true, baseUrl: fixture.baseUrl, model: 'deepseek-flash' }))
+        .toMatchObject({ ok: true, model: 'deepseek-flash', probe: { classification: 'tool_calling' } });
+      expect((await runtime.submitTurn('MARKER-SECOND')).ok).toBe(true);
+      const firstAfterSwitch = requests.slice(count).find(request => request.tools[0]?.function.name !== 'probe_test_echo');
+      expect(firstAfterSwitch.model).toBe('deepseek-flash');
+      expect(firstAfterSwitch.messages).toEqual(expect.arrayContaining([
+        expect.objectContaining({ role: 'user', content: 'MARKER-FIRST-USER' }),
+        expect.objectContaining({ role: 'tool', name: 'read' }),
+      ]));
+      await runtime.shutdown();
+      runtime = makeRuntime();
+      expect(runtime.getSnapshot().provider).toMatchObject({
+        model: 'deepseek-flash', quickModels: expect.arrayContaining(['qwen-27b', 'deepseek-flash']),
+      });
+    } finally { await runtime.shutdown(); await fixture.close(); }
+  }, 30_000);
+
   it('header-only provider (no API key) restores after restart via fake DPAPI', async () => {
     const fixture = await startFixtureModel();
     try {

@@ -2,6 +2,7 @@
 const path = require('path');
 const fs = require('fs');
 const { Worker } = require('worker_threads');
+const { documentFormat } = require('./a9-document-parser');
 function fail(code) { throw Object.assign(new Error(code), { code }); }
 function officeAvailable() {
   return ['docx', 'exceljs', '@xmldom/xmldom', 'jszip'].every(name => {
@@ -9,8 +10,9 @@ function officeAvailable() {
     catch (_) { return false; }
   });
 }
-function createOfficeService({ workspaceRoot, workspace, workspaceService, containsSensitiveData, timeoutMs = 15000, workerPath }) {
+function createOfficeService({ workspaceRoot, workspace, workspaceService, containsSensitiveData, documentIndex, timeoutMs = 15000, workerPath }) {
   let active = null;
+  let indexActive = false;
   let closed = false;
   async function execute(input, signal) {
     if (closed) fail('A9_OFFICE_CLOSED');
@@ -54,9 +56,68 @@ function createOfficeService({ workspaceRoot, workspace, workspaceService, conta
     const result = await execute({ action, format: kind, buffer: file.buffer, start: args.start, limit: args.limit }, signal);
     return { ...result, path: file.path, sha256: file.sha256, bytes: file.bytes };
   }
+  async function readDocumentSnapshot(target, expectedSha256, signal) {
+    const segments = target.split(/[\\/]/);
+    if (path.isAbsolute(target) || path.win32.isAbsolute(target) || /[:\x00-\x1f]/.test(target) ||
+        segments.some(segment => !segment || ['.', '..', '.git', '.agent_recovery'].includes(segment.toLowerCase()))) fail('A9_OFFICE_PATH_INVALID');
+    const kind = documentFormat(target);
+    const file = await workspace.readOfficeFile(workspaceRoot, target, signal, true);
+    if (documentFormat(file.path) !== kind) fail('A9_DOCUMENT_FORMAT_MISMATCH');
+    if (containsSensitiveData?.(file.path)) fail('A9_OFFICE_SENSITIVE_PATH');
+    if (expectedSha256 !== undefined && file.sha256 !== expectedSha256) fail('A9_OFFICE_CHANGED');
+    return file;
+  }
+  async function searchDocuments(args, signal) {
+    if (!documentIndex) fail('A9_DOCUMENT_INDEX_UNAVAILABLE');
+    if (indexActive) fail('A9_OFFICE_BUSY');
+    indexActive = true;
+    try {
+      const settings = documentIndex();
+      const facts = [];
+      let bytes = 0;
+      const seen = new Set();
+      for (const target of args.paths) {
+        const snapshot = await readDocumentSnapshot(target, undefined, signal);
+        bytes += snapshot.bytes;
+        if (bytes > 24 * 1024 * 1024) fail('A9_DOCUMENT_INDEX_INPUT_LIMIT');
+        const key = process.platform === 'win32' ? snapshot.path.toLowerCase() : snapshot.path;
+        if (seen.has(key)) fail('A9_DOCUMENT_INDEX_DUPLICATE_PATH');
+        seen.add(key);
+        facts.push({ path: snapshot.path, sha256: snapshot.sha256, mtime: snapshot.mtime, bytes: snapshot.bytes });
+      }
+      const check = await execute({ action: 'index_check', settings, facts }, signal);
+      const documents = [];
+      let payloadBytes = 0;
+      for (const target of check.refresh) {
+        const fact = facts.find(item => item.path === target);
+        const snapshot = await readDocumentSnapshot(target, fact.sha256, signal);
+        if (snapshot.mtime !== fact.mtime || snapshot.bytes !== fact.bytes) fail('A9_DOCUMENT_INDEX_STALE');
+        const parsed = await execute({ action: 'parse_index', snapshots: [snapshot] }, signal);
+        const serialized = JSON.stringify(parsed);
+        if (containsSensitiveData?.(serialized)) fail('A9_DOCUMENT_INDEX_SENSITIVE_DATA');
+        payloadBytes += Buffer.byteLength(serialized, 'utf8');
+        if (payloadBytes > 2 * 1024 * 1024) fail('A9_DOCUMENT_INDEX_INPUT_LIMIT');
+        documents.push(parsed);
+      }
+      return await execute({ action: 'index_search', settings, facts, documents, query: args.query,
+        start: args.start, limit: args.limit }, signal);
+    } finally {
+      indexActive = false;
+    }
+  }
   return {
     inspect: (args, signal) => read('inspect', args, signal),
     read: (args, signal) => read('read', args, signal),
+    searchDocuments,
+    async extractDocument(args, signal) {
+      const snapshot = await readDocumentSnapshot(args.path, args.fileSha256, signal);
+      return execute({ action: 'extract', snapshots: [snapshot], start: args.start, limit: args.limit }, signal);
+    },
+    async diffDocuments(args, signal) {
+      const left = await readDocumentSnapshot(args.left, args.leftSha256, signal);
+      const right = await readDocumentSnapshot(args.right, args.rightSha256, signal);
+      return execute({ action: 'diff', snapshots: [left, right], start: args.start, limit: args.limit }, signal);
+    },
     async writeCopy(args, turnId, signal) {
       if (closed) fail('A9_OFFICE_CLOSED');
       if (signal?.aborted) fail('A9_OFFICE_CANCELLED');

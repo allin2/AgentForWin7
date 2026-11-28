@@ -32,8 +32,13 @@ describe('A9-26 environment facts', () => {
     expect(ps2).toContain('ConvertFrom-Json');
     expect(ps2).toContain('Get-FileHash');
     expect(ps5).not.toContain('Invoke-WebRequest');
+    for (const powershell of [ps2, ps5]) {
+      expect(powershell).toContain('不可用 &&、||');
+      expect(powershell).toContain('Out-File 默认编码不是 UTF-8');
+    }
     expect(cmd).toContain('CMD 语法');
     expect(cmd).not.toContain('Invoke-WebRequest');
+    expect(cmd).not.toContain('Out-File');
   });
 
   it('R4-03 macOS fact block and default System Prompt never invent Win7', async () => {
