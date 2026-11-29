@@ -96,3 +96,8 @@ Win7-Validation: NOT_PERFORMED
 - 首轮发布回归报 8 项历史夹具不匹配。Alpha.4～Alpha.10 用例把 A9-78 当前 helper 源码与旧锁比较，改用源码 `7e45ee5c…` 和历史注册表后 17 项通过。WIN7-37 闭包用例在当前产品源码中查找历史模型预览表达式，改用任务书记录的 `dd6cb1a…` 后定向通过。两处修正各自使用系统临时目录和真实核验或构建入口。首败和定向复验记录与开发 ZIP 同目录。
 - 在 `b403d63e…` 上复跑 `npm run verify:release` 为 `PASS`，418 项通过，16 项按规则登记为 `NOT_PERFORMED`（Windows PowerShell 5.1、历史归档及历史候选）。完整日志为 `verify-release-final.log`。文档检查、Git 差异检查与 UTF-8 无 BOM / LF 检查通过。发布夹具与记录提交沿用 `547dc7d1…` 装配的开发 ZIP。
 - Win10 已确认原生 helper 双构建和冒烟。此 ZIP 的 Windows 产品启动和包内调用、Win7 SP1 x64 实机及性能项 [#1～#12](../PERFORMANCE_BUDGET.md)、门 A/B 为 `NOT_PERFORMED`。PDFium 静态工件及 PDF 路径仍待独立准入。
+
+### Win10 整包冒烟准备
+
+- 通过既有 SSH 主机密钥只读确认 `WIN-2JQ66JE4HTQ` 的 `a9builder` 已在 console Session 2 登录。系统临时目录和既有构建根均无重解析点。计划运行使用独立的 `product-smoke-547dc7d1-r1`，避免混入 helper 双构建历史。
+- [启动脚本](../../scripts/release/validation/win10/start-a9-78-product-smoke.ps1) 校验固定 ZIP、输入及普通用户身份。被测产品走包自带的启动测试入口，表格消费者走包内 D-013 和 SQLite。Python、BusyBox、XLS 索引和 Excel 对账撤销用离线夹具执行，日志留在独立运行目录。开发机已从同一 ZIP 解包复跑表格消费者，7 个作业通过。Win10 PowerShell 5.1 解析启动脚本与派发脚本均无语法错误。Win10 整包执行等待运行授权，现为 `NOT_PERFORMED`。

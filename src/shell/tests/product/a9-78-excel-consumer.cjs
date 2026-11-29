@@ -1,6 +1,7 @@
 'use strict';
 // Run with Electron 22 in Node mode and PYTHONPATH pointing at the locked wheel closure.
 // Arguments: Python executable, Electron ABI 110 SQLite root, optional extracted app root.
+// Win10: --packaged-win10, package SQLite root, extracted app root, fixture directory.
 // The macOS Python subprocess is a development surrogate for the Windows Runner.
 const assert = require('assert/strict');
 const { execFile: rawExecFile } = require('child_process');
@@ -14,19 +15,28 @@ async function verify() {
   assert.equal(process.versions.electron, '22.3.27');
   assert.equal(process.versions.modules, '110');
   const python = process.argv[2] || 'python3';
+  const win10 = python === '--packaged-win10';
   const sqliteRoot = process.argv[3];
   assert.ok(sqliteRoot, 'Provide the Electron ABI 110 SQLite directory');
   const packagedApp = process.argv[4] && path.resolve(process.argv[4]);
+  const fixtureDirectory = process.argv[5];
   const product = path.join(packagedApp || path.resolve(__dirname, '../..'), 'product');
   const workspace = packagedApp ? require(path.join(packagedApp, 'workspace/dist')) : require('../../../workspace/dist');
   const { createOfficeService } = require(path.join(product, 'a9-office-service'));
   const { createOfficeWorkflow, createOfficeApprovalAuthority } = require(path.join(product, 'a9-office-workflow'));
+  const runtime = packagedApp && require(path.join(product, 'a9-package-runtime')).loadA9PackageRuntime({ argv: ['--portable'], env: {} });
   if (packagedApp) {
-    const runtime = require(path.join(product, 'a9-package-runtime')).loadA9PackageRuntime({ argv: ['--portable'], env: {} });
+    assert.ok(runtime, 'Missing packaged runtime descriptor');
     assert.equal(runtime.releaseId, 'WIN7-CODING-AGENT-A9-78-DEV');
     assert.equal(runtime.runnerHelperProtocol, 3);
     assert.equal(runtime.packagedOffice.python.version, '3.8.10');
     assert.ok(runtime.packagedOffice.busybox.path.endsWith(path.join('office', 'busybox', 'busybox64.exe')));
+  }
+  if (win10) {
+    assert.equal(process.platform, 'win32');
+    assert.equal(process.arch, 'x64');
+    assert.ok(runtime && fixtureDirectory, 'Provide the extracted package and Excel fixtures');
+    assert.equal(await fs.realpath(sqliteRoot), runtime.storageRoot);
   }
   const temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'win7-agent-a9-78-excel-')));
   const root = path.join(temporary, '工作 区');
@@ -39,12 +49,28 @@ async function verify() {
   let office;
   try {
     await fs.mkdir(root);
+    let executePackaged;
+    if (win10) {
+      const { createTrustedShellLoopAdapter, StdioHelperTransport, TrustedShellRunner } = require(path.join(packagedApp, 'runner/dist'));
+      const runner = new TrustedShellRunner({ helperTransport: new StdioHelperTransport(runtime.runnerHelper),
+        helperProtocolVersion: runtime.runnerHelperProtocol, packagedOffice: runtime.packagedOffice, logDir: path.join(temporary, 'logs') });
+      executePackaged = createTrustedShellLoopAdapter(runner).executePackagedOffice;
+      const { withPythonScript } = require(path.join(product, 'a9-office-python'));
+      const check = { cwd: root, timeoutMs: 15_000, maxOutputBytes: 4096 };
+      const busybox = await runner.executePackagedOffice('busybox', { ...check, command: "printf A9_78_BUSYBOX_OK | grep A9_78_BUSYBOX_OK" });
+      assertProbe(busybox, 'A9_78_BUSYBOX_OK');
+      const pythonScript = 'import sys, openpyxl, xlrd, et_xmlfile\nassert sys.version_info[:3] == (3, 8, 10)\nassert sys.flags.utf8_mode == 1\nprint("A9_78_PYTHON_中文")\n';
+      const portablePython = await withPythonScript(pythonScript, undefined, filename =>
+        runner.executePackagedOffice('python', { ...check, command: filename }));
+      assertProbe(portablePython, 'A9_78_PYTHON_中文');
+    }
     const service = new workspace.A9WorkspaceService(root);
     office = createOfficeService({ workspaceRoot: root, workspace, workspaceService: service,
       documentIndex: () => ({ dataRoot: temporary, file: path.join(temporary, `a9-document-index-${indexId}.sqlite`),
         sqliteModule: require.resolve(path.join(sqliteRoot, 'node_modules', 'better-sqlite3')) }),
       executePython: async (filename, cwd, signal) => {
         jobs.push(cwd);
+        if (executePackaged) return executePackaged('python', filename, { cwd, signal, timeoutMs: 30_000, maxOutputBytes: 4096 });
         try {
           const result = await execFile(python, ['-X', 'utf8', '-B', filename], { cwd, signal, timeout: 10_000, env });
           return { ...result, status: 'exited', exitCode: 0, processTreeReaped: true };
@@ -65,8 +91,16 @@ async function verify() {
       'Path("乙 表.xlsx").write_bytes(make_xlsx({"数据": [("KEY", "AMOUNT"), ("A01", "0.31")]}))',
       'Path("丙 表.xls").write_bytes(make_biff2())',
     ].join('\n');
-    await execFile(python, ['-X', 'utf8', '-B', '-c', fixtureScript], { cwd: root, env, timeout: 10_000 });
-    const sources = ['甲 表.xlsx', '乙 表.xlsx', '丙 表.xls'].map((filename, index) => ({
+    const names = ['甲 表.xlsx', '乙 表.xlsx', '丙 表.xls'];
+    if (win10) {
+      for (const [index, name] of names.entries()) {
+        const fixture = `${['a', 'b', 'c'][index]}${path.extname(name)}`;
+        await fs.copyFile(path.join(fixtureDirectory, fixture), path.join(root, name));
+      }
+    } else {
+      await execFile(python, ['-X', 'utf8', '-B', '-c', fixtureScript], { cwd: root, env, timeout: 10_000 });
+    }
+    const sources = names.map((filename, index) => ({
       path: filename, role: ['A', 'B', 'C'][index], sheets: [index === 2 ? 'Sheet 1' : '数据'], keyColumn: 'KEY', amountColumn: 'AMOUNT',
     }));
     const turn = 'review-turn';
@@ -122,12 +156,22 @@ async function verify() {
     assert.deepEqual(restored.getCheckpointManager().undoTurn(turn).errors, []);
     await assert.rejects(fs.stat(outputPath), { code: 'ENOENT' });
     for (const directory of jobs) await assert.rejects(fs.stat(directory), { code: 'ENOENT' });
-    console.log(JSON.stringify({ status: 'PASS', evidence: 'macOS Python surrogate', electron: process.versions.electron,
-      node: process.versions.node, jobs: jobs.length, ...(packagedApp ? { packagedApp } : {}) }));
   } finally {
     try { await office?.close(); }
     finally { await fs.rm(temporary, { force: true, recursive: true }); }
   }
+  await assert.rejects(fs.stat(temporary), { code: 'ENOENT' });
+  console.log(JSON.stringify({ status: 'PASS', evidence: win10 ? 'Win10 packaged D-013 and SQLite' : 'macOS Python surrogate',
+    electron: process.versions.electron, node: process.versions.node, abi: process.versions.modules, jobs: jobs.length,
+    ...(packagedApp ? { packagedApp } : {}), ...(win10 ? { python: 'PASS', busybox: 'PASS', sqlite: 'PASS', xls: 'PASS', reconciliation: 'PASS' } : {}) }));
+}
+
+function assertProbe(result, marker) {
+  assert.equal(result.status, 'exited', result.error || result.stderr);
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(result.stdout.trim(), marker);
+  assert.equal(result.termination.containment, 'job_object');
+  assert.equal(result.termination.processTreeReaped, true);
 }
 
 verify().catch(error => { console.error(error); process.exitCode = 1; });
