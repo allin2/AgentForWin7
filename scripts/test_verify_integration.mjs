@@ -204,9 +204,9 @@ try {
   const fixtureTemp = join(fixture, 'tmp');
   mkdirSync(fixtureTemp);
   const marker = join(fixture, 'src/runner/built.marker');
-  const verify = (testSource) => {
+  const verify = (testSource, file = 'src/runner/tests/x.test.ts') => {
     rmSync(marker, { force: true });
-    writeFileSync(join(fixture, 'src/runner/tests/x.test.ts'), testSource);
+    writeFileSync(join(fixture, file), testSource);
     const result = spawnSync(process.execPath, [join(fixture, 'scripts/verify_integration.mjs'), '--quick', '--module', 'runner'], {
       encoding: 'utf8', env: { ...process.env, TMPDIR: fixtureTemp, TMP: fixtureTemp, TEMP: fixtureTemp },
     });
@@ -223,11 +223,36 @@ try {
     ["export { s } from '../../state/dist';\n", 1],
     ["const s = require('..\\\\..\\\\state\\\\dist');\n", 1],
     ["const s = require('../dist/../../state/dist/index.js');\n", 1],
+    // Second-round review: a division after postfix ++/-- or a TS non-null assertion, and a line
+    // comment ended by U+2028, previously hid the reference and the stale state/dist was loaded.
+    ["let n = 1;\nconst s = n++ / Number(require('../../state/dist').n) / 2;\n", 2],
+    ["let n = 1;\nconst s = n-- / Number(require('../../state/dist').n) / 2;\n", 2],
+    ["declare const n: number;\nconst s = n! / Number(require('../../state/dist').n) / 2;\n", 2],
+    [`// note${String.fromCharCode(0x2028)}const s = require('../../state/dist');\n`, 1],
   ]) {
     const blocked = verify(source);
     assert.equal(blocked.status, 1, source);
     assert.equal(blocked.built, false, `build ran before the guard failed: ${source}`);
     assert.ok(blocked.stderr.includes(`build-closure src/runner/tests/x.test.ts:${line} -> src/state/dist`), blocked.stderr);
+  }
+
+  // A regex after a statement head and legal tagged-template escapes are not references and do not
+  // crash the scanner (previously exit 1 from a false positive or a RangeError).
+  for (const source of ["if (process.env.X) /'..\\/..\\/state\\/dist'/.test('');\nexport {};\n",
+    "while (Date.now() < 0) /'..\\/..\\/state\\/dist'/.test('');\nexport {};\n",
+    'const tag = (s: TemplateStringsArray) => s.raw;\nexport const t = [tag`\\unicode`, tag`\\x1`, tag`\\u{110000}`];\n']) {
+    const built = verify(source);
+    assert.equal(built.status, 0, `${source}\n${built.stderr}`);
+    assert.equal(built.built, true);
+  }
+  // .cts/.mts sources compile (to .cjs/.mjs) under runner's tsconfig, so they are production code.
+  writeFileSync(join(fixture, 'src/runner/tests/x.test.ts'), 'export {};\n');
+  for (const file of ['src/runner/src/x.cts', 'src/runner/src/x.mts']) {
+    const blocked = verify("const s = require('../../state/dist');\n", file);
+    assert.equal(blocked.status, 1, file);
+    assert.equal(blocked.built, false, file);
+    assert.ok(blocked.stderr.includes(`production-isolation ${file}:1 -> src/state/dist`), blocked.stderr);
+    rmSync(join(fixture, file));
   }
 
   // The same verdicts inside the coordinator's controlled run: no build or test command is issued.
@@ -240,4 +265,4 @@ try {
 } finally {
   rmSync(fixture, { recursive: true, force: true });
 }
-console.log('PASS: real scanner blocks ./, \\, .., import(), export-from dist references before the build; comment-only references build');
+console.log('PASS: real scanner blocks ./, \\, .., import(), export-from, postfix/non-null division, U+2028-comment and .cts/.mts references before the build; comment-only, statement-head regex and tagged-template sources build');

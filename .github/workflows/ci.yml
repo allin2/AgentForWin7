@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   docs:
-    name: Docs check
+    name: Docs and tool checks
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -28,6 +28,11 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: node scripts/check_docs.mjs
+      # Entry and guard self-tests, including the R1 frozen reverse-layer baseline in
+      # test_module_graph.mjs, which the build guard alone cannot see. Node built-ins only;
+      # no package install. test:local in the jobs below does not run them.
+      - name: Tool self-tests
+        run: npm run verify:tools
 
   test:
     name: Daily tests (macOS)

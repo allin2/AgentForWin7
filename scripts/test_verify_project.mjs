@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -89,3 +89,19 @@ assert.equal(list.status, 0);
 assert.deepEqual(JSON.parse(list.stdout).groups, GROUPS);
 assert.equal(spawnSync(process.execPath, [cli, '--group', 'unknown'], { encoding: 'utf8' }).status, 1);
 console.log('PASS: groups, real CLI, release discovery, single build, failure and downstream barriers');
+
+// Default CI runs the tools group on push and pull_request. The build guard alone does not see an
+// edge added to both the source and REVERSE_TEST_DEPENDENCY_BASELINE; test_module_graph.mjs does.
+const repositoryRoot = fileURLToPath(new URL('..', import.meta.url));
+const packageScripts = JSON.parse(readFileSync(join(repositoryRoot, 'package.json'), 'utf8')).scripts;
+assert.equal(packageScripts['verify:tools'], 'node scripts/verify_project.mjs --group tools');
+assert.ok(commandsFor('tools').some(([, args]) => args[0].endsWith('test_module_graph.mjs')));
+const workflow = readFileSync(join(repositoryRoot, '.github', 'workflows', 'ci.yml'), 'utf8');
+assert.match(workflow, /^on:\n {2}push:\n {4}branches: \[main\]\n {2}pull_request:\n/m);
+const jobs = workflow.slice(workflow.indexOf('\njobs:\n')).split(/\n(?= {2}[\w-]+:\n)/).slice(1);
+const toolJobs = jobs.filter((job) => /^ {6}- (?:name: .+\n {8})?run: npm run verify:tools$/m.test(job));
+assert.equal(toolJobs.length, 1, 'exactly one CI job runs npm run verify:tools');
+// The tools group needs only Node built-ins and git, and the step runs unconditionally.
+assert.doesNotMatch(toolJobs[0], /npm ci|^\s+if:/m);
+assert.match(toolJobs[0], /node-version-file: \.nvmrc/);
+console.log('PASS: default CI runs verify:tools (module graph freeze included) without a package install');

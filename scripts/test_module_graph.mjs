@@ -89,7 +89,89 @@ for (const spec of ['c/dist', '/abs/c/dist', 'C:\\c\\dist', '../../../../outside
 assert.equal(edgeTarget('src/shell/product/a9-history.js'), 'src/shell/product/a9-history');
 assert.equal(edgeTarget('src/shell/product/a9-history'), 'src/shell/product/a9-history');
 assert.equal(edgeTarget('src/shell/product/types.d.ts'), 'src/shell/product/types');
+for (const suffix of ['.cts', '.mts', '.cjs', '.mjs', '.tsx', '.jsx', '.d.cts', '.d.mts', '.json']) {
+  assert.equal(edgeTarget(`src/shell/product/a9-history${suffix}`), 'src/shell/product/a9-history', suffix);
+}
 console.log('PASS: lexer skips comments, keeps string/regex slashes and normalizes ./, \\ and .. segments');
+
+// Second-round review: `/` context, line terminators and template escapes. Each source lists the
+// literal values a real parser (TypeScript createSourceFile) reports, in order.
+const ref = "require('../../c/dist')";
+const LS = String.fromCharCode(0x2028);
+const PS = String.fromCharCode(0x2029);
+const divisionAndRegexCases = [
+  // A `/` after a postfix operator or a TS non-null assertion divides.
+  [`let n = 1; const r = n++ / Number(${ref}.n) / 2;`, ['../../c/dist']],
+  [`let n = 1; const r = n-- / Number(${ref}.n) / 2;`, ['../../c/dist']],
+  [`const r = n! / Number(${ref}.n) / 2;`, ['../../c/dist']],
+  [`const r = o.a!.b! / Number(${ref}.n) / 2;`, ['../../c/dist']],
+  // Prefix `!`, including a `!` after a line break (never a non-null assertion), leaves a regex.
+  [`const r = !/'/.test(s); const t = ${ref};`, ['../../c/dist']],
+  [`const r = 'a' in o / Number(${ref}.n);`, ['a', '../../c/dist']],
+  [`a\n!/'/.test(s); const t = ${ref};`, ['../../c/dist']],
+  [`const r = a != /'/.test(s); const t = ${ref};`, ['../../c/dist']],
+  // After a statement head `)` a regex starts; after a call, index or grouping `)` a division.
+  ["if (process.env.X) /'..\\/..\\/c\\/dist'/.test(s);", []],
+  [`while (x) /'/.test(s);\nconst t = ${ref};`, ['../../c/dist']],
+  [`for (;;) /'/.test(s);\nconst t = ${ref};`, ['../../c/dist']],
+  [`for (const x of y) /'/.test(x);\nconst t = ${ref};`, ['../../c/dist']],
+  [`async function f() { for await (const x of y) /'/.test(x); }\nconst t = ${ref};`, ['../../c/dist']],
+  [`with (o) /'/.test(s);\nconst t = ${ref};`, ['../../c/dist']],
+  [`const r = f(x) / Number(${ref}.n) / 2;`, ['../../c/dist']],
+  [`const r = (function () { return 1; })() / Number(${ref}.n) / 2;`, ['../../c/dist']],
+  [`const r = a[0] / Number(${ref}.n) / 2; const q = 10 / Number(${ref}.n);`, ['../../c/dist', '../../c/dist']],
+  [`const r = 'x'.length / Number(${ref}.n); const q = \`x\`.length / Number(${ref}.n);`, ['x', '../../c/dist', 'x', '../../c/dist']],
+  [`const r = /a/g / Number(${ref}.n) / 2;`, ['../../c/dist']],
+  // Keywords that start an expression; the same names as properties divide.
+  ...[
+    "if (a) b(); else /'/.test(s);", "function f() { return /'/.source; }", "function f() { throw /'/.source; }",
+    "async function f() { await /'/.source; }", "function* f() { yield /'/.source; }", "const k = typeof /'/;",
+    "switch (x) { case /'/.source: break; }", "do /'/.test(s); while (0);", "void /'/.source;", "delete /'/.x;",
+    "for (const x of /'/.exec(s)) {}", "const k = a in /'/;", "const k = a instanceof /'/.constructor;",
+    "export default /'/;",
+  ].map((statement) => [`${statement}\nconst t = ${ref};`, ['../../c/dist']]),
+  [`const r = o.return / Number(${ref}.n) / 2; const q = o.typeof / Number(${ref}.n) / 2;`, ['../../c/dist', '../../c/dist']],
+  // Regex bodies: character classes and escaped slashes or quotes.
+  [`const r = /[/'\\]]/g; const q = /\\/'/; const z = /[\\/]'/; const t = ${ref};`, ['../../c/dist']],
+  // Block ends start a statement (regex); object literal ends continue an expression (division).
+  [`function f() {}\n/'/.test(s);\nconst t = ${ref};`, ['../../c/dist']],
+  [`const f = () => {}\n/'/.test(s);\nconst t = ${ref};`, ['../../c/dist']],
+  [`class A {}\n/'/.test(s);\nconst t = ${ref};`, ['../../c/dist']],
+  [`outer: { break outer; }\n/'/.test(s);\nconst t = ${ref};`, ['../../c/dist']],
+  [`switch (x) { case 1: { a(); }\n/'/.test(s); }\nconst t = ${ref};`, ['../../c/dist']],
+  [`const r = c ? a : {n: 1}.n / Number(${ref}.n) / 2;`, ['../../c/dist']],
+  [`const o = { a: {n: 1}.n / Number(${ref}.n) / 2 };`, ['../../c/dist']],
+  [`const s = \`a\${\`b\${ {x: 1}.x / Number(${ref}.n) }c\`}d\`;`, ['a', 'b', '../../c/dist']],
+  // Every ECMAScript line terminator ends a line comment; U+2028 stays inside a string literal.
+  [`// note${LS}const t = ${ref};`, ['../../c/dist']],
+  [`// note${PS}const t = ${ref};`, ['../../c/dist']],
+  [`// note\rconst t = ${ref};`, ['../../c/dist']],
+  [`#!/usr/bin/env node${LS}const t = ${ref};`, ['../../c/dist']],
+  [`const a = 'x${LS}y'; const t = ${ref};`, [`x${LS}y`, '../../c/dist']],
+  // Escapes without a cooked value are legal in tagged templates; they never throw.
+  ...['\\unicode', '\\x1', '\\u{110000}', '\\u{', '\\1'].map((escape) =>
+    [`const a = tag\`${escape}\`; const t = ${ref};`, [escape, '../../c/dist']]),
+  // Legacy octal escapes in sloppy-mode strings decode like the engine does.
+  ["const p = '\\56\\56/\\56\\56/c/dist';", ['../../c/dist']],
+];
+for (const [source, values] of divisionAndRegexCases) {
+  assert.deepEqual(extractPathLiterals(source).map(({ value }) => value), values, source);
+}
+// Tagged templates keep the raw quasi (String.raw), so a backslash path is still checked.
+assert.deepEqual(extractPathLiterals('const p = String.raw`..\\..\\c\\dist`;'),
+  [{ value: '....cdist', raw: '..\\..\\c\\dist', line: 1, kind: 'path' }]);
+assert.equal(resolveRelativeLiteral('src/a/tests/x.test.ts', '..\\..\\c\\dist'), 'src/c/dist');
+// Reported lines count LF, CRLF and lone CR.
+assert.deepEqual(extractPathLiterals(`a;\r\nb;\rc;\n${ref}`).map(({ line }) => line), [4]);
+// Never throws: deterministic fuzz over the characters that switch lexer state.
+let seed = 7;
+const alphabet = ['/', '\\', '`', '${', '}', '{', '(', ')', "'", '"', '!', '++', 'x', 'if', '\n', '\r', LS, '*', 'u{', '1', ' '];
+for (let round = 0; round < 3000; round++) {
+  let text = '';
+  for (let length = 0; length < 24; length++) { seed = (seed * 1103515245 + 12345) % 2147483648; text += alphabet[seed % alphabet.length]; }
+  assert.doesNotThrow(() => extractPathLiterals(text), JSON.stringify(text));
+}
+console.log('PASS: lexer separates regex from division after postfix ++/--, non-null !, statement heads, keywords and blocks; all line terminators; tagged template escapes never throw');
 
 // Fixture tree: a -> b; c unrelated; shell is the composition root.
 const fixture = mkdtempSync(join(tmpdir(), 'module-graph-'));
@@ -117,6 +199,18 @@ try {
   write('src/a/tests/backslash.test.ts', "const c = require('..\\\\..\\\\c\\\\dist');\n");
   write('src/a/tests/dotdot.test.ts', "const c = require('../dist/../../c/dist');\n");
   write('src/a/tests/joined.test.ts', "const c = require(path.join(__dirname, '../../c/dist'));\n");
+  // Every suffix tsc compiles from src/** is scanned (.cts compiles to .cjs, .mts to .mjs).
+  write('src/a/src/compiled.cts', "const c = require('../../c/dist');\n");
+  write('src/a/src/esm.mts', "import { c } from '../../c/dist';\n");
+  write('src/a/src/view.tsx', "export { c } from '../../c/src';\n");
+  write('src/a/src/types.d.cts', "import type { C } from '../../c/src';\n");
+  // Second-round lexer counterexamples at scan level.
+  write('src/a/tests/postfix.cts', "let n = 1;\nconst r = n++ / Number(require('../../c/dist').n) / 2;\n");
+  write('src/a/tests/non-null.test.ts', "const r = n! / Number(require('../../c/dist').n) / 2;\n");
+  write('src/a/tests/line-separator.test.ts', `// note${LS}const c = require('../../c/dist');\n`);
+  write('src/a/tests/raw.test.ts', 'const c = require(String.raw`..\\..\\c\\dist`);\n');
+  write('src/a/tests/statement-head.test.ts', "if (process.env.X) /'..\\/..\\/c\\/dist'/.test(s);\n");
+  write('src/b/tests/root.test.mts', "import r from '../../shell/product/history.cjs';\nimport o from '../../shell/product/other.mjs';\n");
   write('src/a/node_modules/pkg/index.js', "require('../../../c/dist');\n");
   write('src/a/dist/index.js', "require('../../c/dist');\n");
   write('src/b/tests/root.test.ts', "const r = require(\"../../shell/product/runtime\");\n");
@@ -133,24 +227,37 @@ try {
     'src/b/tests/widened.test.ts -> src/shell/product/history',
     'src/b/tests/removed.test.ts -> src/shell/product/history',
     'src/b/tests/allowed.test.ts -> src/shell/product/vanished',
+    'src/b/tests/root.test.mts -> src/shell/product/history',
   ];
   const result = scanModuleDependencies(fixture, { dependencies, baseline });
   const closureViolation = (file, line, target, kind = 'module') => ({
     rule: 'build-closure', where: `src/a/tests/${file}:${line}`, target, kind, detail: 'c not in a closure',
   });
+  const isolation = (file, target) => ({ rule: 'production-isolation', where: `src/a/src/${file}:1`, target, kind: 'module' });
   assert.deepEqual(result.violations, [
+    isolation('compiled.cts', 'src/c/dist'),
+    isolation('esm.mts', 'src/c/dist'),
     { rule: 'production-isolation', where: 'src/a/src/index.ts:3', target: 'src/b/dist', kind: 'module' },
+    isolation('types.d.cts', 'src/c/src'),
+    isolation('view.tsx', 'src/c/src'),
     closureViolation('backslash.test.ts', 1, 'src/c/dist'),
     closureViolation('dot-prefix.test.ts', 1, 'src/c/dist'),
     closureViolation('dotdot.test.ts', 1, 'src/c/dist'),
     closureViolation('dynamic-import.test.ts', 2, 'src/c/dist'),
     closureViolation('joined.test.ts', 1, 'src/c/dist', 'path'),
+    closureViolation('line-separator.test.ts', 1, 'src/c/dist'),
+    closureViolation('non-null.test.ts', 1, 'src/c/dist'),
+    closureViolation('postfix.cts', 2, 'src/c/dist'),
+    closureViolation('raw.test.ts', 1, 'src/c/dist', 'path'),
     closureViolation('re-export.test.ts', 1, 'src/c/dist'),
     closureViolation('stale.test.ts', 3, 'src/c/dist/index.js'),
     closureViolation('static-import.test.ts', 1, 'src/c/dist'),
+    { rule: 'reverse-layer', where: 'src/b/tests/root.test.mts:2', target: 'src/shell/product/other.mjs', kind: 'module' },
     { rule: 'reverse-layer', where: 'src/b/tests/root.test.ts:1', target: 'src/shell/product/runtime', kind: 'module' },
     { rule: 'reverse-layer', where: 'src/b/tests/widened.test.ts:2', target: 'src/shell/product/other', kind: 'module' },
   ]);
+  // A regex after a statement head is not a path literal.
+  assert.ok(!result.violations.some(({ where }) => where.startsWith('src/a/tests/statement-head.test.ts')));
   // Comment-only references produce nothing; a baselined file gains no allowance for a new target;
   // an edge whose file or target disappeared is stale.
   assert.ok(!result.violations.some(({ where }) => where.startsWith('src/a/tests/comments.test.ts')));
@@ -165,14 +272,16 @@ try {
     baseline: [
       'src/b/tests/allowed.test.ts -> src/shell/product/history',
       'src/b/tests/allowed-js.test.ts -> src/shell/product/history',
+      'src/b/tests/root.test.mts -> src/shell/product/history',
+      'src/b/tests/root.test.mts -> src/shell/product/other',
       'src/b/tests/root.test.ts -> src/shell/product/runtime',
       'src/b/tests/widened.test.ts -> src/shell/product/history',
       'src/b/tests/widened.test.ts -> src/shell/product/other',
     ],
   });
-  assert.deepEqual(fixed.violations.map(({ rule }) => rule), ['production-isolation']);
+  assert.deepEqual(fixed.violations.map(({ rule }) => rule), Array(5).fill('production-isolation'));
   assert.deepEqual(fixed.staleBaseline, []);
 } finally {
   rmSync(fixture, { recursive: true, force: true });
 }
-console.log('PASS: isolation, closure and exact-edge reverse rules fire with file:line for ./, \\, .., import(), export from; comments, node_modules and dist are skipped');
+console.log('PASS: isolation, closure and exact-edge reverse rules fire with file:line for ./, \\, .., import(), export from, String.raw and .cts/.mts/.tsx sources; comments, node_modules and dist are skipped');
