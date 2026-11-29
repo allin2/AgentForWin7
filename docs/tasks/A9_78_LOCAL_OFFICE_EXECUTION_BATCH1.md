@@ -229,4 +229,10 @@ Win7-Validation: NOT_PERFORMED
 - 包和证明材料位于 `outputs/a9-78/developer-package-pdf-530e8063/`。本地开发通道 ZIP 校验器接受 4,860 个归档文件，所需办公与 PDF 夹具共 8 件已绑定摘要。同版 Electron 的 `original-fs` 读取器通过控制器的 4,859 项物理文件校验，拒绝等长修改的 `default_app.asar`。控制器与验证材料位于 `win7-dev-material/`。
 - `dev2-dev3-file-delta.json` 记录两份包的完整文件摘要差异。两包有 4,845 个文件摘要相同，包括 Electron、SQLite、便携 Python 与 BusyBox。新一轮实机仍需直接执行新版 helper、PDFium 和包内入口。
 - 开发机 `npm run verify:release` 为 `PASS`，418 项通过、0 项失败。16 项历史归档、历史候选或 Windows PowerShell 5.1 检查记录为 `NOT_PERFORMED`。原始日志为 `outputs/a9-78/dev3-verify-release.log`，文档与 Git 差异检查通过。
-- 下一次 Win7 开发级验证待负责人开窗。只在 `DCCS-CHAIZL-PC` 的普通 `agent` 桌面运行同一 ZIP，覆盖启动、真实 D-013/PDFium 和便携办公工具，运行后回收证据并核对清理。预检复查主机身份、控制台、闲置锁及容量。历史 dev.2 的时限、容量例外和锁交接按原授权保留。dev.3 的 Windows 整包运行、[性能预算 #1～#12](../PERFORMANCE_BUDGET.md)、正式门 A/B 和发布为 `NOT_PERFORMED`。
+
+### Win7 dev.3 整包开发验证
+
+- 负责人授权一次 30 分钟窗口，并在超过默认容量时批准 35 GB 上限和已确认的旧 A9-78 闲置锁交接。窗口为 2026-11-29 10:40:56～11:10:56 UTC。只读预检确认 `DCCS-CHAIZL-PC`、Win7 SP1 x64 build 7601、普通 `agent` 控制台 Session 1 和 UCRT。开发根为 33,740,299,694 字节，预计峰值为 34,601,718,810 字节。按旧 holder `a978-c0b78688` 的准确时间戳和闲置状态交接。第一次本地生成通道材料时 ASCII 解码失败，启动器在本地授权检查退出，传输调用为零。修正为 UTF-8 后使用同一验证窗口。交接使用既有开发根 ACL，并只读验证 ACL。
+- Win7 收到 129,586,122 字节的 dev.3 ZIP，SHA-256 与 `6e5c92e3…` 一致。通过 4,860 件归档文件解包校验后，运行 `e86b6bc8-d905-4c04-9c50-295b7b7355d7` 在隔离副本上以普通 `agent`、Session 1、Medium 权限逐项验证 4,859 个清单文件。Windows 产品在 Electron 22.3.27 / Node 16.17.1 启动、渲染并正常退出。回收报告的 9 个启动文件摘要均和包内原件一致。
+- `DEV_CHANNEL PASS`。2026-11-29 10:49:12～10:49:26 UTC，真实 D-013 `ac59572e…` 与 PDFium `c31290ce…` 完成 5 次调用。覆盖中文路径、多页文字和表格、数字差异、SQLite FTS 检索与扫描件拒绝，且每次都有 Job containment 和清理确认。真实 ABI 110 SQLite、便携 Python、BusyBox、XLS 和 Excel 对账撤销均通过，办公消费者完成 7 个作业。办公夹具报告仍使用原模式名 `Win10 packaged D-013 and SQLite`，实际平台由本轮桌面身份与产品启动报告绑定。外部模型请求为零。
+- 12 件返回证据全部逐项复算字节数和 SHA-256。最晚回收于 10:49:53 UTC 完成。实机回读确认本轮临时任务、进程及测试目录均为零，锁闲置，原 Alpha.10 的 4 个 PID 与预检相同。原件与 `verified-target-evidence.json` 位于 `outputs/a9-78/win7-dev3-530e8063/`。同一 dev.3 的 Win10 整包运行、正式门 A/B、[性能预算 #1～#12](../PERFORMANCE_BUDGET.md) 和发布仍为 `NOT_PERFORMED`。
