@@ -373,3 +373,4 @@
 | ADR-0373 | A9-78 按需资料全文索引 | Accepted |
 | ADR-0374 | A9-78 Excel 对账的精确数值与预览 | Accepted |
 | ADR-0375 | A9-78 便携运行时的 D-013 固定身份前台执行 | Accepted |
+| ADR-0376 | A9-78 文字型 PDF 独立提取器与准入边界 | Proposed |

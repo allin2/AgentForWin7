@@ -108,3 +108,9 @@ Win7-Validation: NOT_PERFORMED
 - 产品自带启动测试在 Electron 22.3.27 / Node 16.17.1 加载真实 Renderer，诊断请求返回，运行错误为零，进程退出码为 0。启动报告中的 Main、Preload、Renderer HTML 和 Runner 入口摘要与 ZIP 原始字节相同。
 - 通过包内 D-013 执行便携 Python 3.8.10 和 BusyBox，两项均确认 Job Object 进程回收。使用包内 SQLite 及锁定 wheel 验证 XLS 提取、增量索引、三方精确对账、跨 Turn 审批和来源漂移拒绝、生成副本及保存点撤销，共 7 个办公作业通过。
 - 原始证据 8 件已按远端哈希回收至 `outputs/a9-78/win10-product-smoke-547dc7d1-r1/evidence/`。两阶段 stderr 均为空。复查临时解包目录已清除，Session 2 中没有这次运行的 Electron、helper、Python 或 BusyBox 进程。一次性计划任务已禁用，实例数为零。Win7 实机、正式门 A/B 和性能项 [#1～#12](../PERFORMANCE_BUDGET.md) 仍为 `NOT_PERFORMED`，PDFium 待独立准入。
+
+### PDFium 独立提取器与 Win10 构建输入
+
+- 基于干净提交 `fed6e781…` 核对 PDFium M108 LTS 精确上游 `752df364098bb89ec20edf7755873f8db9c5b04a`。两次 Gitiles 下载的 gzip SHA-256 不同，但 4,187 个文件的路径、内容和可执行位相同。两次独立 Git 导出 tar 字节相同，绑定已登记 Git 树、`LICENSE` 和 `DEPS`。新的 [PDFium 源码锁](../../release/win7-product-v3/a9-78-pdfium-source-lock.json) 与已验证办公包的输入锁独立。
+- [提取器](../../native/pdf-text/README.md) 编译并静态链接了 PDFium，在 macOS arm64 运行。开发机通过中文与空格路径、多页中文、表格列间隔与数值检查。扫描件、仅页码的扫描件、损坏文件、超大文件、超页数及额外参数共 6 项被准确拒绝。探针使用本机 SDK 与 Clang，关闭可选 PartitionAlloc，并在临时构建树中适配旧 Chromium SDK 探测及 zlib 的经典 Mac 分支。原始失败和最终日志均保留于 `outputs/a9-78/pdfium-preflight/`。最终 libtool 报归档中两个同名目标文件，链接及真实提取通过。探针 SHA-256 为 `abc20a79493418f6e0113bf1c0a31f5759de6bab083f4b5ef322b20e020a9789`，仅记录开发机证据。
+- Win10 构建输入 Kit `A9_78_PDFIUM_BUILD_INPUTS_r1.zip` 的 SHA-256 为 `cbd6948bbcaa1ed3af1c47e87c8dea16d14b37a9c32d81366f2de093932475e3`。其清单核验 25 件载荷，含固定源码、15 个上游仓库归档和 Win x64 Clang、GN、Ninja。从 ZIP 解包后成功装配离线源码和工具，替换 GN ZIP 后哈希门拒绝，临时目录已清理。Win10 工具执行、静态链接、PE/API/CRT、第三方通知闭包、D-013 新 pin 与产品接入均为 `NOT_PERFORMED`。后续 Win10 仅需在新授权窗口验证已有 D-017 v142/SDK 组合与上述材料，首次失败保留诊断。Win7 与正式门仍为 `NOT_PERFORMED`。

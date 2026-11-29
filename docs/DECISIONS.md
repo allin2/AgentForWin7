@@ -5923,3 +5923,9 @@ Claude P2-1、P2-3 已补测试，P2-4 已修复；P2-2 按裁决保留为 K7。
 - 决定：D-013 源码在 v3 Current User 请求增加 `package_fixed`，只允许从 helper 所在包内固定位置执行输入锁中准确 SHA-256 的 Python 或 BusyBox。仅允许前台和固定参数模板。沿用 Job Object、UTF-8 传输、输出限制、用户取消和清理证明。Python 以临时脚本文件启动。系统设置和普通用户权限语义保持既有合同。
 - 使用：有准入工件时，默认自动前台 Shell 为 BusyBox ash。显式 Shell、后台管理和自定义环境使用原 Shell 入口。`run_python` 仅在 Full Access 下登记，每次确认绑定完整脚本及工作目录。内部 Excel 作业仅消费独立临时目录中的定长文件快照，依现有批准链和工作区保存点发布结果。
 - 交付约束：接受新字段的 helper 是新工件。须独立按 D-017 构建、核验并重新锁定才能进入 A9-78 包。已有工件继续使用原合同。A9-78 Win7 实机验证为 `NOT_PERFORMED`。
+
+## ADR-0376 A9-78 文字型 PDF 独立提取器与准入边界
+
+- 状态：Proposed（源码与开发机探针。Windows 工件和生产接入待准入）。
+- 方案：固定 PDFium `chromium/5359` 的 Git 提交及树，关闭 V8、XFA、Skia，构建独立静态链接的文字提取 CLI。使用唯一参数 `--text-v1`，从工作目录中读取 `input.pdf` 快照，以 UTF-8 JSON 返回逐页文本。仅按字符位置保留明显列间隔。文本密度不足返回 `A9_PDF_SCANNED_UNSUPPORTED`。
+- 生产边界：计划由 D-013 v3 托管固定路径、工件 SHA-256 和固定 argv 的前台调用。复用资料快照、工作区串行限制及不可信数据标记。Windows PE 及 API/CRT、第三方许可、工具链和回包绑定通过后才启用。当前开发 ZIP 的 Win10 证据按原字节保留。

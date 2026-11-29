@@ -149,6 +149,13 @@ Runtime Profile 必须检测、安装/配置或提供明确失败说明的前置
 
 PDFium 上游采用 BSD 式许可证并有第三方依赖。初选 Chromium 108 维护分支的固定提交，源码归档与许可证 SHA-256 已登记。独立静态 x64 CLI 仍须核验构建工具、链接依赖、完整许可证、PE 导入和工件 SHA-256。同代 Chromium 的 Win7 支持只作为来源线索。PDFium / Poppler 装配和实机均为 `NOT_PERFORMED`。
 
+#### A9-78 PDFium 独立提取器源码预审
+
+- 用途为离线文字型 PDF 提取。候选 Runtime Profile 为 `WIN7_X64_PDFIUM_TEXT_CLI`。使用独立短命进程，从一次性目录中的 `input.pdf` 读取快照，经 UTF-8 stdio 返回逐页文本。生产接入须由 D-013 固定身份前台请求托管，继承输出限制、取消及 Job Object 回收证明。
+- [源码输入锁](../release/win7-product-v3/a9-78-pdfium-source-lock.json) 登记固定 Git 提交、树、确定性 tar、`LICENSE` 与 `DEPS`。Gitiles gzip 的压缩字节依请求变化，因此原办公输入锁保留，后续源码输入采用固定 Git 导出。
+- PDFium 使用 BSD 式许可证及第三方许可，发布前必须按实际静态链接闭包核准并随包附完整通知、版本和哈希。纯文字配置关闭 JavaScript、XFA 和 Skia。处理不可信资料时限制文件大小、页数和结果容量，并由 Runner 限制生命周期。上游旧分支的安全回补由项目评估。备选为独立 Poppler 进程，仍需同等依赖及 Win7 审查。
+- 当前范围为源码与开发机探针。Windows 静态 EXE、编译器和 SDK 闭包、完整第三方通知、PE/API/CRT、包内工件哈希及目标机证据待补，产品准入为 `NOT_PERFORMED`。
+
 ### A9-70 Office Workflow 候选准入（2026-11-16）
 
 负责人批准 A9-70 及 InstaBox 实施。目标继续为 Electron 22.3.27 / Node 16.17.1；
