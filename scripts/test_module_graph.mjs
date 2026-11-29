@@ -237,6 +237,78 @@ const typeArgumentCases = [
 for (const [source, typescript, values] of typeArgumentCases) {
   assert.deepEqual(extractPathLiterals(source, { typescript }).map(({ value }) => value), values, source);
 }
+
+// Fourth-round review (Gemini 4 Hydrogen xhigh): type ASI, class heritage, async arrows and methods,
+// concise-body ASI and remaining TypeScript forms. `[source, typescript, values]`; values are
+// TypeScript createSourceFile's. `div` and `D` divide when the reference is visible.
+const div = `1 / Number(${ref}.n) / 2`;
+const D = `/ Number(${ref}.n) / 2`;
+const fourthRoundCases = [
+  // P2-1: a line break after a complete annotation type ends the declaration; a `(`/`[` on the next line is an expression.
+  [`let x: number\n(${div});`, true, ['../../c/dist']],
+  [`let x: number\n[${div}];`, true, ['../../c/dist']],
+  [`type T = A\n(${div});`, true, ['../../c/dist']],
+  [`type T = { a: number }\n(${div});`, true, ['../../c/dist']],
+  [`declare const x: { a: number }\n(${div});`, true, ['../../c/dist']],
+  [`let x: number\n({ a: ${div} });`, true, ['../../c/dist']],
+  [`class A { x: number\n[a ${D}] = 1; }`, true, ['../../c/dist']],
+  [`let x: Map<K, V>\n(${div});`, true, ['../../c/dist']],
+  [`type T = A[]\n[${div}];`, true, ['../../c/dist']],
+  [`let x: number\n${reRef}`, true, []],
+  // P2-2: a class body after a dotted, indexed or generic heritage clause, or `implements`, is a class body.
+  [`class C extends o.Base { m() {} }\n${reThen}`, true, ['../../c/dist']],
+  [`class C extends o.Base { m() {} }\n${reRef}`, true, []],
+  [`export default class extends o.Base { m() {} }\n${reThen}`, true, ['../../c/dist']],
+  [`async function g() { class A extends ns.Base { x = await ${D}; } }`, true, ['../../c/dist']],
+  [`class C implements o.Iface { m() {} }\n${reThen}`, true, ['../../c/dist']],
+  [`class C extends a.B<T> implements c.D { m() {} }\n${reThen}`, true, ['../../c/dist']],
+  [`class C extends o[k] { m() {} }\n${reRef}`, true, []],
+  [`class C<T extends { a: number }> extends o.B {}\n${reThen}`, true, ['../../c/dist']],
+  [`const K = class extends o.Base {}\n${D};`, true, ['../../c/dist']],
+  // P2-3: async context of generic async arrows, parenthesized return types and optional methods.
+  [`const f = async <T>() => { await ${reThen} };`, true, ['../../c/dist']],
+  [`const f = async <T extends Foo>() => { await ${reThen} };`, true, ['../../c/dist']],
+  [`const f = async (x: any): (Promise<void>) => { await ${reThen} };`, true, ['../../c/dist']],
+  [`class A { async m?() { await ${reThen} } }`, true, ['../../c/dist']],
+  [`class A { async *m?() { yield /'/.source; await ${reThen} } }`, true, ['../../c/dist']],
+  [`class A { async [k]?() { await ${reThen} } }`, true, ['../../c/dist']],
+  [`class A { async #m() { await ${reThen} } }`, true, ['../../c/dist']],
+  [`class A { async m?<T>() { await ${reThen} } }`, true, ['../../c/dist']],
+  [`const o = { a: c ? d : e, async m?() { await ${reThen} } };`, true, ['../../c/dist']],
+  // P2-4: a concise arrow body ends at a line break before `{`/`!`; a function type in a return type keeps the body.
+  [`async function outer() { const f = (x: number) => x\n{ await ${reThen} } }`, true, ['../../c/dist']],
+  [`const f = async () => await 1\n!await ${D};`, true, ['../../c/dist']],
+  [`async function outer() { const f = () => 1\n!await ${reThen} }`, true, ['../../c/dist']],
+  [`const f = async () => await 1\n+ await ${reThen}`, true, ['../../c/dist']],
+  [`const o = { async a(): () => void { await ${reThen} } };`, true, ['../../c/dist']],
+  [`const o = { *g(): () => void { yield ${reThen} } };`, true, ['../../c/dist']],
+  [`function f(): () => void {}\n${reRef}`, true, []],
+  // P2-5: bodyless signatures end at a line break; `as`/`satisfies` types; conditional types in type arguments.
+  [`const f = async (x): (a: string) => void => { await ${reThen} };`, true, ['../../c/dist']],
+  [`declare function g()\n${reThen}`, true, ['../../c/dist']],
+  [`declare function g()\n${reRef}`, true, []],
+  [`declare function g<T>(x: T)\n${reThen}`, true, ['../../c/dist']],
+  [`export declare function g()\n${reRef}`, true, []],
+  [`function g(a: string)\nfunction g(a) {}\n${reRef}`, true, []],
+  [`const z = x as () => { a: number } ${D};`, true, ['../../c/dist']],
+  [`const z = x satisfies () => { a: number } ${D};`, true, ['../../c/dist']],
+  [`const z = x as { a: number } ${D};`, true, ['../../c/dist']],
+  [`const z = x as new () => { a: number } ${D};`, true, ['../../c/dist']],
+  [`const z = x as () => void ${D};`, true, ['../../c/dist']],
+  [`const z = x as () => void\n${D};`, true, ['../../c/dist']],
+  [`const z = x as number\n(${div});`, true, ['../../c/dist']],
+  [`const z = x as const\n(${div});`, true, ['../../c/dist']],
+  [`const z = c ? x as T : (${div});`, true, ['../../c/dist']],
+  [`const z = x as T || (${div});`, true, ['../../c/dist']],
+  [`const r = f<A extends B ? C : D> ${D};`, true, ['../../c/dist']],
+  [`const r = x as A<B extends C ? D : E> ${D};`, true, ['../../c/dist']],
+  [`const r = x as A extends B ? C : D ${D};`, true, ['../../c/dist']],
+  [`const r = a < b ? c : d > ${reThen}`, true, ['../../c/dist']],
+  [`const r = a < b ? c : d > ${reThen}`, false, ['../../c/dist']],
+];
+for (const [source, typescript, values] of fourthRoundCases) {
+  assert.deepEqual(extractPathLiterals(source, { typescript }).map(({ value }) => value), values, source);
+}
 // Tagged templates keep the raw quasi (String.raw), so a backslash path is still checked.
 assert.deepEqual(extractPathLiterals('const p = String.raw`..\\..\\c\\dist`;'),
   [{ value: '....cdist', raw: '..\\..\\c\\dist', line: 1, kind: 'path' }]);
@@ -246,7 +318,8 @@ assert.deepEqual(extractPathLiterals(`a;\r\nb;\rc;\n${ref}`).map(({ line }) => l
 // Never throws: deterministic fuzz over the characters that switch lexer state.
 let seed = 7;
 const alphabet = ['/', '\\', '`', '${', '}', '{', '(', ')', "'", '"', '!', '++', 'x', 'if', '\n', '\r', LS, '*', 'u{', '1', ' ',
-  '?', ':', '=>', '=', ',', ';', '[', ']', '<', '>', '#x', '.', 'async ', 'function ', 'class ', 'type ', 'case ', 'of ', 'for ', 'await ', 'yield ', 'export '];
+  '?', ':', '=>', '=', ',', ';', '[', ']', '<', '>', '#x', '.', 'async ', 'function ', 'class ', 'type ', 'case ', 'of ', 'for ', 'await ', 'yield ', 'export ',
+  'as ', 'satisfies ', 'extends ', 'implements ', 'declare ', 'void ', 'let x: '];
 for (let round = 0; round < 3000; round++) {
   let text = '';
   for (let length = 0; length < 24; length++) { seed = (seed * 1103515245 + 12345) % 2147483648; text += alphabet[seed % alphabet.length]; }
@@ -254,6 +327,7 @@ for (let round = 0; round < 3000; round++) {
 }
 console.log('PASS: lexer separates regex from division after postfix ++/--, non-null !, statement heads, keywords and blocks; all line terminators; tagged template escapes never throw');
 console.log('PASS: lexer follows object/ternary/case/label nesting, contextual of/await/yield, private names and semicolon-free declarations and jumps like TypeScript');
+console.log('PASS: lexer follows type ASI, class heritage bodies, async generic/optional/parenthesized-return contexts, concise-body ASI, bodyless signatures, as/satisfies types and conditional type arguments like TypeScript (fourth-round counterexamples)');
 
 // Fixture tree: a -> b; c unrelated; shell is the composition root.
 const fixture = mkdtempSync(join(tmpdir(), 'module-graph-'));

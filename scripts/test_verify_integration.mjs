@@ -241,6 +241,43 @@ try {
     `if (a) b(); else outer: { break outer; }\n${pathLikeRegex}\nexport {};\n`,
     ...semicolonFree.map((statement) => `${statement}\n${pathLikeRegex}${closing(statement)}\nexport {};\n`),
   ];
+  // Fourth-round review (P2-1..P2-5): type ASI, class heritage, async contexts, concise-body ASI,
+  // bodyless signatures, `as`/`satisfies` types and conditional type arguments.
+  const grouped = `(1 ${division})`;
+  const fourthRoundBlocked = [
+    [`let x: number\n${grouped};\n`, 2],
+    [`let x: number\n[1 ${division}];\n`, 2],
+    [`type T = A\n${grouped};\n`, 2],
+    [`type T = { a: number }\n${grouped};\n`, 2],
+    [`declare const x: { a: number }\n${grouped};\n`, 2],
+    [`let x: number\n({ a: 1 ${division} });\n`, 2],
+    [`class A { x: number\n[a ${division}] = 1; }\n`, 2],
+    [`class C extends o.Base { m() {} }\n${regexThenRef}\n`, 2],
+    [`export default class extends o.Base { m() {} }\n${regexThenRef}\n`, 2],
+    [`class C extends a.B<T> implements c.D { m() {} }\n${regexThenRef}\n`, 2],
+    [`async function g() { class A extends ns.Base { x = await ${division}; } }\n`, 1],
+    [`const f = async <T>() => { await ${regexThenRef} };\n`, 1],
+    [`const f = async <T extends Foo>() => { await ${regexThenRef} };\n`, 1],
+    [`const f = async (x: any): (Promise<void>) => { await ${regexThenRef} };\n`, 1],
+    [`class A { async m?() { await ${regexThenRef} } }\n`, 1],
+    [`class A { async *m?() { await ${regexThenRef} } }\n`, 1],
+    [`async function outer() { const f = (x: number) => x\n{ await ${regexThenRef} } }\n`, 2],
+    [`const f = async () => await 1\n!await ${division};\n`, 2],
+    [`const o = { async a(): () => void { await ${regexThenRef} } };\n`, 1],
+    [`const o = { *g(): () => void { yield ${regexThenRef} } };\n`, 1],
+    [`declare function g()\n${regexThenRef}\n`, 2],
+    [`declare function g<T>(x: T)\n${regexThenRef}\n`, 2],
+    [`const z = x as () => { a: number } ${division};\n`, 1],
+    [`const z = x satisfies () => { a: number } ${division};\n`, 1],
+    [`const z = x as number\n${grouped};\n`, 2],
+    [`const r = f<A extends B ? C : D> ${division};\n`, 1],
+    [`const r = x as A<B extends C ? D : E> ${division};\n`, 1],
+  ];
+  const fourthRoundBuilt = [
+    `class C extends o.Base { m() {} }\n${pathLikeRegex}\nexport {};\n`,
+    `declare function g()\n${pathLikeRegex}\nexport {};\n`,
+    `declare const a: number, b: number, c: number, d: number;\nconst r = a < b ? c : d > ${pathLikeRegex}\nexport {};\n`,
+  ];
 
   const commentOnly = verify("// const old = require('../../state/dist');\n/* import { x } from '../../state/dist'; */\nexport {};\n");
   assert.equal(commentOnly.status, 0, commentOnly.stderr);
@@ -260,6 +297,8 @@ try {
     [`// note${String.fromCharCode(0x2028)}const s = require('../../state/dist');\n`, 1],
     // Third-round review: the reference was hidden inside a misread regex and the stale build ran.
     ...thirdRoundBlocked,
+    // Fourth-round review: the same failure through type ASI, class heritage, async and `as` contexts.
+    ...fourthRoundBlocked,
   ]) {
     const blocked = verify(source);
     assert.equal(blocked.status, 1, source);
@@ -272,7 +311,7 @@ try {
   for (const source of ["if (process.env.X) /'..\\/..\\/state\\/dist'/.test('');\nexport {};\n",
     "while (Date.now() < 0) /'..\\/..\\/state\\/dist'/.test('');\nexport {};\n",
     'const tag = (s: TemplateStringsArray) => s.raw;\nexport const t = [tag`\\unicode`, tag`\\x1`, tag`\\u{110000}`];\n',
-    ...thirdRoundBuilt]) {
+    ...thirdRoundBuilt, ...fourthRoundBuilt]) {
     const built = verify(source);
     assert.equal(built.status, 0, `${source}\n${built.stderr}`);
     assert.equal(built.built, true);
@@ -299,3 +338,4 @@ try {
 }
 console.log('PASS: real scanner blocks ./, \\, .., import(), export-from, postfix/non-null division, U+2028-comment and .cts/.mts references before the build; comment-only, statement-head regex and tagged-template sources build');
 console.log('PASS: real scanner follows object/ternary/case/label nesting, contextual of/await/yield, private names and semicolon-free declarations/jumps (third-round counterexamples)');
+console.log('PASS: real scanner follows type ASI, class heritage, async generic/optional/parenthesized-return contexts, concise-body ASI, bodyless signatures, as/satisfies and conditional type arguments (fourth-round counterexamples)');
