@@ -12,7 +12,7 @@
 
 ## 当前交付、进行中的工作与授权
 
-- [A9-78 纯内网办公与执行第 1 批](tasks/A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md) 在 `dev/a9-78-local-office-power` 本地开发，基线 `f2ee0f7a…`。负责人确认按目标机具备便携 Python 所需系统组件推进。文件筛选、工具场景、同服务模型快切、资料检索以及 XLS 提取和 Excel 对账副本与撤销已有开发机证据。便携执行源码已接入，等待 D-017 新 helper 和产品装配。PDF 静态工件、Win7 实机、性能实测、正式门 A/B 与发布为 `NOT_PERFORMED`。
+- [A9-78 纯内网办公与执行第 1 批](tasks/A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md) 的开发包 `0.3.0-a9.78.dev.2` 已在 `dev/a9-78-local-office-power` 装配，源码 `5677fd22…`、ZIP `33a2ff6b…`。Win10 普通桌面整包冒烟为 `DEV_CHANNEL PASS`，覆盖产品启动、PDF 提取与检索、便携 Python/BusyBox、XLS 与 Excel 对账撤销。Win7 开发通道写入窗口已到期。Win7 实机、性能实测、正式门 A/B 与发布为 `NOT_PERFORMED`。
 
 - [Staging State 与 Shell 修复合入](tasks/README.md#当前工作与待批准任务) 基于私有主线 `9c7d1ad3…`，移植 `95055739…` 的 State/Shell 修复与对应测试。内容涵盖损坏元数据、Provider 入场、目录改名和锁续期诊断。Linux 开发机的同源码组合通过 State 定向回归 331 项、Shell 定向回归 87 项。Windows 夹具沿用主线 `76d8327a…`。本组合的 Win7 实机验证为 `NOT_PERFORMED`，PID 复用导致的锁接管仍为 `BLOCKED`。见 [ADR-0364](DECISIONS.md#adr-0364-staging-state-与-shell-修复合入)。
 

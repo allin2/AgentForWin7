@@ -158,3 +158,10 @@ Win7-Validation: NOT_PERFORMED
 - 同一包的 Electron Node 模式用包内办公服务、真实 D-013 和 PDFium 完成 5 次 PDF 调用。通过中文与空格路径、多页文字和表格列提取、数值差异、SQLite FTS5 检索与缓存命中。扫描件返回 `A9_PDF_SCANNED_UNSUPPORTED`。每次调用均确认 Job Object 回收和临时文件清理，PDF 正文未写入 Runner 日志。
 - 同一包另通过 Python、BusyBox、SQLite、XLS 及精确对账和撤销的办公回归。办公消费者执行 7 个作业。三个测试阶段的 stderr 均为空。
 - 10 件原始证据按 Win10 SHA-256 回收到 `outputs/a9-78/win10-product-smoke-pdf-5677fd22-r1/evidence/`。CIM 收尾查询被普通账户拒绝，保留原始错误。改用只读进程列表、系统版本和任务回读完成核验。一次性任务已禁用，实例为零。解包目录和相关进程无残留。Win7 SP1 x64 实机、性能预算 [#1～#12](../PERFORMANCE_BUDGET.md) 和正式门 A/B 为 `NOT_PERFORMED`。
+
+### Win7 开发验证准备
+
+- 开发机复核同一份 dev.2 ZIP 和输入锁。现有 Win7 开发通道的 ZIP 校验器接受 4,858 个归档文件，总解包字节为 311,810,044，标准解包布局最长路径为 205 字符。两个办公与 PDF 消费者、输入清单和六件夹具的摘要与 Win10 回读一致。目标机解包仍为 `NOT_PERFORMED`。
+- [Win7 开发通道 r2](ENGINEERING_03_WIN7_DEV_CHANNEL.md#102-常设授权-r2-续期版签发2026-10-26-utc) 的写入窗口于 `2026-11-28T00:00:00Z` 到期。开发机使用禁用传输的本地检查确认上传入口返回 `AUTHORIZATION_EXPIRED`，传输调用为零。Win7 首次连接及远端动作等待本分支的有效单次窗口。
+- 待授权范围为 `DCCS-CHAIZL-PC` 的 Win7 SP1 x64 普通 `agent` 桌面、同一份 dev.2 ZIP、`C:\A9-DEV\` 下单独运行目录。先只读核验主机键、系统、活动会话、空间和锁。远端复验 ZIP 后依次检查包内入口开窗退出、便携 Python 实际加载、D-013/PDFium 提取与扫描件拒绝、检索和办公作业，再回读进程、任务、临时文件和锁。复用 Win10 已验证的办公与 PDF 夹具，桌面派发使用 Win7 开发通道的 PowerShell 2.0 入口。身份、包哈希、系统前置或进程收尾不符时停止。
+- 该窗口仅用于一次 `DEV_CHANNEL` 验证，使用独立测试目录和便携配置，外部模型请求为零。Win7 实机结果、性能预算 [#1～#12](../PERFORMANCE_BUDGET.md) 及正式门 A/B 仍为 `NOT_PERFORMED`。
