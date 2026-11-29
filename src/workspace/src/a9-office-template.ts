@@ -8,6 +8,9 @@ import * as crypto from 'crypto';
 import { CheckpointManager } from './checkpoint-manager';
 import { IoGuard, captureAnchor, captureNearestAnchor, samePath } from './directory-identity';
 import { OfficeBatchIdentity } from './a9-office-batch';
+import {
+  OfficeFileIdentity, assertAbsent, deepFreeze, lstatRegularFile, officeCanonicalJson, officeFileIdentity, officeIdentityKey, officeSha256,
+} from './a9-office-kernel';
 import { readOfficeFile, officePath } from './a9-office-files';
 
 export const OFFICE_TEMPLATE_LIMITS = Object.freeze({
@@ -52,64 +55,23 @@ function cancelled(signal?: AbortSignal): void {
   if (signal?.aborted) fail('TEMPLATE_CANCELLED');
 }
 
-const digest = (value: string | Buffer): string => crypto.createHash('sha256').update(value).digest('hex');
+const digest = officeSha256;
 
-function canonicalJson(value: unknown): string {
-  return JSON.stringify(value, (_key, v) => {
-    if (v && typeof v === 'object' && !Array.isArray(v)) {
-      return Object.keys(v as Record<string, unknown>).sort().reduce<Record<string, unknown>>((acc, k) => {
-        acc[k] = (v as Record<string, unknown>)[k];
-        return acc;
-      }, {});
-    }
-    return v;
-  });
-}
+const canonicalJson = officeCanonicalJson;
 
-function freeze<T>(value: T): T {
-  if (value && typeof value === 'object') {
-    Object.values(value).forEach(freeze);
-    Object.freeze(value);
-  }
-  return value;
-}
+const freeze = deepFreeze;
 
-interface FileIdentity {
-  dev: number;
-  ino: number;
-  size: number;
-  mtimeMs: number;
-  ctimeMs: number;
-}
-function fileIdentity(stat: fs.Stats): FileIdentity {
-  return { dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs };
-}
+type FileIdentity = OfficeFileIdentity;
+const fileIdentity = officeFileIdentity;
 function fileStat(file: string, guard: IoGuard): fs.Stats {
-  guard.check(file);
-  const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.isSymbolicLink()) fail('TEMPLATE_NOT_REGULAR_FILE');
-  return stat;
+  return lstatRegularFile(file, guard, () => fail('TEMPLATE_NOT_REGULAR_FILE'));
 }
 function absent(file: string, guard: IoGuard): void {
-  guard.check(file);
-  try {
-    fs.lstatSync(file);
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') return;
-    throw error;
-  }
-  fail('TEMPLATE_TARGET_EXISTS');
+  assertAbsent(file, guard, () => fail('TEMPLATE_TARGET_EXISTS'));
 }
 
-function validateIdentity(value: OfficeBatchIdentity): void {
-  if (!value || Object.keys(value).sort().join(',') !== 'conversationId,turnId,workspaceId'
-    || Object.values(value).some(v => typeof v !== 'string' || !/^[\w.-]{1,128}$/.test(v))) {
-    fail('TEMPLATE_IDENTITY_INVALID');
-  }
-}
 function identityKey(value: OfficeBatchIdentity): string {
-  validateIdentity(value);
-  return JSON.stringify([value.workspaceId, value.conversationId, value.turnId]);
+  return officeIdentityKey(value, () => fail('TEMPLATE_IDENTITY_INVALID'));
 }
 
 function relativeName(value: string, allowEmpty = false): string {

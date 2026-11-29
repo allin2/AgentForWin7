@@ -8,6 +8,10 @@ import * as crypto from 'crypto';
 import { CheckpointManager } from './checkpoint-manager';
 import { IoGuard, captureAnchor, captureNearestAnchor, samePath, assertAnchor } from './directory-identity';
 import { OfficeBatchIdentity } from './a9-office-batch';
+import {
+  OfficeFileIdentity, assertAbsent, deepFreeze, hashOfficeFile, lstatRegularFile, officeFileIdentity, officeIdentityKey,
+  officeSha256, sameOfficeFile,
+} from './a9-office-kernel';
 
 export const OFFICE_ARCHIVE_LIMITS = Object.freeze({
   sources: 100,
@@ -46,81 +50,34 @@ function errorCode(error: unknown): string {
 }
 const tick = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-const digest = (value: string | Buffer): string => crypto.createHash('sha256').update(value).digest('hex');
+const digest = officeSha256;
 
-function freeze<T>(value: T): T {
-  if (value && typeof value === 'object') {
-    Object.values(value).forEach(freeze);
-    Object.freeze(value);
-  }
-  return value;
-}
+const freeze = deepFreeze;
 
-export interface ArchiveFileIdentity {
-  dev: number;
-  ino: number;
-  size: number;
-  mtimeMs: number;
-  ctimeMs: number;
-}
+export type ArchiveFileIdentity = OfficeFileIdentity;
 
-function identity(stat: fs.Stats): ArchiveFileIdentity {
-  return { dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs };
-}
-function sameFile(a: ArchiveFileIdentity, b: ArchiveFileIdentity): boolean {
-  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
-}
+const identity = officeFileIdentity;
+const sameFile = sameOfficeFile;
 function fileStat(file: string, guard: IoGuard): fs.Stats {
-  guard.check(file);
-  const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.isSymbolicLink()) fail('ARCHIVE_NOT_REGULAR_FILE');
-  return stat;
+  return lstatRegularFile(file, guard, () => fail('ARCHIVE_NOT_REGULAR_FILE'));
 }
 
-async function hashFile(
+function hashFile(
   file: string,
   guard: IoGuard,
   max: number,
   signal?: AbortSignal,
 ): Promise<{ sha256: string; identity: ArchiveFileIdentity }> {
-  cancelled(signal);
-  const before = fileStat(file, guard);
-  if (before.size > max) fail('ARCHIVE_FILE_BYTE_LIMIT');
-  guard.check(file);
-  const fd = fs.openSync(file, 'r');
-  try {
-    if (!sameFile(identity(before), identity(fs.fstatSync(fd)))) fail('ARCHIVE_SOURCE_DRIFT');
-    const hash = crypto.createHash('sha256');
-    const buffer = Buffer.allocUnsafe(64 * 1024);
-    let offset = 0;
-    while (offset < before.size) {
-      cancelled(signal);
-      guard.check(file);
-      const n = fs.readSync(fd, buffer, 0, Math.min(buffer.length, before.size - offset), offset);
-      if (!n) fail('ARCHIVE_SOURCE_DRIFT');
-      hash.update(buffer.subarray(0, n));
-      offset += n;
-      await tick();
-    }
-    cancelled(signal);
-    if (!sameFile(identity(before), identity(fs.fstatSync(fd))) || !sameFile(identity(before), identity(fileStat(file, guard)))) {
-      fail('ARCHIVE_SOURCE_DRIFT');
-    }
-    return { sha256: hash.digest('hex'), identity: identity(before) };
-  } finally {
-    fs.closeSync(fd);
-  }
+  return hashOfficeFile(file, guard, max, {
+    statRegular: (target) => fileStat(target, guard),
+    cancelled,
+    rejectByteLimit: () => fail('ARCHIVE_FILE_BYTE_LIMIT'),
+    rejectDrift: () => fail('ARCHIVE_SOURCE_DRIFT'),
+  }, signal);
 }
 
 function absent(file: string, guard: IoGuard): void {
-  guard.check(file);
-  try {
-    fs.lstatSync(file);
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') return;
-    throw error;
-  }
-  fail('ARCHIVE_TARGET_EXISTS');
+  assertAbsent(file, guard, () => fail('ARCHIVE_TARGET_EXISTS'));
 }
 
 function isWithin(parent: string, child: string): boolean {
@@ -172,15 +129,8 @@ function relativeName(value: string, output = false, allowRoot = false): string 
   return normalized;
 }
 
-function validateIdentity(value: OfficeBatchIdentity): void {
-  if (!value || Object.keys(value).sort().join(',') !== 'conversationId,turnId,workspaceId'
-    || Object.values(value).some(v => typeof v !== 'string' || !/^[\w.-]{1,128}$/.test(v))) {
-    fail('ARCHIVE_IDENTITY_INVALID');
-  }
-}
 function identityKey(value: OfficeBatchIdentity): string {
-  validateIdentity(value);
-  return JSON.stringify([value.workspaceId, value.conversationId, value.turnId]);
+  return officeIdentityKey(value, () => fail('ARCHIVE_IDENTITY_INVALID'));
 }
 
 export interface OfficeArchivePlanInput {

@@ -29,7 +29,7 @@
 
 | ID | 问题与证据 | 影响范围 | 预期收益 | 成本与风险 | 验收条件 | 状态 | 阻塞或说明 |
 |---|---|---|---|---|---|---|---|
-| G-01 | Office 宿主内核六处复制：身份形状规则、canonical JSON、深冻结、五字段文件身份、常规文件/目标缺失检查、描述符复核哈希。证据：`src/workspace/src/a9-office-{archive,batch,mail,report,skills,template}.ts` 各自的 `validateIdentity`/`identityKey`/`fileStat`/`absent`/`canonicalJson`/`freeze`，以及 archive/batch 两份 `hashFile` | workspace 包 6 个 Office 服务；经 `A9WorkspaceService` 被 core 工具与 shell 组合根调用 | 每条规则只有一个实现；身份规则或 TOCTOU 哈希序列只改一处 | 低：纯内部函数，错误码保持各模块字面量；计划哈希依赖 canonical JSON 字节，实现逐字保留 | 6 模块错误码不变；canonical JSON 字节不变；内核契约测试含变异反例；workspace 与 shell 回归通过 | `IN_PROGRESS` | 批次 B2 |
+| G-01 | Office 宿主内核六处复制：身份形状规则、canonical JSON、深冻结、五字段文件身份、常规文件/目标缺失检查、描述符复核哈希。证据：`src/workspace/src/a9-office-{archive,batch,mail,report,skills,template}.ts` 各自的 `validateIdentity`/`identityKey`/`fileStat`/`absent`/`canonicalJson`/`freeze`，以及 archive/batch 两份 `hashFile` | workspace 包 6 个 Office 服务；经 `A9WorkspaceService` 被 core 工具与 shell 组合根调用 | 每条规则只有一个实现；身份规则或 TOCTOU 哈希序列只改一处 | 低：纯内部函数，错误码保持各模块字面量；计划哈希依赖 canonical JSON 字节，实现逐字保留 | 6 模块错误码不变；canonical JSON 字节不变；内核契约测试含变异反例；workspace 与 shell 回归通过 | `DONE` | 批次 B2；独立复审 `NOT_PERFORMED` |
 | G-02 | Office 相对路径规则分歧：保留内部临时前缀集合不一致。archive 输出拒绝 `archive/batch/transfer/tpl/rep/mail/skl`；mail 拒绝前 6 项；report 拒绝前 5 项；template 拒绝前 4 项；batch 只按 `excluded()` 拒绝 `.git`/`.agent_recovery`/`~$`/隔离区。证据：各文件 `relativeName`/`relativeDir` | Office 工具的输出路径校验（模型可见拒绝码） | 一处维护保留前缀与 Windows 保留名规则 | 统一会让当前允许的路径被拒绝，属于行为变更 | 负责人裁定统一的保留前缀集合后再实施 | `BLOCKED_DECISION` | 见 §4 P-01 与疑似缺陷 D-01 |
 | G-03 | 模块依赖图无自动约束：构建闭包手工声明，测试新增兄弟 `dist` 导入时 `--module X` 定向运行会加载未重建的旧产物；包内产品源码新增兄弟导入也无检查 | `scripts/verify_integration.mjs`、7 个包的测试与源码 | 依赖方向可执行；定向测试不再静默使用旧 `dist` | 低：只读扫描，当前违规 0；存量反向测试依赖建立基线 | 新守卫进入每次 build/test；反例测试证明能拦截新增违规 | `IN_PROGRESS` | 批次 B3 |
 | G-04 | 组合根的兄弟模块定位逻辑三处复制（`../../X`、`../X` 两级候选），错误文本各异。证据：`src/shell/product/main.js:254`、`desktop-host.js:20`、`a9-agent-runtime.js:38` | Shell 主进程启动、A8 宿主、A9 运行时 | 打包布局知识一处维护 | 低；新增 product 文件会波及历史完整性清单，因此只能复用现有文件 | 三处加载路径与错误文本不变；Shell 回归通过 | `IN_PROGRESS` | 批次 B4 评估 |
@@ -55,6 +55,25 @@
 - 迁移与删除：无代码变更。
 - 验证：`npm run docs:check`。
 - 剩余：无。
+
+### B2 Office 宿主内核单一实现（G-01）
+
+- 完成：新增 `src/workspace/src/a9-office-kernel.ts`，作为 Office 宿主共享规则的唯一实现。
+  内核负责身份形状、canonical JSON、深冻结、五字段文件身份、常规文件检查、目标缺失检查和描述符复核哈希。
+- 迁移：archive、batch、mail、report、skills、template 六个模块改为调用内核。
+  各模块保留自己的错误类和 `fail()`，错误码字面量仍写在本模块，经回调传入内核。
+- 删除：六份 `validateIdentity`/`identityKey`、六份 `freeze`、四份 `canonicalJson`、六份文件身份构造、六份 `fileStat`/`absent` 主体，以及 archive/batch 两份 `hashFile` 主体。
+- 收益证据：身份规则（三键、`^[\w.-]{1,128}$`）由 6 处降为 1 处。TOCTOU 哈希序列（开前 lstat、fstat 比对、分块读、读后 fstat 与路径复核）由 2 处降为 1 处。
+- Deletion Test：删除内核后，六个调用方需要重新各自持有上述规则，调用方知识增加，因此保留该层。
+  模块内的单行包装（如 `fileStat`）只绑定错误码，删除后每个调用点都需重复写错误码，因此保留。
+- 方案比较：基准为保持现状；备选为“前缀工厂”（`createOfficeKernel('ARCHIVE')` 拼接错误码）。
+  选用回调方案，理由是错误码在源码中保持完整字面量，可被检索，且不改变任何对外错误码。
+- 未纳入：`relativeName` 系列规则不一致（G-02），统一会改变行为，转入待决策。
+  仅比较 dev/ino 的临时文件身份检查语义不同，保留原状。
+- 防回归：`src/workspace/tests/unit/a9-office-kernel.test.ts`，14 项。
+  内容包括内核契约，以及 archive、batch、skills、mail 经 `A9WorkspaceService` 返回本模块 `*_IDENTITY_INVALID`/`*_TARGET_EXISTS` 的公开行为。
+  变异验证：身份上限改为 127、`absent` 吞掉全部 lstat 错误、删除读后路径复核，三处变异均使测试失败；恢复后 14 项通过。
+- 验证限制：report、template 的 `*_IDENTITY_INVALID` 未经公开入口单独断言（计划需要 Worker 夹具），由同一包装形态与既有模块测试覆盖。
 
 ## 4. 待决策提案与疑似缺陷
 

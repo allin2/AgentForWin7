@@ -7,6 +7,10 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import { CheckpointManager } from './checkpoint-manager';
 import { IoGuard, captureAnchor, captureNearestAnchor, samePath, assertAnchor } from './directory-identity';
+import {
+  OfficeFileIdentity, assertAbsent, deepFreeze, hashOfficeFile, lstatRegularFile, officeFileIdentity, officeIdentityKey,
+  officeSha256, sameOfficeFile,
+} from './a9-office-kernel';
 
 export const OFFICE_BATCH_LIMITS = Object.freeze({ files: 2000, entries: 8000, fileBytes: 16 * 1024 * 1024,
   totalHashBytes: 64 * 1024 * 1024, returnBytes: 512 * 1024, planBytes: 128 * 1024, actions: 100, plans: 16, outputPath: 240 });
@@ -20,51 +24,24 @@ function errorCode(error: unknown): string {
 }
 const tick = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
 const compare = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0;
-const digest = (value: string | Buffer): string => crypto.createHash('sha256').update(value).digest('hex');
-function freeze<T>(value: T): T {
-  if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); }
-  return value;
-}
-interface FileIdentity { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number; }
-function identity(stat: fs.Stats): FileIdentity {
-  return { dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs };
-}
-function sameFile(a: FileIdentity, b: FileIdentity): boolean {
-  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
-}
+const digest = officeSha256;
+const freeze = deepFreeze;
+type FileIdentity = OfficeFileIdentity;
+const identity = officeFileIdentity;
+const sameFile = sameOfficeFile;
 function fileStat(file: string, guard: IoGuard): fs.Stats {
-  guard.check(file);
-  const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.isSymbolicLink()) fail('BATCH_NOT_REGULAR_FILE');
-  return stat;
+  return lstatRegularFile(file, guard, () => fail('BATCH_NOT_REGULAR_FILE'));
 }
-/** Open/check/read/check through a verified descriptor, bounded even if a writer grows the file. */
-async function hashFile(file: string, guard: IoGuard, max: number, signal?: AbortSignal): Promise<{ sha256: string; identity: FileIdentity }> {
-  cancelled(signal);
-  const before = fileStat(file, guard);
-  if (before.size > max) fail('BATCH_FILE_BYTE_LIMIT');
-  guard.check(file);
-  const fd = fs.openSync(file, 'r');
-  try {
-    if (!sameFile(identity(before), identity(fs.fstatSync(fd)))) fail('BATCH_SOURCE_DRIFT');
-    const hash = crypto.createHash('sha256'), buffer = Buffer.alloc(64 * 1024);
-    let offset = 0;
-    while (offset < before.size) {
-      cancelled(signal); guard.check(file);
-      const n = fs.readSync(fd, buffer, 0, Math.min(buffer.length, before.size - offset), offset);
-      if (!n) fail('BATCH_SOURCE_DRIFT');
-      hash.update(buffer.subarray(0, n)); offset += n;
-      await tick();
-    }
-    cancelled(signal);
-    if (!sameFile(identity(before), identity(fs.fstatSync(fd))) || !sameFile(identity(before), identity(fileStat(file, guard)))) fail('BATCH_SOURCE_DRIFT');
-    return { sha256: hash.digest('hex'), identity: identity(before) };
-  } finally { fs.closeSync(fd); }
+function hashFile(file: string, guard: IoGuard, max: number, signal?: AbortSignal): Promise<{ sha256: string; identity: FileIdentity }> {
+  return hashOfficeFile(file, guard, max, {
+    statRegular: (target) => fileStat(target, guard),
+    cancelled,
+    rejectByteLimit: () => fail('BATCH_FILE_BYTE_LIMIT'),
+    rejectDrift: () => fail('BATCH_SOURCE_DRIFT'),
+  }, signal);
 }
 function absent(file: string, guard: IoGuard): void {
-  guard.check(file);
-  try { fs.lstatSync(file); } catch (error) { if (errorCode(error) === 'ENOENT') return; throw error; }
-  fail('BATCH_TARGET_EXISTS');
+  assertAbsent(file, guard, () => fail('BATCH_TARGET_EXISTS'));
 }
 function excluded(relative: string): boolean {
   return relative.split('/').some(s => ['.git', '.agent_recovery'].includes(s.toLowerCase()) || /^_待清理隔离区_/.test(s)) || /^~\$/.test(path.basename(relative));
@@ -76,11 +53,9 @@ function relativeName(value: string, output = false): void {
   if (output && excluded(value) && !/^_待清理隔离区_\d{8}\//.test(value)) fail('BATCH_PATH_INVALID');
 }
 export interface OfficeBatchIdentity { workspaceId: string; conversationId: string; turnId: string; }
-function validateIdentity(value: OfficeBatchIdentity): void {
-  if (!value || Object.keys(value).sort().join(',') !== 'conversationId,turnId,workspaceId' ||
-    Object.values(value).some(v => typeof v !== 'string' || !/^[\w.-]{1,128}$/.test(v))) fail('BATCH_IDENTITY_INVALID');
+function identityKey(value: OfficeBatchIdentity): string {
+  return officeIdentityKey(value, () => fail('BATCH_IDENTITY_INVALID'));
 }
-function identityKey(value: OfficeBatchIdentity): string { validateIdentity(value); return JSON.stringify([value.workspaceId, value.conversationId, value.turnId]); }
 export interface OfficeScanOptions { hash?: 'none' | 'size_groups'; maxFiles?: number; maxFileBytes?: number; maxReturnBytes?: number; signal?: AbortSignal; }
 export interface OfficeMetadata {
   path: string; type: 'file' | 'directory' | 'symlink' | 'other'; sizeBytes: number; mtimeMs: number; extension: string;
