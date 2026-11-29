@@ -5,8 +5,8 @@ import vm from 'node:vm';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { candidateIdentity, createCandidateContract } from '../a9-candidate-suite.mjs';
-import { packageApplicationName, validateA9Lock, verifyV26CommittedInputs } from '../build-a9-product-v3.mjs';
-import { alpha4Lock, assembleSuite, historicalLock, repositoryRoot, require, sha256, sourceCommit } from './a9-candidate-suite-fixture.mjs';
+import { packageApplicationName, validateA9Lock } from '../build-a9-product-v3.mjs';
+import { alpha4Lock, assembleSuite, historicalLock, repositoryRoot, require, sha256, sourceCommit, verifyHistoricalNativeInputs } from './a9-candidate-suite-fixture.mjs';
 
 const original = require('../../../release/win7-product-v3/a9-batch2-fixtures.cjs');
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -59,7 +59,7 @@ test('WIN7-56 generated CONTRACT and all 11 suite files retain their frozen byte
   assert.equal(suite.kit.kit_id, 'A9-43-WIN7-56-BATCH2-1');
 });
 
-test('alpha.4 lock and Profile select the new identity and preserve every native input binding', () => {
+test('alpha.4 lock and Profile select the new identity and preserve every native input binding', (t) => {
   const profile = validateA9Lock(alpha4Lock);
   assert.equal(profile.task, 'A9-44'); assert.equal(profile.candidate, 'WIN7-57');
   assert.equal(profile.candidateTentative, true);
@@ -72,7 +72,7 @@ test('alpha.4 lock and Profile select the new identity and preserve every native
   for (const key of ['lock_id', 'release_id', 'version', 'provenance', 'gates']) restored[key] = historicalLock[key];
   assert.deepEqual(restored, historicalLock);
   assert.equal(alpha4Lock.inputs.runner_return_zip.source_commit, '10114503a1e79706131ea4a11a5b96bd2958807a');
-  verifyV26CommittedInputs(repositoryRoot, alpha4Lock);
+  verifyHistoricalNativeInputs(t, alpha4Lock);
 });
 
 test('alpha.4 suite loads, binds the kit and task book, and keeps all acceptance criteria', (t) => {
