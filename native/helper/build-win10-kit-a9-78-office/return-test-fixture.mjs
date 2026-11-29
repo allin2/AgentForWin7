@@ -226,7 +226,11 @@ function officeEvidence(evidence, { caseNames, fixtureRoot, runId, revision, sou
       managed: name === 'managed-reject', deadlineMode: 'none', maxStdoutBytes: 8192, maxStderrBytes: 8192,
     };
     if (schemaVersion === 3) request.outputEncoding = { stdout: 'utf-8', stderr: 'utf-8' };
-    if (name === 'bad-argv') request.argv[2] += '; printf BAD_ARGV';
+    if (name === 'bad-argv') {
+      // Preserve the historical r1 surrogate for the exact verifier replay.
+      if (revision === 'a9-78-office-r1') request.argv[2] += '; printf BAD_ARGV';
+      else request.argv.push('; printf BAD_ARGV');
+    }
     if (name === 'python-bad-argv') request.argv = ['-c', 'print("BAD_ARGV")'];
     const stem = 'a9-78-office-' + name;
     evidence.set(stem + '-request.json', asJson(request));

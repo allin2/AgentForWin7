@@ -231,7 +231,8 @@ function checkOffice(read, build, helperSha, lockBytes) {
     const cwd = name === 'python' || name === 'busybox' ? work : win.join(pkg, name === 'cancel' ? 'cancel' : 'rejections');
     const command = python ? win.join(name === 'cancel' ? cwd : work, 'a9-run.py') : boxCommand;
     let argv = python ? ['-X', 'utf8', '-B', command] : ['ash', '-c', command];
-    if (name === 'bad-argv') argv[2] += '; printf BAD_ARGV';
+    // The frozen PS 5.1 fixture appends a fourth argument through array addition.
+    if (name === 'bad-argv') argv.push('; printf BAD_ARGV');
     if (name === 'python-bad-argv') argv = ['-c', 'print("BAD_ARGV")'];
     const keys = schema === 3 ? [...currentUserRequestKeys, 'outputEncoding'] : currentUserRequestKeys;
     const overlay = name === 'env-overlay-reject' ? { A9_MODE: overlayMarker } : {};

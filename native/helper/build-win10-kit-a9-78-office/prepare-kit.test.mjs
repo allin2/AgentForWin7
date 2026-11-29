@@ -250,6 +250,8 @@ const reviewCases = [
 ];
 
 const r2OnlyCases = [
+  ['Office BusyBox bad argv merges the suffix into the command', 'OFFICE_REQUEST:bad-argv',
+    jsonEdit(phase('bad-argv'), (request) => { request.argv[2] += request.argv.pop(); })],
   ['v1 raw request is unrelated to the approved smoke', 'LEGACY_V1', jsonlEdit('smoke-stdin.jsonl', ([request]) => {
     request.argv[3] = 'echo unrelated';
   })],
