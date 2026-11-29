@@ -208,3 +208,11 @@ Win7-Validation: NOT_PERFORMED
 - 两轮各 66 件原始文件均通过远端回读大小及 SHA-256 校验。任务均已禁用，运行实例、相关进程、临时构建树均已清理。开发机核验器返回 `WIN10_CANDIDATE_PDF_BUILDS_VERIFIED`。原始记录、关停回读和汇总位于 `outputs/a9-78/win10-pdfium-candidate-r1/`。
 - 两次诊断链接的归档成员与符号回读均和 r8 一致，6 份依赖响应文件逐字节一致。17 件既有通知经哈希复核后作为 `INHERITED_EVIDENCE` 沿用，追加来自当前锁定 Kit 的 zlib ARM 源码署名。18 件通知清单绑定新 EXE，SHA-256 为 `466411c8bacfa8b904cb699c143062f42ff6d0ac24a999bc1a731df0b603d2b1`。
 - 新 PDFium 摘要待绑定至 D-013 并重新双构建。PDF 映像与声明哈希同步替换的实际拒绝测试、产品准入、新包 Win7 实机、正式门 A/B、性能预算 [#1～#12](../PERFORMANCE_BUDGET.md) 和发布仍为 `NOT_PERFORMED`。
+
+### 候选 PDFium 绑定与 D-013 Win10 双构建
+
+- 按负责人要求继续相同 Win10 普通桌面构建。源码 `595576b6702fa5b5e3ff5fc41cb80498c9a61a14` 将 D-013 内置 PDF SHA-256 更新为 `c31290ce…`，版本为 `1.4.4-d013-a9-78-office-pdf`。固定程序路径、协议和权限合同沿用。新套件 `a9-78-office-pdf-r2` 的 ZIP SHA-256 为 `387bcc19faa5103f5e5c03c0917999d48e9edeaa0ac162e713f7982e4c9091b1`，内部清单 SHA-256 为 `e98bfdc43c1ee2e2f5e787e7c57ce072db9c6edaf5f9d775d6c8f4e360bcaf60`。历史 PDF r1 套件重生成逐字节一致，两份历史 Win10 回包继续通过核验。
+- 新套件、两份派发脚本和七件离线工件逐项完成 Win10 字节与 SHA-256 回读。两轮均在 `WIN-2JQ66JE4HTQ` 的 Win10 x64 19045，`a9builder` Session 2，Medium、非提升、Host Job 外实际编译和冒烟。运行 `0b9efa2b-bd2e-4ce1-a99e-4eb7d3906608` 和 `3eb756fe-7a67-4a21-a136-87f8e939c374` 于 2026-11-29 10:12:23～10:14:15 UTC 串行完成，回包摘要为 `bad82157b410b2fcd6eec2912f2e2cda1d2ae4c988dd9b78294a27d6569c2f76` 与 `61ecc5a24ada00bab00dc843af1288438f471a777b679504df69f97775d925ca`。两份 `helper.exe` 均为 371,712 字节，逐字节一致，SHA-256 为 `ac59572e52a7d078e2393108b112c668c8a4a3f2057c901a7a2b47d5a6fd8c1e`。
+- 两轮均实际用新 PDFium 提取文字和表格。`pdf-replaced-image` 将已锁定便携 `python.exe` 复制到副本包的固定 PDF 路径，复算实际替换文件哈希并写入请求。两轮均收到单一 `SHELL_IDENTITY_REJECTED`，原因为内置 PDF SHA-256 不符。原有声明摘要失配负例仍返回独立原因。两轮 PE、静态 CRT、旧协议、Job 整树取消与测试清理均通过。回收 22 件原始文件均匹配远端摘要，派发任务禁用，实例及相关进程为零，两份夹具目录已删除。
+- 开发机原生逻辑通过。同一组新摘要断言在旧源码上准确失败。旧 r2 回归首次读取当前分支文件，触发原套件的源树漂移保护。改用系统临时目录里的 Git 固定输入夹具复验，保留生产守卫。定向回归 180 项通过，2 项开发机无法执行的 Windows PowerShell 5.1 测试跳过。新回包的合成测试验证替换哈希、路径与拒绝原因三类错配。开发机回包核验器返回 `READY_FOR_INDEPENDENT_RETURN_REVIEW`。
+- 使用现有打包暂存入口在开发机临时目录复验新 PDFium 和 18 件通知的完整闭包，便携办公清单保持 `c866952f…`。证据在 `outputs/a9-78/win10-d013-pdf-r2/`。产品输入登记等待独立复核结论。新包及其 Win7 实机、正式门 A/B、性能预算 [#1～#12](../PERFORMANCE_BUDGET.md) 和发布仍为 `NOT_PERFORMED`。

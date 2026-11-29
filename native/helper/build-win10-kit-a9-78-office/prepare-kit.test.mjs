@@ -6,11 +6,14 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { extractZip, getZipEntry, readZipEntries, writeDeterministicZip } from '../../../scripts/release/zip-utils.mjs';
-import { hash, officeLock, prepareKit, profileId, revision, sourceCommit, stager, verifyKit } from './prepare-kit.mjs';
+import { hash, officeLock, profileId, revision, sourceCommit, stager, verifyKit } from './prepare-kit.mjs';
 import { verifyReturns } from './verify-return.mjs';
 import { syntheticOfficeReturn } from './return-test-fixture.mjs';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
+const kitPath = 'native/helper/build-win10-kit-a9-78-office';
+const r2Templates = 'b5e4b0f881dc8dfe3a55bd5788bd9cb2367d7f6e';
+const pdfR2Source = '595576b6702fa5b5e3ff5fc41cb80498c9a61a14';
 const temporary = (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-78-d017-test-'));
   t.after(() => {
@@ -20,8 +23,31 @@ const temporary = (t) => {
   return directory;
 };
 
+function historicalPreparation(directory) {
+  const fixture = path.join(fs.realpathSync(directory), 'source-fixture');
+  const git = (args) => execFileSync('git', ['--no-replace-objects', ...args], { cwd: repo });
+  execFileSync('git', ['init', '--quiet', fixture]);
+  const objects = git(['rev-parse', '--path-format=absolute', '--git-path', 'objects']).toString().trim();
+  fs.writeFileSync(path.join(fixture, '.git/objects/info/alternates'), objects + '\n');
+  const nativeFiles = git(['ls-tree', '--name-only', sourceCommit, 'native/helper/']).toString().trim().split('\n')
+    .filter((name) => /(?:CMakeLists\.txt|\.(?:cpp|h))$/.test(name));
+  const templates = ['prepare-kit.mjs', 'build.ps1.patch', 'README_BUILD.md', 'office-smoke.ps1', 'office-probe.py']
+    .map((file) => `${kitPath}/${file}`);
+  for (const [commit, files] of [[sourceCommit, [...nativeFiles, officeLock, stager, 'LICENSE']],
+    [r2Templates, [...templates, 'scripts/release/zip-utils.mjs']]]) {
+    for (const file of files) {
+      const target = path.join(fixture, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, git(['show', `${commit}:${file}`]));
+    }
+  }
+  return (output) => JSON.parse(execFileSync(process.execPath,
+    [path.join(fixture, kitPath, 'prepare-kit.mjs'), 'prepare', output], { stdio: ['ignore', 'pipe', 'pipe'] }));
+}
+
 test('two source kit exports are byte-identical and all 13 source blobs come from the pinned Git commit', (t) => {
   const dir = temporary(t);
+  const prepareKit = historicalPreparation(dir);
   const a = path.join(dir, 'A', 'office.zip');
   const b = path.join(dir, '中文 空格', 'office.zip');
   const first = prepareKit(a);
@@ -30,6 +56,7 @@ test('two source kit exports are byte-identical and all 13 source blobs come fro
   assert.equal(first.source_commit, sourceCommit);
   assert.equal(first.source_files, 13);
   assert.equal(first.files, 26);
+  assert.equal(first.sha256, 'd718d84b018721643e71ee55ad9c108df3b1daa021c2f3438c59f2ca8c52c8df');
   assert.equal(second.sha256, first.sha256);
   assert.deepEqual(fs.readFileSync(a), fs.readFileSync(b));
   assert.equal(verifyKit(a, first.sha256).status, 'KIT_BYTES_VERIFIED');
@@ -48,6 +75,7 @@ test('two source kit exports are byte-identical and all 13 source blobs come fro
 
 test('repackaging changed source and making a matching sidecar still fails Git-bound verification', (t) => {
   const dir = temporary(t);
+  const prepareKit = historicalPreparation(dir);
   const original = path.join(dir, 'original.zip');
   const modified = path.join(dir, 'modified.zip');
   const tree = path.join(dir, 'extract');
@@ -76,6 +104,7 @@ test('repackaging changed source and making a matching sidecar still fails Git-b
 
 test('ZIP/sidecar paths cannot be reused and the verified source kit is not a build return', (t) => {
   const dir = temporary(t);
+  const prepareKit = historicalPreparation(dir);
   const archive = path.join(dir, 'office.zip');
   const prepared = prepareKit(archive);
   const sidecar = fs.readFileSync(archive + '.sha256');
@@ -102,7 +131,7 @@ async function returnKit(dir) {
     return { zip, sha: r1ZipSha, verify: baseline.verifyReturns };
   }
   const zip = path.join(dir, 'r2-kit.zip');
-  return { zip, sha: prepareKit(zip).sha256, verify: verifyReturns };
+  return { zip, sha: historicalPreparation(dir)(zip).sha256, verify: verifyReturns };
 }
 
 function jsonEdit(name, edit) {
@@ -298,4 +327,32 @@ test('temp normalization is applied before creating the fixture root', async (t)
   assert.match(normalizer, /Assert-A9RealDirectory \$fullPath[\s\S]*GetFinalPathNameByHandleW[\s\S]*Assert-A9RealDirectory \$resolved/);
   assert.match(normalizer, /::CreateFileW\([^\r\n]*0x02200000/);
   assert.match(build, /\$tempParent = Get-A9CanonicalTempDirectory \(\[IO\.Path\]::GetTempPath\(\)\)\r?\n    \$newFixtureRoot = Join-Path \$tempParent/);
+});
+
+test('PDF support requires the replacement fixture hash, package path and exact built-in pin rejection', (t) => {
+  const dir = temporary(t);
+  const base = path.join(dir, 'office-r2.zip');
+  historicalPreparation(dir)(base);
+  const kit = path.join(dir, 'office-pdf-r2.zip');
+  const result = JSON.parse(execFileSync(process.execPath,
+    [path.join(repo, kitPath, 'prepare-pdf-kit.mjs'), 'prepare', base, pdfR2Source, kit]));
+  const a = syntheticOfficeReturn(kit, dir, 'a', 1);
+  const verify = (b) => verifyReturns(kit, result.sha256, a, b, { base, commit: pdfR2Source });
+  assert.equal(verify(syntheticOfficeReturn(kit, dir, 'b', 2)).status, 'READY_FOR_INDEPENDENT_RETURN_REVIEW');
+  const request = 'a9-78-office-pdf-replaced-image-request.json';
+  const frames = 'a9-78-office-pdf-replaced-image-stdout.jsonl';
+  const cases = [
+    [jsonEdit(request, (row) => { row.shellIdentity = 'a'.repeat(64); }), /OFFICE_REQUEST_PIN:pdf-replaced-image/],
+    [jsonEdit(request, (row) => {
+      row.executable = row.executable.replace('replacement', 'outside');
+      row.shellPath = row.executable;
+    }), /OFFICE_REQUEST:pdf-replaced-image/],
+    [jsonlEdit(frames, (rows) => {
+      rows[0].message = 'packaged executable does not match the declared SHA-256';
+    }), /OFFICE_REJECTION:pdf-replaced-image/],
+  ];
+  for (const [index, [mutate, reason]] of cases.entries()) {
+    const altered = syntheticOfficeReturn(kit, dir, 'altered-' + index, 2, mutate);
+    assert.throws(() => verify(altered), reason);
+  }
 });
