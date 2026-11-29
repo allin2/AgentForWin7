@@ -18,12 +18,12 @@ export const alpha4Lock = loadLock('a9-alpha4-input-lock.json');
 
 // Historical inputs must pass on their recorded source and still be subject to
 // the production check that binds a real build to its current HEAD.
-export function verifyHistoricalNativeInputs(t, lock) {
+export function verifyHistoricalNativeInputs(t, lock, historicalSource = sourceCommit) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'win7-coding-agent-a9-v26-identity-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const git = (args) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
   git(['clone', '--shared', '--no-checkout', '--quiet', '--', repositoryRoot, '.']);
-  git(['update-ref', '--no-deref', 'HEAD', sourceCommit]);
+  git(['update-ref', '--no-deref', 'HEAD', historicalSource]);
   const registry = lock.inputs.runner_return_zip.approval_registry.path;
   const file = path.join(root, registry);
   fs.mkdirSync(path.dirname(file), { recursive: true });

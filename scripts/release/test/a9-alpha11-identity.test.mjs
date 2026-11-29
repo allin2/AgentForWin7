@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { validateA9Lock, packageApplicationName, verifyV26CommittedInputs } from '../build-a9-product-v3.mjs';
-import { alpha4Lock, loadLock, assembleSuite, repositoryRoot } from './a9-candidate-suite-fixture.mjs';
+import { validateA9Lock, packageApplicationName } from '../build-a9-product-v3.mjs';
+import { alpha4Lock, loadLock, assembleSuite, verifyHistoricalNativeInputs } from './a9-candidate-suite-fixture.mjs';
 
 const lock = loadLock('a9-alpha11-input-lock.json');
+const alpha11Source = '4a523ac5ed24e0bbbed7146c311312f2cb7bcf88';
 
-test('alpha.11 binds WIN7-65 while preserving the approved native inputs', () => {
+test('alpha.11 binds WIN7-65 while preserving the approved native inputs', (t) => {
   const profile = validateA9Lock(lock);
   assert.equal(profile.task, 'A9-76');
   assert.equal(profile.candidate, 'WIN7-65');
@@ -18,7 +19,7 @@ test('alpha.11 binds WIN7-65 while preserving the approved native inputs', () =>
   assert.equal(packageApplicationName(profile), 'win7-coding-agent-a9-alpha11');
   assert.deepEqual(lock.inputs, alpha4Lock.inputs);
   assert.deepEqual(lock.runtime_profiles, alpha4Lock.runtime_profiles);
-  verifyV26CommittedInputs(repositoryRoot, lock);
+  verifyHistoricalNativeInputs(t, lock, alpha11Source);
 });
 
 test('alpha.11 assembles the actual suite with its identity and unchanged acceptance cases', (t) => {
