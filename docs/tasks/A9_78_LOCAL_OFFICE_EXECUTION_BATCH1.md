@@ -143,3 +143,10 @@ Win7-Validation: NOT_PERFORMED
 
 - AGY Gemini 4 Neon High 对双回包和 PDFium 工件、17 件通知及清单独立复核为 `PASS`。P0、P1 均为零。P2 跟踪项为 PDFium 的绝对 PDB 路径与路径无关复编、Chromium/Skia 通知的上游锁登记及 zlib ARM 注记、Win10 上 PDF 映像与声明哈希同时替换的定向负例，以及诊断重链证据和独立提取器 manifest。按已复核原字节进入开发包，正式发版前跟踪上述事项。复核摘要 `agy-review-receipt.json` 的 SHA-256 为 `9bd787ad1839a3102ef1d1d561c3a1b5d71aed67e09439bbe28fb12faf130552`。
 - 新 [PDF 开发输入锁](../../release/win7-product-v3/a9-78-pdf-dev-input-lock.json) 绑定新 helper 两份回包、PDFium、通知清单及来源锁。其独立开发身份为 `0.3.0-a9.78.dev.2`，输入锁 SHA-256 为 `ce08e47eee087b288ff9ecbe2e896a918af5ffe4f612da97b8af6470f8fc65af`。包内路径 `resources/native/office/pdf` 固定，装配及 ZIP 核验覆盖 17 件通知。旧开发包继续使用原输入锁。
+
+### PDF 开发包 dev.2 装配与验证
+
+- 开发机从干净提交 `5677fd22303b6cdf8b4a85061f249f72fd90dac9` 装配开发 ZIP，开发包完整性为 `PASS`。产物和记录在 `outputs/a9-78/developer-package-pdf-5677fd22/`。ZIP 为 `Win7CodingAgent-0.3.0-a9.78.dev.2-win7-x64.zip`，SHA-256 为 `33a2ff6b7356cad72eda27e4bee883bf8ccff6163fdbf7ef10a22900a611840a`。包清单 SHA-256 为 `1d451efd1f40860955e7dd64b57b8b137a847a44189e9dee85d5a5a50fc6f67f`。
+- `developer-pdf-zip-verification.json` 记录 4,857 个清单文件、ZIP 摘要、PDFium SBOM 条目及 17 件通知校验。通知缺失与大小写变体附加项均被包闭包校验拒绝。
+- `developer-pdf-consumer.json` 记录开发机从该 ZIP 加载包内 Runtime、Runner 和办公服务。Electron 22.3.27 / Node 16.17.1 使用真实 macOS PDFium 和 ABI 110 SQLite，通过多页提取、数值差异、全文检索与缓存命中、扫描件拒绝和临时目录清理。Win10 helper 传输由开发机适配器代行。Win10 dev.2 整包运行、Win7 SP1 x64 实机、性能预算 [#1～#12](../PERFORMANCE_BUDGET.md) 和正式门 A/B 均为 `NOT_PERFORMED`。
+- 开发机 Shell 定向回归通过 68 项。发布回归 `npm run verify:release` 为 `PASS`，418 项通过，零失败。16 项历史归档、历史候选或 Windows PowerShell 检查为 `NOT_PERFORMED`。发布回归从装配代码提交 `d97103ad…` 启动。后续装配提交增加开发输入锁和任务记录。发布回归日志位于 `outputs/a9-78/win10-d013-pdf-r1/pdf-package-verify-release.log`。
