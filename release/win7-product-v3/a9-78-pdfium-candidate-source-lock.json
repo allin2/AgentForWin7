@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "profileId": "WIN7_X64_PDFIUM_TEXT_CLI_CANDIDATE_PREPARATION",
+  "baseKitSha256": "cbd6948bbcaa1ed3af1c47e87c8dea16d14b37a9c32d81366f2de093932475e3",
+  "baseSourceLockSha256": "259c8c6f5fa0b3ddc5e0a54e1239b45787609016d645a33c99cc3368648d717d",
+  "baseWin10DriverSha256": "2c37dfb9b946f9ff09772fba4a239785911b67877384139a7fefa5bbe88900ef",
+  "noticeInputs": [
+    {
+      "filename": "chromium-BSD.txt",
+      "source": "https://chromium.googlesource.com/chromium/src/+/refs/tags/108.0.5359.215/LICENSE",
+      "sha256": "368cca1106be99d39ecd32a38d8305585d802a475effb66380b91ffc9bcf709b"
+    },
+    {
+      "filename": "skia-BSD.txt",
+      "source": "https://skia.googlesource.com/skia/+/03cb8e7d8ee33d9b7dc2232610baa7e4a1b74e75/LICENSE",
+      "sha256": "5f787c1dee3c56547f09ccc2906ab5f5293c4d8dd6c8654e573216c38e908dbd"
+    }
+  ],
+  "zlibAttribution": {
+    "archive": "third_party_zlib.tgz",
+    "archiveSha256": "21ec43839eeb152dc3be620a961bd7346f137b7c05b75bb9d553f6d3f7d44689",
+    "members": {
+      "contrib/optimizations/chunkcopy.h": "5b238ad764eced499832ec26ff2540f840d00ea7b3783a9f7dcccaaeea99cc95",
+      "contrib/optimizations/inffast_chunk.c": "6e1b05f044ace979b623635ee2e2983a48b9e0e3ed4f9d7bcaea3c9c1cb0e450",
+      "contrib/optimizations/inffast_chunk.h": "837de4355826c5284be4d081d48121214ca902bf04325bac8feb5148233b297d"
+    }
+  }
+}

@@ -153,6 +153,7 @@ PDFium 上游采用 BSD 式许可证并有第三方依赖。初选 Chromium 108 
 
 - 用途为离线文字型 PDF 提取。候选 Runtime Profile 为 `WIN7_X64_PDFIUM_TEXT_CLI`。使用独立短命进程，从一次性目录中的 `input.pdf` 读取快照，经 UTF-8 stdio 返回逐页文本。生产接入须由 D-013 固定身份前台请求托管，继承输出限制、取消及 Job Object 回收证明。
 - [源码输入锁](../release/win7-product-v3/a9-78-pdfium-source-lock.json) 登记固定 Git 提交、树、确定性 tar、`LICENSE` 与 `DEPS`。Gitiles gzip 的压缩字节依请求变化，因此原办公输入锁保留，后续源码输入采用固定 Git 导出。
+- [候选准备补充来源锁](../release/win7-product-v3/a9-78-pdfium-candidate-source-lock.json) 登记 Chromium 和 Skia 的固定许可来源与原件 SHA-256，以及 zlib SIMD 引用的源码和署名摘录来源。构建工具链、SDK、静态 CRT、运行时 API 及许可证文本沿用前述预审。候选构建在新目录验证 PDB 文件名和清单资源，实际导入及链接闭包以 Win10 回包为准。
 - PDFium 使用 BSD 式许可证及第三方许可，发布前必须按实际静态链接闭包核准并随包附完整通知、版本和哈希。纯文字配置关闭 JavaScript、XFA 和 Skia。处理不可信资料时限制文件大小、页数和结果容量，并由 Runner 限制生命周期。上游旧分支的安全回补由项目评估。备选为独立 Poppler 进程，仍需同等依赖及 Win7 审查。
 - Win10 开发级工件 `a9_pdf_text.exe` 的 SHA-256 为 `2cedac87c936c5790f53a474f13d3282ca1e6014858cff71d6a8b85faf23a3be`。C15/C16 输入证据按 [A9-78 任务书](tasks/A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md#pdfium-win10-静态构建与提取验证) 绑定 r7 提取验证和 r8 同字节复编。PE x64 仅常规导入系统 `KERNEL32.dll`、`GDI32.dll`，链接静态 MSVC/UCRT。实际响应文件列出 PDFium、Chromium/Skia 公共代码、AGG、FreeType（选择 FTL）、Little CMS、OpenJPEG、libjpeg-turbo、ICU、Abseil、zlib；通知材料按清单保留其许可、源头和哈希。交付包须校验并携带该通知闭包。独立程序使用当前用户权限，无外部运行时前置，D-013 绑定失配时关闭该能力。产品准入与 Win7 实机为 `NOT_PERFORMED`。
 

@@ -192,4 +192,11 @@ Win7-Validation: NOT_PERFORMED
 - 开发机在 `0b4b2bca…` 用产品发布校验器复核 dev.2 原 ZIP，4,857 项清单文件通过，绑定源码 `5677fd22…` 和 ZIP `33a2ff6b…`。包清单的 `external_acceptance_eligible` 为 `false`。将输入锁的 `development_only` 改为 `false` 的内存反例返回 `A9_78_DEVELOPER_LOCK_INVALID`。正式窗口需由独立发布身份、产品输入锁和候选验收材料共同绑定。
 - PDFium r7/r8 常规输出仍逐字节一致。开发机直接解析 `2cedac87…`，确认 PE 保存绝对 PDB 路径且无资源目录。附加诊断重链已留下退出码 1，未作为复编证据。正式跨路径复编须使用两个独立构建根，并对比较的同批产物运行 PE 与提取检查。若 PDFium EXE 字节产生变化，需更新 D-013 的内置 SHA-256，复编并重新锁定 helper。
 - 17 件通知均与现有通知清单匹配。正式依赖来源待将 Chromium、Skia 两件许可文本纳入源码锁并复核 zlib ARM 注记。现有 Win10 PDF 冒烟有声明哈希失配的实际证据。PDF 映像和声明哈希同步变化后触发内置 pin 的证据为原生逻辑单测，Win10 产品路径定向负例为 `NOT_PERFORMED`。
-- ADR-0376 保持 `Proposed`，dev.2 的 Win10 与 Win7 `DEV_CHANNEL` 证据只绑定原包。正式候选准备尚需负责人确定发布基线及 PDFium 工件处理范围，再设计目标机窗口。正式门 A/B、Win7 性能预算 [#1～#12](../PERFORMANCE_BUDGET.md) 及发布为 `NOT_PERFORMED`。
+- ADR-0376 保持 `Proposed`。dev.2 的 Win10 与 Win7 `DEV_CHANNEL` 证据只绑定原包。正式门 A/B、Win7 性能预算 [#1～#12](../PERFORMANCE_BUDGET.md) 及发布为 `NOT_PERFORMED`。
+
+### 独立候选的 PDFium 构建输入
+
+- 本轮按 A9-78 独立候选准备，以 `fa1b4dbc` 为本地基线。继续使用 Chromium 108 对应的 PDFium 源码和既有 Windows 工具链。构建输入增加 Win7 `asInvoker` 兼容清单和相对 PDB 路径。普通链接与诊断重链各有自己的 EXE 和 PDB。双构建使用两个独立的系统临时根。补充来源锁登记 Chromium 和 Skia 的许可证原件，并记录 zlib 的原始署名。最终通知闭包待按 Win10 新构建的实际链接对象复核。
+- 开发机已两次生成字节一致的 `outputs/a9-78/pdfium-candidate-local-r2/kit.zip` 和 `build.py`。Kit SHA-256 为 `c3144bcf50e0811e890bc1c164437cb2b5eb4c3e6ab14f4008e8db0496e3e961`，29 件载荷的清单 SHA-256 为 `2cdc6299bdc52e27dbd22a098b399e9570a92452b4468dde21014bf3269f64bd`。构建驱动 SHA-256 为 `597c9d811c69fa203012b7a298eb3dc2adcf24c9fdc98e5ba65de67dec222da3`。离线装配通过，通知字节被修改的反例被拒绝。
+- 开发机使用锁定 Chromium manifest 与 COFF 链接探针在两个临时根产出同字节的测试 EXE。验证通过嵌入资源与仅含文件名的 PDB 记录，拒绝绝对 PDB 路径。真实探针 EXE 配合合成回包通过核验器健康对照。核验器拒绝交换两件暂存工具摘要、冒烟指向别的 EXE 和上游提交不符。证据见同目录的 `local-preflight.json`、`local-coff-probe.json` 和 `local-return-contract-probe.json`。
+- 下一验证窗口需在 `WIN-2JQ66JE4HTQ` 的普通 `a9builder` 桌面串行完成上述同一 Kit 的两次 Win10 构建，回收并核对 EXE、PE 导入、静态 CRT、诊断链接、提取与拒绝测试、通知来源和清理。Win10 候选双构建、D-013 新摘要绑定及同步替换拒绝测试、新产品包和新包 Win7 运行仍为 `NOT_PERFORMED`。
