@@ -150,3 +150,11 @@ Win7-Validation: NOT_PERFORMED
 - `developer-pdf-zip-verification.json` 记录 4,857 个清单文件、ZIP 摘要、PDFium SBOM 条目及 17 件通知校验。通知缺失与大小写变体附加项均被包闭包校验拒绝。
 - `developer-pdf-consumer.json` 记录开发机从该 ZIP 加载包内 Runtime、Runner 和办公服务。Electron 22.3.27 / Node 16.17.1 使用真实 macOS PDFium 和 ABI 110 SQLite，通过多页提取、数值差异、全文检索与缓存命中、扫描件拒绝和临时目录清理。Win10 helper 传输由开发机适配器代行。Win10 dev.2 整包运行、Win7 SP1 x64 实机、性能预算 [#1～#12](../PERFORMANCE_BUDGET.md) 和正式门 A/B 均为 `NOT_PERFORMED`。
 - 开发机 Shell 定向回归通过 68 项。发布回归 `npm run verify:release` 为 `PASS`，418 项通过，零失败。16 项历史归档、历史候选或 Windows PowerShell 检查为 `NOT_PERFORMED`。发布回归从装配代码提交 `d97103ad…` 启动。后续装配提交增加开发输入锁和任务记录。发布回归日志位于 `outputs/a9-78/win10-d013-pdf-r1/pdf-package-verify-release.log`。
+
+### PDF 开发包 dev.2 Win10 整包冒烟
+
+- `win10-product-smoke-pdf-5677fd22-r1` 为 `DEV_CHANNEL PASS`。2026-11-29 08:53:15～08:53:35 UTC，Win10 x64 build 19045 的 `a9builder` 在已登录的 Session 2 以普通 Medium 权限运行。同一份 dev.2 ZIP 的 SHA-256 为 `33a2ff6b7356cad72eda27e4bee883bf8ccff6163fdbf7ef10a22900a611840a`。上传的 12 件输入逐项核验，测试输入清单 SHA-256 为 `6be78ea8a2aa8bd78c9fff7087f3d022cb122d6ef8957c7f535120949db0f967`。
+- 产品启动入口在 Electron 22.3.27 / Node 16.17.1 加载实际 Renderer、返回诊断请求并正常退出。启动报告的 9 项文件摘要与 ZIP 原字节一致。
+- 同一包的 Electron Node 模式用包内办公服务、真实 D-013 和 PDFium 完成 5 次 PDF 调用。通过中文与空格路径、多页文字和表格列提取、数值差异、SQLite FTS5 检索与缓存命中。扫描件返回 `A9_PDF_SCANNED_UNSUPPORTED`。每次调用均确认 Job Object 回收和临时文件清理，PDF 正文未写入 Runner 日志。
+- 同一包另通过 Python、BusyBox、SQLite、XLS 及精确对账和撤销的办公回归。办公消费者执行 7 个作业。三个测试阶段的 stderr 均为空。
+- 10 件原始证据按 Win10 SHA-256 回收到 `outputs/a9-78/win10-product-smoke-pdf-5677fd22-r1/evidence/`。CIM 收尾查询被普通账户拒绝，保留原始错误。改用只读进程列表、系统版本和任务回读完成核验。一次性任务已禁用，实例为零。解包目录和相关进程无残留。Win7 SP1 x64 实机、性能预算 [#1～#12](../PERFORMANCE_BUDGET.md) 和正式门 A/B 为 `NOT_PERFORMED`。
