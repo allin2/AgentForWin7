@@ -43,8 +43,10 @@ node scripts/test_audit_tool_tokens.mjs
 
 `test:local` 复用 verify_integration，不添加安装、传输、浏览器或正式冻结。
 模块清单、`dist` 依赖与构建顺序只在 `scripts/lib/module_graph.mjs` 维护。每次 build/test 前的 design-guards 静态扫描兄弟模块引用。
-扫描执行三条规则。各包 `src/` 不引用兄弟模块。引用兄弟 `dist` 时，被引用模块必须在当前模块的构建闭包内。下层模块测试引用 `src/shell/product` 时，必须列于冻结基线。
-新增依赖先改 `MODULE_DEPENDENCIES`。基线只减不增，引用消失后须删除对应条目。运行期拼接的路径不在扫描范围内。
+扫描按词法跳过注释，读取解码后的字符串与模板静态头。模块语法（`import`/`export … from`/`import()`/`require()`/`require.resolve()`）的说明符记为 `module`，其他相对路径字面量记为 `path`，两类都检查。
+`\` 视为分隔符，`./`、`..` 按 POSIX 折叠后，判断是否落入兄弟 `src/<模块>/`。
+扫描执行三条规则。各包 `src/` 不引用兄弟模块。引用兄弟 `dist` 时，被引用模块必须在当前模块的构建闭包内。下层模块测试引用 `src/shell/product` 时，`<源文件> -> <目标>` 这条边必须列于冻结基线，目标不含扩展名。
+新增依赖先改 `MODULE_DEPENDENCIES`。基线只减不增：`test_module_graph.mjs` 保存 R1 冻结的 5 条边，新增条目即失败。引用消失后须删除对应边。运行期拼接的路径不在扫描范围内。
 每次从源码构建所选消费者的依赖闭包；拒绝未知模块、缺失测试文件和编译失败，Jest 无测试仍非零退出。
 每步输出真实命令、退出码和耗时；`[verify-timing]` 区分构建与测试。无需为小改动运行全部模块。
 现有各包 `lint` 为 `tsc --noEmit`，构建已执行同类类型检查，因此不重复编译；Shell lint 还检查 JS 入口，保留。

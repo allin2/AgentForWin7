@@ -74,13 +74,25 @@ export function lstatRegularFile(file: string, guard: IoGuard, rejectNotRegular:
   return stat;
 }
 
-/** Only ENOENT proves absence; any other lstat failure propagates unchanged. */
-export function assertAbsent(file: string, guard: IoGuard, rejectExists: OfficeReject): void {
+/** Default absence test: the lstat error's `code` is exactly the string 'ENOENT'. */
+export const isEnoentCode = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'ENOENT';
+
+/**
+ * Only an ENOENT lstat failure proves absence; any other failure propagates unchanged. `isEnoent`
+ * keeps each caller's own test: archive and batch historically compare their stringified error code
+ * (`String(code)`), so a boxed `new String('ENOENT')` also proves absence there.
+ */
+export function assertAbsent(
+  file: string,
+  guard: IoGuard,
+  rejectExists: OfficeReject,
+  isEnoent: (error: unknown) => boolean = isEnoentCode,
+): void {
   guard.check(file);
   try {
     fs.lstatSync(file);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+    if (isEnoent(error)) return;
     throw error;
   }
   rejectExists();

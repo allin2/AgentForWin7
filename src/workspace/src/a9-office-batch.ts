@@ -41,7 +41,7 @@ function hashFile(file: string, guard: IoGuard, max: number, signal?: AbortSigna
   }, signal);
 }
 function absent(file: string, guard: IoGuard): void {
-  assertAbsent(file, guard, () => fail('BATCH_TARGET_EXISTS'));
+  assertAbsent(file, guard, () => fail('BATCH_TARGET_EXISTS'), (error) => errorCode(error) === 'ENOENT');
 }
 function excluded(relative: string): boolean {
   return relative.split('/').some(s => ['.git', '.agent_recovery'].includes(s.toLowerCase()) || /^_待清理隔离区_/.test(s)) || /^~\$/.test(path.basename(relative));

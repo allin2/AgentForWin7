@@ -6,6 +6,7 @@
  * Callers keep their own error codes through rejection callbacks; the second block proves the
  * public service still reports each module's own code.
  */
+import { spawnSync } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -33,6 +34,16 @@ class Rejected extends Error {
 }
 const reject = (code: string) => (): never => { throw new Rejected(code); };
 const guardFor = (root: string) => new IoGuard([captureAnchor(root)]);
+/** lstat of exactly `target` throws one fixed error object whose `code` the test sets; other paths are real. */
+function lstatFailure(target: string): { code: unknown; error: Error } {
+  const state: { code: unknown; error: Error } = { code: 'ENOENT', error: new Error('injected lstat failure') };
+  const real = nodeFs.lstatSync;
+  jest.spyOn(nodeFs, 'lstatSync').mockImplementation(((file: fs.PathLike, options?: fs.StatSyncOptions) => {
+    if (String(file) === target) throw Object.assign(state.error, { code: state.code });
+    return real.call(nodeFs, file, options);
+  }) as typeof fs.lstatSync);
+  return state;
+}
 const identity: OfficeBatchIdentity = { workspaceId: 'ws-kernel', conversationId: 'conv-kernel', turnId: 'turn-kernel' };
 
 describe('office kernel rules', () => {
@@ -90,6 +101,25 @@ describe('office kernel rules', () => {
     expect(() => assertAbsent(path.join(root, 'missing.txt'), guard, reject('EXISTS'))).not.toThrow();
     expect(() => assertAbsent(file, guard, reject('EXISTS'))).toThrow(new Rejected('EXISTS'));
     expect(() => assertAbsent(path.join(file, 'child'), guard, reject('EXISTS'))).toThrow(expect.objectContaining({ code: 'ENOTDIR' }));
+  });
+
+  it('absent check uses the caller predicate: default needs the string ENOENT, a stringifying predicate accepts boxed codes', () => {
+    const root = tempRoot();
+    const guard = guardFor(root);
+    const target = path.join(root, 'injected.txt');
+    const injected = lstatFailure(target);
+    const stringified = (error: unknown) => String((error as { code?: unknown })?.code) === 'ENOENT';
+    // Default (mail, report, skills, template): only `code === 'ENOENT'` proves absence.
+    injected.code = new String('ENOENT');
+    expect(() => assertAbsent(target, guard, reject('EXISTS'))).toThrow(injected.error);
+    expect(() => assertAbsent(target, guard, reject('EXISTS'), stringified)).not.toThrow();
+    injected.code = 'ENOENT';
+    expect(() => assertAbsent(target, guard, reject('EXISTS'))).not.toThrow();
+    for (const code of ['ENOTDIR', 'EACCES', new String('EACCES')]) {
+      injected.code = code;
+      expect(() => assertAbsent(target, guard, reject('EXISTS'))).toThrow(injected.error);
+      expect(() => assertAbsent(target, guard, reject('EXISTS'), stringified)).toThrow(injected.error);
+    }
   });
 
   function hooks(guard: IoGuard, onCancelledCheck?: () => void) {
@@ -196,6 +226,33 @@ describe('Office services keep their own error codes on the shared kernel', () =
     })).rejects.toMatchObject({ code: 'BATCH_IDENTITY_INVALID' });
   });
 
+  // Baseline 0dea4bbc: archive and batch compared String(code) with 'ENOENT' before treating a
+  // destination as absent; the kernel keeps that through their predicate.
+  it('archive and batch: a boxed ENOENT lstat code means absent; other codes propagate the original error', async () => {
+    const root = tempRoot();
+    fs.writeFileSync(path.join(root, 'a.txt'), 'a');
+    const archive = new A9WorkspaceService(root, { officeArchiveApproval: approval as never });
+    const batch = new A9WorkspaceService(root, { officeBatchApproval: approval as never });
+    const archiveTarget = lstatFailure(path.join(root, 'out.zip'));
+    archiveTarget.code = new String('ENOENT');
+    await expect(archive.planArchive(identity, { sources: ['a.txt'], destination: 'out.zip' }))
+      .resolves.toMatchObject({ planId: expect.any(String) });
+    for (const code of ['ENOTDIR', 'EACCES']) {
+      archiveTarget.code = code;
+      await expect(archive.planArchive(identity, { sources: ['a.txt'], destination: 'out.zip' })).rejects.toBe(archiveTarget.error);
+    }
+    jest.restoreAllMocks();
+    const batchTarget = lstatFailure(path.join(root, 'moved.txt'));
+    batchTarget.code = new String('ENOENT');
+    await expect(batch.planOrganize(identity, [{ kind: 'move', source: 'a.txt', destination: 'moved.txt' }]))
+      .resolves.toMatchObject({ planId: expect.any(String) });
+    for (const code of ['ENOTDIR', 'EACCES']) {
+      batchTarget.code = code;
+      await expect(batch.planOrganize(identity, [{ kind: 'move', source: 'a.txt', destination: 'moved.txt' }]))
+        .rejects.toBe(batchTarget.error);
+    }
+  });
+
   it('skills: invalid identity at plan and execute', async () => {
     const root = tempRoot();
     const guard = guardFor(root);
@@ -214,4 +271,43 @@ describe('Office services keep their own error codes on the shared kernel', () =
     await expect(service.executeMailExtract({ planId: plan.planId, identity: badIdentity, approvalId: 'ui-authorized' }))
       .rejects.toMatchObject({ code: 'MAIL_IDENTITY_INVALID' });
   });
+});
+
+describe('public type contract of the Office modules', () => {
+  // `export interface` stays open to declaration merging; `export type X = Y` would turn a caller's
+  // `declare module` augmentation into TS2300 (duplicate identifier).
+  const tsc = require.resolve('typescript/bin/tsc');
+  const typeRoots = path.dirname(path.dirname(require.resolve('@types/node/package.json')));
+  const posixPath = (file: string) => file.split(path.sep).join('/');
+  function typeCheck(files: Record<string, string>, entry: string) {
+    const root = tempRoot();
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(root, name), text);
+    const result = spawnSync(process.execPath, [tsc, '--noEmit', '--strict', '--target', 'ES2020', '--module', 'commonjs',
+      '--esModuleInterop', '--skipLibCheck', '--typeRoots', typeRoots, '--types', 'node', path.join(root, entry)], { encoding: 'utf8' });
+    return { status: result.status, output: `${result.stdout}${result.stderr}` };
+  }
+  const augmentation = (specifier: string, name: string) => [
+    `import type { ${name} } from '${specifier}';`,
+    `declare module '${specifier}' { interface ${name} { probeExtension?: string } }`,
+    `const value: ${name} = { dev: 1, ino: 2, size: 3, mtimeMs: 4, ctimeMs: 5, probeExtension: 'merged' };`,
+    'export const extension: string | undefined = value.probeExtension;',
+    '',
+  ].join('\n');
+
+  it('ArchiveFileIdentity from the package entry accepts module augmentation', () => {
+    const entry = posixPath(path.resolve(__dirname, '../../src/index'));
+    const result = typeCheck({ 'probe.ts': augmentation(entry, 'ArchiveFileIdentity') }, 'probe.ts');
+    expect(result.output).toBe('');
+    expect(result.status).toBe(0);
+  }, 120_000);
+
+  it('control: the same augmentation of a type alias fails with TS2300', () => {
+    const result = typeCheck({
+      'alias.ts': 'export interface Base { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number }\n'
+        + 'export type ArchiveFileIdentity = Base;\n',
+      'probe.ts': augmentation('./alias', 'ArchiveFileIdentity'),
+    }, 'probe.ts');
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain('TS2300');
+  }, 120_000);
 });

@@ -257,7 +257,7 @@ function runDesignGuards() {
   const dependencyGuard = '模块依赖方向与构建闭包（scripts/lib/module_graph.mjs）';
   const { violations, staleBaseline } = scanModuleDependencies(repositoryRoot);
   if (violations.length > 0 || staleBaseline.length > 0) {
-    const details = violations.slice(0, 10).map((item) => `${item.rule} ${item.where} -> ${item.target}`);
+    const details = violations.slice(0, 10).map((item) => `${item.rule} ${item.where} -> ${item.target}（${item.kind}）`);
     if (staleBaseline.length > 0) details.push(`基线已无对应引用，请删除：${staleBaseline.join(', ')}`);
     reportFailure('design-guards', `${dependencyGuard}: ${details.join('；')}`);
   } else {

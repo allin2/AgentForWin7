@@ -1,5 +1,9 @@
 import assert from 'assert/strict';
-import { readFileSync } from 'fs';
+import { spawnSync } from 'child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
 import vm from 'vm';
 import * as moduleGraph from './lib/module_graph.mjs';
 
@@ -11,7 +15,7 @@ const names = ['workspace', 'state', 'runner', 'git-adapter', 'gateway', 'core',
 const selectedOrder = ['gateway', 'workspace', 'state', 'core', 'runner', 'git-adapter', 'shell'];
 function run({ quick = false, failBuild = false, failTest = false, missingDependency = false, customLint = false, nativeBroken = false, args = [],
   platform = 'linux', env = {}, execPath = '/usr/bin/node', caseInsensitiveFs = false,
-  dependencyScan = { violations: [], staleBaseline: [] } } = {}) {
+  dependencyScan = { violations: [], staleBaseline: [] }, scanFixtureRoot = null } = {}) {
   const calls = [];
   const scans = [];
   const created = [];
@@ -25,7 +29,11 @@ function run({ quick = false, failBuild = false, failTest = false, missingDepend
     vm.runInNewContext(source, {
       ...moduleGraph,
       // The real scanner is covered by test_module_graph.mjs; here only its verdict is controlled.
-      scanModuleDependencies: (root) => { scans.push(root); return dependencyScan; },
+      // scanFixtureRoot runs the real scanner on a fixture tree instead of a fixed verdict.
+      scanModuleDependencies: (root) => {
+        scans.push(root);
+        return scanFixtureRoot ? moduleGraph.scanModuleDependencies(scanFixtureRoot) : dependencyScan;
+      },
       process: { argv: ['node', 'verify', ...(quick ? ['--quick'] : []), ...args], platform, env, execPath,
         version: 'v22.0.0', versions: { modules: '127' },
         exit(code) { exitCode = code; throw exit; } },
@@ -174,3 +182,62 @@ for (const dependencyScan of [
   }
 }
 console.log('PASS: dependency-direction guard runs before any build and fails on new violations or stale baseline entries');
+
+// Real scanner, real coordinator: a fixture repository whose runner test references state/dist
+// (runner's closure is runner only). `npm run build` is `verify_integration.mjs --quick`.
+const repositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+const fixture = mkdtempSync(join(tmpdir(), 'verify-dependency-guard-'));
+try {
+  for (const file of ['scripts/verify_integration.mjs', 'scripts/lib/module_graph.mjs', 'src/core/src/state-machine.ts',
+    'src/core/src/runtime.ts', 'src/core/src/loop-control.ts', 'src/core/src/policy.ts', 'src/workspace/src/apply.ts',
+    'src/runner/src/runner.ts', 'src/git-adapter/src/adapter.ts',
+    // The real reverse-layer baseline applies to the fixture, so its source files come along.
+    ...moduleGraph.REVERSE_TEST_DEPENDENCY_BASELINE.map((edge) => edge.split(' -> ')[0])]) {
+    mkdirSync(dirname(join(fixture, file)), { recursive: true });
+    copyFileSync(join(repositoryRoot, file), join(fixture, file));
+  }
+  for (const name of moduleGraph.MODULES) mkdirSync(join(fixture, 'src', name), { recursive: true });
+  mkdirSync(join(fixture, 'src/runner/node_modules'), { recursive: true });
+  mkdirSync(join(fixture, 'src/runner/tests'), { recursive: true });
+  writeFileSync(join(fixture, 'src/runner/package.json'),
+    JSON.stringify({ name: 'fixture-runner', private: true, scripts: { build: "node -e \"require('fs').writeFileSync('built.marker', '1')\"" } }));
+  const fixtureTemp = join(fixture, 'tmp');
+  mkdirSync(fixtureTemp);
+  const marker = join(fixture, 'src/runner/built.marker');
+  const verify = (testSource) => {
+    rmSync(marker, { force: true });
+    writeFileSync(join(fixture, 'src/runner/tests/x.test.ts'), testSource);
+    const result = spawnSync(process.execPath, [join(fixture, 'scripts/verify_integration.mjs'), '--quick', '--module', 'runner'], {
+      encoding: 'utf8', env: { ...process.env, TMPDIR: fixtureTemp, TMP: fixtureTemp, TEMP: fixtureTemp },
+    });
+    return { status: result.status, stderr: result.stderr, built: existsSync(marker) };
+  };
+
+  const commentOnly = verify("// const old = require('../../state/dist');\n/* import { x } from '../../state/dist'; */\nexport {};\n");
+  assert.equal(commentOnly.status, 0, commentOnly.stderr);
+  assert.equal(commentOnly.built, true);
+  for (const [source, line] of [
+    ["\nconst s = require('./../../state/dist');\n", 2],
+    ["import { s } from './../../state/dist';\n", 1],
+    ["\n\nconst s = import('../../state/dist');\n", 3],
+    ["export { s } from '../../state/dist';\n", 1],
+    ["const s = require('..\\\\..\\\\state\\\\dist');\n", 1],
+    ["const s = require('../dist/../../state/dist/index.js');\n", 1],
+  ]) {
+    const blocked = verify(source);
+    assert.equal(blocked.status, 1, source);
+    assert.equal(blocked.built, false, `build ran before the guard failed: ${source}`);
+    assert.ok(blocked.stderr.includes(`build-closure src/runner/tests/x.test.ts:${line} -> src/state/dist`), blocked.stderr);
+  }
+
+  // The same verdicts inside the coordinator's controlled run: no build or test command is issued.
+  writeFileSync(join(fixture, 'src/runner/tests/x.test.ts'), "const s = require('./../../state/dist');\n");
+  const guarded = run({ scanFixtureRoot: fixture, args: ['--module', 'runner'] });
+  assert.equal(guarded.exitCode, 1);
+  assert.deepEqual(guarded.calls, []);
+  writeFileSync(join(fixture, 'src/runner/tests/x.test.ts'), "// require('./../../state/dist')\nexport {};\n");
+  assert.equal(run({ scanFixtureRoot: fixture, args: ['--module', 'runner'] }).exitCode, 0);
+} finally {
+  rmSync(fixture, { recursive: true, force: true });
+}
+console.log('PASS: real scanner blocks ./, \\, .., import(), export-from dist references before the build; comment-only references build');

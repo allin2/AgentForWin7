@@ -54,7 +54,7 @@ const digest = officeSha256;
 
 const freeze = deepFreeze;
 
-export type ArchiveFileIdentity = OfficeFileIdentity;
+export interface ArchiveFileIdentity extends OfficeFileIdentity {}
 
 const identity = officeFileIdentity;
 const sameFile = sameOfficeFile;
@@ -77,7 +77,7 @@ function hashFile(
 }
 
 function absent(file: string, guard: IoGuard): void {
-  assertAbsent(file, guard, () => fail('ARCHIVE_TARGET_EXISTS'));
+  assertAbsent(file, guard, () => fail('ARCHIVE_TARGET_EXISTS'), (error) => errorCode(error) === 'ENOENT');
 }
 
 function isWithin(parent: string, child: string): boolean {
