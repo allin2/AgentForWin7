@@ -543,4 +543,4 @@ function createA9WorkspaceRegistry(options) {
   };
 }
 
-module.exports = { createA9WorkspaceRegistry, workspaceId, displayCasing };
+module.exports = { createA9WorkspaceRegistry, workspaceId, displayCasing, activeConversationIdOf };

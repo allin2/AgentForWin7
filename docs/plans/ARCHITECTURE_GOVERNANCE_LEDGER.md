@@ -32,8 +32,8 @@
 | G-01 | Office 宿主内核六处复制：身份形状规则、canonical JSON、深冻结、五字段文件身份、常规文件/目标缺失检查、描述符复核哈希。证据：`src/workspace/src/a9-office-{archive,batch,mail,report,skills,template}.ts` 各自的 `validateIdentity`/`identityKey`/`fileStat`/`absent`/`canonicalJson`/`freeze`，以及 archive/batch 两份 `hashFile` | workspace 包 6 个 Office 服务；经 `A9WorkspaceService` 被 core 工具与 shell 组合根调用 | 每条规则只有一个实现；身份规则或 TOCTOU 哈希序列只改一处 | 低：纯内部函数，错误码保持各模块字面量；计划哈希依赖 canonical JSON 字节，实现逐字保留 | 6 模块错误码不变；canonical JSON 字节不变；内核契约测试含变异反例；workspace 与 shell 回归通过 | `DONE` | 批次 B2；独立复审 `NOT_PERFORMED` |
 | G-02 | Office 相对路径规则分歧：保留内部临时前缀集合不一致。archive 输出拒绝 `archive/batch/transfer/tpl/rep/mail/skl`；mail 拒绝前 6 项；report 拒绝前 5 项；template 拒绝前 4 项；batch 只按 `excluded()` 拒绝 `.git`/`.agent_recovery`/`~$`/隔离区。证据：各文件 `relativeName`/`relativeDir` | Office 工具的输出路径校验（模型可见拒绝码） | 一处维护保留前缀与 Windows 保留名规则 | 统一会让当前允许的路径被拒绝，属于行为变更 | 负责人裁定统一的保留前缀集合后再实施 | `BLOCKED_DECISION` | 见 §4 P-01 与疑似缺陷 D-01 |
 | G-03 | 模块依赖图无自动约束：构建闭包手工声明，测试新增兄弟 `dist` 导入时 `--module X` 定向运行会加载未重建的旧产物；包内产品源码新增兄弟导入也无检查 | `scripts/verify_integration.mjs`、7 个包的测试与源码 | 依赖方向可执行；定向测试不再静默使用旧 `dist` | 低：只读扫描，当前违规 0；存量反向测试依赖建立基线 | 新守卫进入每次 build/test；反例测试证明能拦截新增违规 | `DONE` | 批次 B3；独立复审 `NOT_PERFORMED` |
-| G-04 | 组合根的兄弟模块定位逻辑三处复制（`../../X`、`../X` 两级候选），错误文本各异。证据：`src/shell/product/main.js:254`、`desktop-host.js:20`、`a9-agent-runtime.js:38` | Shell 主进程启动、A8 宿主、A9 运行时 | 打包布局知识一处维护 | 低；新增 product 文件会波及历史完整性清单，因此只能复用现有文件 | 三处加载路径与错误文本不变；Shell 回归通过 | `IN_PROGRESS` | 批次 B4 评估 |
-| G-05 | 活动对话读取规则两处复制。证据：`src/shell/product/a9-product-ipc.js:91`、`a9-workspace-registry.js:10` | IPC 范围校验、工作区注册表 | 活动对话判定一处维护 | 低 | IPC 与注册表回归通过 | `IN_PROGRESS` | 批次 B4 评估 |
+| G-04 | 组合根的兄弟模块定位逻辑三处复制（`../../X`、`../X` 两级候选），错误文本各异。证据：`src/shell/product/main.js:254`、`desktop-host.js:20`、`a9-agent-runtime.js:38` | Shell 主进程启动、A8 宿主、A9 运行时 | 打包布局知识一处维护 | 低；新增 product 文件会波及历史完整性清单，因此只能复用现有文件 | 三处加载路径与错误文本不变；Shell 回归通过 | `DONE` | 批次 B4；独立复审 `NOT_PERFORMED` |
+| G-05 | 活动对话读取规则两处复制。证据：`src/shell/product/a9-product-ipc.js:91`、`a9-workspace-registry.js:10` | IPC 范围校验、工作区注册表 | 活动对话判定一处维护 | 低 | IPC 与注册表回归通过 | `DONE` | 批次 B4；独立复审 `NOT_PERFORMED` |
 | G-06 | 凭据脱敏实现分散：gateway `security/index.ts`、runner `trusted-shell-runner.ts:1081`、state `audit.ts`、workspace `review-staging.ts:1079`、shell `a9-agent-runtime.js:851` 等 | 安全边界：日志、审计、持久化前扫描 | 脱敏规则单一来源 | 高：属于安全语义；各处输入类型与覆盖范围不同 | 负责人与安全文档确认统一口径后另立任务 | `BLOCKED_DECISION` | 见 §4 P-02；本轮不改 |
 | G-07 | `canonicalJson` 另有 6 种语义不同的实现（core approval-binding/context-manager、state store/a8-persistence、workspace review-staging、shell desktop-host） | 审批绑定、Review 暂存、持久化哈希 | 统一可减少哈希口径歧义 | 中高：`undefined`、数组和数值处理不同，合并会改变已持久化哈希 | 先逐一建立字节级对照，再决定是否合并 | `DEFERRED` | 语义不同，不属于无理由重复 |
 | G-08 | `diceSimilarity` 两份（`readonly.ts:516`、`replace.ts:128`） | 文件名纠错建议、替换锚点提示 | — | — | — | `DEFERRED` | `bigrams` 归一化不同（replace 做 trim+小写），属于不同策略，保留 |
@@ -95,6 +95,22 @@
 - 验证：`npm run verify:tools` 4 组 PASS。`npm run build` 7 模块 PASS，守卫输出“通过”。`npm run test:local -- --module runner` 299/299 通过。
   真实入口反例：临时加入 `src/core/src/` 跨包引用与 runner 测试的 `state/dist` 引用后，`npm run build` 在任何构建前失败，并报告两处 `文件:行`。删除后复跑 PASS。
   闭包与构建顺序未变：`test_verify_integration.mjs` 原有的模块顺序与闭包断言全部通过。
+- 提交：`46076df64263b265199852af39d14c9da0aee808`。
+
+### B4 组合根的两处共享规则（G-04、G-05）
+
+- 完成：`src/shell/product/a9-package-runtime.js` 新增 `resolveProductSibling`，作为兄弟模块定位规则的唯一实现。
+  该规则覆盖源码布局与打包布局的两级候选。`a9-workspace-registry.js` 导出 `activeConversationIdOf`，作为活动对话读取规则的唯一实现。
+- 迁移：`main.js`、`desktop-host.js`、`a9-agent-runtime.js` 改用 `resolveProductSibling`。各自保留原有未找到错误文本：`Product module is not packaged: X`、`Desktop Alpha module is not packaged: X`、`MODULE_NOT_FOUND:X`。
+  `a9-product-ipc.js` 改为引用注册表的 `activeConversationIdOf`。
+- 删除：三份候选路径数组与查找逻辑；`a9-product-ipc.js` 中的一份 `activeConversationIdOf`。
+- 选址理由：`a9-package-runtime.js` 已拥有打包布局知识，只依赖 Node 内置模块，新增引用不形成环。未新增 product 文件，因此历史完整性清单（G-10）不受影响。
+- Deletion Test：删除 `resolveProductSibling` 后，三个入口重新各自持有两种目录布局知识，调用方知识增加，因此保留。
+- 防回归：`src/shell/tests/product/a9-composition-shared.test.ts`，7 项。测试覆盖源码布局、打包布局、两级候选优先级、缺失返回 null、真实源码布局、活动对话 getter 优先与快照回退，并断言 IPC 不再自带副本。
+- 验证（B2+B3+B4 组合状态）：`npm run test:local` 7 模块 PASS，退出码 0，8 项 design-guards 通过。
+  套件与用例：gateway 24/364、workspace 43/726（2 项跳过）、state 37/713、core 43/996、runner 13/299、git-adapter 6/106、shell 105/2306（12 项按日常集合移出）。
+  与基线相比只增加新测试：workspace +1 套件/+14 项，shell +1 套件/+7 项。`shell lint` 63 个 product JS 文件语法检查通过。
+- 未执行：`npm run verify:release` 为 `NOT_PERFORMED`，本批未改打包工具，product 文件集合不变。Electron 22 真实启动与 Win7 实机均为 `NOT_PERFORMED`。
 
 ## 4. 待决策提案与疑似缺陷
 

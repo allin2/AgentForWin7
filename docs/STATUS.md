@@ -14,6 +14,8 @@
 
 - [A9-76 Alpha.11 正式验收与发布](tasks/A9_76_ALPHA11_RELEASE.md) 在 `release/a9-alpha11`（`4a523ac5…`）保留独立候选构建线（不含 A9-77），工具、扫描与守卫修复已并入 `main`。r9 已结束；Win7 `DEV_CHANNEL` run `f0b65273…` 为 `HALTED`；p10 证据扫描器已完成开发机修复与隔离验证；通道 r2 期限至 `2026-11-30T00:00:00Z` 与目标 `192.168.1.4` 见 [ADR-0370](DECISIONS.md#adr-0370-win7-开发通道-r2-期限续期至-2026-11-30-及-a9-76-预演授权) 与 [ADR-0371](DECISIONS.md#adr-0371-win7-总控局域网目标地址更新为-19216814)。正式门 A 前仍须处理 `authority.cjs:280` 解锁与 PS2 观察器实测。Win7 复验、正式门 A/B 与发布均为 `NOT_PERFORMED`。
 
+- [架构治理 R1](plans/ARCHITECTURE_GOVERNANCE_LEDGER.md) 在本地分支 `gov/arch-governance-r1`（基线 `0dea4bbc…`）完成 4 个保持行为的批次：台账、Office 宿主内核单一实现、模块依赖方向守卫、组合根共享规则。证据层级为开发机。独立复审为 `NOT_PERFORMED`（待 GPT-6.2 Sol Max），复审前不合入 `main`。Win7 实机为 `NOT_PERFORMED`。
+
 - [A9-77 运行中补充本轮](tasks/A9_77_IN_TURN_STEERING.md) 已完成两轮云端 P2 修复并取得 GPT‑6.2 Sol XHigh 独立复审 `PASS`（绑定提交 `2699980a…`），经 Claude Opus 5.5 High 合并前审查与开发机验证后并入 `main`（私有 Staging）。适用合同见 [ADR-0367](DECISIONS.md#adr-0367-同轮补充的轮次绑定与重新规划) ～ [ADR-0369](DECISIONS.md#adr-0369-a9-77-补充接收计量的持久化与草稿消费)。Win7 实机、正式门 A/B 与公开推送均为 `NOT_PERFORMED`。
 
 - [Staging State 与 Shell 修复合入](tasks/README.md#当前工作与待批准任务) 基于私有主线 `9c7d1ad3…`，移植 `95055739…` 的 State/Shell 修复与对应测试。内容涵盖损坏元数据、Provider 入场、目录改名和锁续期诊断。Linux 开发机的同源码组合通过 State 定向回归 331 项、Shell 定向回归 87 项。Windows 夹具沿用主线 `76d8327a…`。本组合的 Win7 实机验证为 `NOT_PERFORMED`，PID 复用导致的锁接管仍为 `BLOCKED`。见 [ADR-0364](DECISIONS.md#adr-0364-staging-state-与-shell-修复合入)。

@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const os = require('os');
 const { ReplayModelAdapter } = require('./replay');
 const { createGatewayRuntimeModel, getSystemPromptContract } = require('./gateway-runtime');
+const { resolveProductSibling } = require('./a9-package-runtime');
 
 function loadModules() {
   return {
@@ -18,11 +19,7 @@ function loadModules() {
 }
 
 function requireModule(relativeName) {
-  const candidates = [
-    path.join(__dirname, '../../', relativeName),
-    path.join(__dirname, '../', relativeName),
-  ];
-  const candidate = candidates.find((item) => fs.existsSync(item));
+  const candidate = resolveProductSibling(relativeName);
   if (!candidate) throw new Error(`Desktop Alpha module is not packaged: ${relativeName}`);
   return require(candidate);
 }

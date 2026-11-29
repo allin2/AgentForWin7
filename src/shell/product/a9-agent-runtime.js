@@ -15,6 +15,7 @@ const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
 const { serializeError } = require('./desktop-host');
+const { resolveProductSibling } = require('./a9-package-runtime');
 const { createDpapiCredentialVault } = require('./credential-vault');
 const { createComposerState } = require('./a9-composer-state');
 const { createWorkspaceLock } = require('./a9-workspace-lock');
@@ -36,11 +37,7 @@ const {
 } = require('./a9-runtime-unavailable');
 
 function requireModule(relativeName) {
-  const candidates = [
-    path.join(__dirname, '../../', relativeName),
-    path.join(__dirname, '../', relativeName),
-  ];
-  const candidate = candidates.find((item) => fs.existsSync(item));
+  const candidate = resolveProductSibling(relativeName);
   if (!candidate) throw new Error(`MODULE_NOT_FOUND:${relativeName}`);
   // eslint-disable-next-line global-require
   return require(candidate);

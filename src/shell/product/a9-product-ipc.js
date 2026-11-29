@@ -7,6 +7,8 @@
  */
 
 const { serializeError } = require('./desktop-host');
+// A9-72 active-conversation rule: the registry owns it; IPC identity checks reuse it.
+const { activeConversationIdOf } = require('./a9-workspace-registry');
 const { validateHistoryInput } = require('./a9-history');
 
 const A9_ACTIONS = Object.freeze({
@@ -86,12 +88,6 @@ function exactObject(value, keys, code, optionalKeys = []) {
 
 // A9-49 restricted runtimes hold no conversation; their snapshot scope carries only the workspace.
 const A9_RESTRICTED_STATUSES = Object.freeze(['electron_sqlite_unavailable', 'diagnostics', 'schema_refused']);
-
-// A9-72: identity checks never project a conversation's history page.
-function activeConversationIdOf(runtime) {
-  return typeof runtime.getActiveConversationId === 'function'
-    ? runtime.getActiveConversationId() : runtime.getSnapshot({ conversationPage: true }).activeConversationId;
-}
 
 function restrictedScopeRuntime(registry, request) {
   const scope = request.scope;

@@ -41,7 +41,7 @@ const { createSnapshotPushNotifier } = require('./a9-snapshot-push');
 const { createA9WorkspaceRegistry } = require('./a9-workspace-registry');
 const { createA9ReminderService } = require('./a9-reminder-service');
 const { createA9NotificationCenter } = require('./a9-notification-center');
-const { loadA9PackageRuntime } = require('./a9-package-runtime');
+const { loadA9PackageRuntime, resolveProductSibling } = require('./a9-package-runtime');
 const { createActiveWorkspaceStore } = require('./active-workspace-store');
 const { installSessionPolicy, installWindowPolicy } = require('./security-policy');
 const { createRestrictedHtmlPreviewManager } = require('./a9-office-preview');
@@ -252,11 +252,7 @@ function a8BoundaryArtifactHashes() {
 }
 
 function requireModuleFromProduct(relativeName) {
-  const candidates = [
-    path.join(__dirname, '../../', relativeName),
-    path.join(__dirname, '../', relativeName),
-  ];
-  const candidate = candidates.find((item) => fs.existsSync(item));
+  const candidate = resolveProductSibling(relativeName);
   if (!candidate) throw new Error(`Product module is not packaged: ${relativeName}`);
   return require(candidate);
 }

@@ -182,4 +182,17 @@ function assertHash(label, filePath, expected) {
   if (!/^[a-f0-9]{64}$/.test(expected || '') || actual !== expected) throw new Error(`${label}_SHA256_MISMATCH`);
 }
 
-module.exports = { loadA9PackageRuntime };
+/**
+ * Locate a sibling runtime module (`core/dist`, `state/dist`, ...) next to the product root.
+ * Source tree: src/shell/product -> src/<module>. Package: resources/app/product -> resources/app/<module>.
+ * Returns the absolute path or null; callers keep their own not-found error text.
+ */
+function resolveProductSibling(relativeName, productRoot = __dirname) {
+  const candidates = [
+    path.join(productRoot, '../../', relativeName),
+    path.join(productRoot, '../', relativeName),
+  ];
+  return candidates.find((item) => fs.existsSync(item)) || null;
+}
+
+module.exports = { loadA9PackageRuntime, resolveProductSibling };
