@@ -317,10 +317,19 @@ bool ParseJsonConfig(const std::string& jsonUtf8, ProcessConfig* config,
             if (error->empty()) *error = "invalid protocol v2 request";
             return false;
         }
-        if ((config->shellKind != L"cmd" && config->shellKind != L"powershell" &&
-             config->shellKind != L"bash") ||
-            (config->shellSource != L"automatic" && config->shellSource != L"workspace_explicit")) {
-            *error = "unsupported shellKind or shellSource";
+        const bool officeKind = config->shellKind == L"python" || config->shellKind == L"busybox" ||
+            config->shellKind == L"pdf";
+        const bool packageFixed = schema == 3 && config->shellSource == L"package_fixed" && officeKind;
+        const bool shellHost = (config->shellSource == L"automatic" || config->shellSource == L"workspace_explicit") &&
+            (config->shellKind == L"cmd" || config->shellKind == L"powershell" || config->shellKind == L"bash");
+        if (!packageFixed && !shellHost) {
+            if (officeKind && config->shellSource == L"package_fixed") {
+                *error = "packaged program requires protocol v3";
+            } else if (officeKind && config->shellSource == L"workspace_explicit") {
+                *error = "packaged program requires package_fixed shell source";
+            } else {
+                *error = "unsupported shellKind or shellSource";
+            }
             return false;
         }
         if (config->shellIdentity.size() != 64 ||
@@ -342,6 +351,22 @@ bool ParseJsonConfig(const std::string& jsonUtf8, ProcessConfig* config,
             return false;
         }
         config->managed = managed->boolean;
+        if (packageFixed) {
+            if (config->managed) {
+                *error = "packaged program requires foreground execution";
+                return false;
+            }
+            if (!config->envOverlay.empty()) {
+                *error = "packaged program requires an empty environment overlay";
+                return false;
+            }
+            if (config->shellKind == L"pdf" &&
+                (config->stdoutEncoding != L"utf-8" || config->stderrEncoding != L"utf-8")) {
+                *error = "packaged PDF requires UTF-8 output";
+                return false;
+            }
+            if (config->shellKind == L"python") config->envOverlay.emplace_back(L"PYTHONUTF8", L"1");
+        }
 
         const JsonValue* deadlineMode = JsonObjectGet(root, L"deadlineMode");
         std::wstring mode;

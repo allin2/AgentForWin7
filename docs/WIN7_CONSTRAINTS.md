@@ -138,6 +138,25 @@ Runtime Profile 必须检测、安装/配置或提供明确失败说明的前置
 
 ## 6. 依赖评审登记表
 
+### A9-78 便携办公运行时预审（2026-11-28）
+
+预审仅核验 [精确输入锁](../release/win7-product-v3/a9-78-office-input-lock.json) 的上游输入及部分 PE 导入。构建闭包、包内启动和目标机验证为 `NOT_PERFORMED`。两条进程均计划经 D-013 Current-User Job Object 短命调用，继承当前用户真实权限。运行端使用包内固定工件和离线依赖。
+
+- CPython 3.8.10 x64 官方嵌入 ZIP 包含 VC Runtime DLL，其 PE 仍依赖 Microsoft Universal CRT。负责人确认按目标 Win7 已具备 KB2533623 或等效加载器 API、以及 UCRT（KB2999226 或等效组件）的基线假设实施。产品不携带或安装系统补丁。A9-78 目标环境启动证据为 `NOT_PERFORMED`。三个纯 Python wheel 锁定 SHA-256，openpyxl 的运行依赖为 et-xmlfile，xlrd 无传递 wheel。各 wheel 自带许可证文件，路径在输入锁登记。嵌入包须显式配置离线路径，并使用 `-X utf8` 覆盖其对环境变量的隔离行为。Python 3.8 与 xlrd 1.2.0 的漏洞回补由项目维护方评估，受控 XLSX 入口须限制解压并拒绝危险 XML 与宏。
+- BusyBox-w32 `FRP-6354-g5f09fb446` 的 Win7 候选是 x64 ANSI 工件。其 PE 导入 Win32 系统 DLL 和系统 msvcrt。上游的 Unicode x64 工件要求较新的 Windows。普通 ANSI 工件的中文路径能力取决于系统代码页，需实机确认。GPLv2 完整许可证与对应源包随交付闭包核验。源码和可执行文件均已独立计算 SHA-256，二进制值与上游发布清单一致。
+- 当前锁定的 D-013 v26 协议仅接纳系统 CMD、PowerShell 与用户显式 Bash 身份。自动 BusyBox 及固定 Python 参数入口需要可信包内可执行文件的协议绑定方案。直接启动在准入失败时保持关闭。所需实机覆盖包括零预装依赖、中文和空格路径、UTF-8 输出、身份失配、取消、进程树清理及内存回落。证据集中于 A9-78 任务书。
+- ADR-0375 登记便携执行的开发源码 Profile。Job Object、Current User 和 v3 输出及取消协议复用现有实现。仅新增与 helper 相邻的 `resources/native/office` 固定布局、输入锁中两项 EXE SHA-256、严格参数模板和前台模式。`GetModuleFileNameW` 用于定位同包根，Win7 支持。仍需 D-017 的新 helper 工件、PE/API/CRT 与产品闭包核验。开发机交叉编译诊断不作 D-017 准入。旧 helper 输入锁继续用于原 Profile。
+
+PDFium 上游采用 BSD 式许可证并有第三方依赖。初选 Chromium 108 维护分支的固定提交，源码归档与许可证 SHA-256 已登记。独立静态 x64 CLI 仍须核验构建工具、链接依赖、完整许可证、PE 导入和工件 SHA-256。同代 Chromium 的 Win7 支持只作为来源线索。PDFium / Poppler 装配和实机均为 `NOT_PERFORMED`。
+
+#### A9-78 PDFium 独立提取器源码预审
+
+- 用途为离线文字型 PDF 提取。候选 Runtime Profile 为 `WIN7_X64_PDFIUM_TEXT_CLI`。使用独立短命进程，从一次性目录中的 `input.pdf` 读取快照，经 UTF-8 stdio 返回逐页文本。生产接入须由 D-013 固定身份前台请求托管，继承输出限制、取消及 Job Object 回收证明。
+- [源码输入锁](../release/win7-product-v3/a9-78-pdfium-source-lock.json) 登记固定 Git 提交、树、确定性 tar、`LICENSE` 与 `DEPS`。Gitiles gzip 的压缩字节依请求变化，因此原办公输入锁保留，后续源码输入采用固定 Git 导出。
+- [候选准备补充来源锁](../release/win7-product-v3/a9-78-pdfium-candidate-source-lock.json) 登记 Chromium 和 Skia 的固定许可来源与原件 SHA-256，以及 zlib SIMD 引用的源码和署名摘录来源。构建工具链、SDK、静态 CRT、运行时 API 及许可证文本沿用前述预审。候选构建在新目录验证 PDB 文件名和清单资源，实际导入及链接闭包以 Win10 回包为准。
+- PDFium 使用 BSD 式许可证及第三方许可，发布前必须按实际静态链接闭包核准并随包附完整通知、版本和哈希。纯文字配置关闭 JavaScript、XFA 和 Skia。处理不可信资料时限制文件大小、页数和结果容量，并由 Runner 限制生命周期。上游旧分支的安全回补由项目评估。备选为独立 Poppler 进程，仍需同等依赖及 Win7 审查。
+- Win10 开发级工件 `a9_pdf_text.exe` 的 SHA-256 为 `2cedac87c936c5790f53a474f13d3282ca1e6014858cff71d6a8b85faf23a3be`。C15/C16 输入证据按 [A9-78 任务书](tasks/A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md#pdfium-win10-静态构建与提取验证) 绑定 r7 提取验证和 r8 同字节复编。PE x64 仅常规导入系统 `KERNEL32.dll`、`GDI32.dll`，链接静态 MSVC/UCRT。实际响应文件列出 PDFium、Chromium/Skia 公共代码、AGG、FreeType（选择 FTL）、Little CMS、OpenJPEG、libjpeg-turbo、ICU、Abseil、zlib；通知材料按清单保留其许可、源头和哈希。交付包须校验并携带该通知闭包。独立程序使用当前用户权限，无外部运行时前置，D-013 绑定失配时关闭该能力。产品准入与 Win7 实机为 `NOT_PERFORMED`。
+
 ### A9-70 Office Workflow 候选准入（2026-11-16）
 
 负责人批准 A9-70 及 InstaBox 实施。目标继续为 Electron 22.3.27 / Node 16.17.1；

@@ -1,0 +1,163 @@
+{
+  "schemaVersion": 1,
+  "profileId": "WIN7_X64_PDFIUM_TEXT_CLI",
+  "status": "SOURCE_PRE_ADMISSION",
+  "upstream": {
+    "repository": "https://pdfium.googlesource.com/pdfium.git",
+    "branch": "chromium/5359",
+    "commit": "752df364098bb89ec20edf7755873f8db9c5b04a",
+    "tree": "e66a19a7903ef8d0262c7abda7e4bf928c72dd21",
+    "archive": {
+      "command": "git -c tar.umask=0002 archive --format=tar 752df364098bb89ec20edf7755873f8db9c5b04a",
+      "filename": "PDFium-752df364-source.tar",
+      "sha256": "476772f8161278b25a605d704a5dacae3174798c5d9010b3e1552da6e4878407"
+    },
+    "license": "BSD-style and bundled third-party notices",
+    "licenseSha256": "76621fcfb65adfd6602b700708b74c8e20f3325b32f1a54bec83a5cf7c679f53",
+    "depsSha256": "e6fcec3ace4ddd2647cc7104cf72105612669750bce3e8a7d5b9da1ab398a7ea"
+  },
+  "windowsStaticExecutable": "NOT_PERFORMED",
+  "productAdmission": "NOT_PERFORMED",
+  "buildInputsCandidate": {
+    "status": "FETCHED_AND_HASHED_DEVELOPER_MACHINE",
+    "windowsHostTools": {
+      "clang": {
+        "filename": "clang-win-x64.tar.xz",
+        "version": "llvmorg-16-init-6084-g2f3d7c2c-1",
+        "url": "https://commondatastorage.googleapis.com/chromium-browser-clang/Win/clang-llvmorg-16-init-6084-g2f3d7c2c-1.tar.xz",
+        "sha256": "32b084f66791195a4ad8408e92f9718d4e2aef127bc81496b2d78d89b38175b1",
+        "members": {
+          "bin/clang-cl.exe": "c6ad66a3436d669f62c219790465544eed947878e65d97ef99329ab7acd40fdd",
+          "bin/lld-link.exe": "225f00726ff7ba01f9088a046e9406928f6cfd0a47c12252ca97decb82b64311",
+          "bin/llvm-ml.exe": "73a6c250ee01d4815272ef74a9118d5704740563c6f63010c73600012feba0c9"
+        }
+      },
+      "gn": {
+        "filename": "gn-win-x64.zip",
+        "version": "git_revision:cc28efe62ef0c2fb32455f414a29c4a55bb7fbc4",
+        "url": "https://chrome-infra-packages.appspot.com/dl/gn/gn/windows-amd64/+/git_revision:cc28efe62ef0c2fb32455f414a29c4a55bb7fbc4",
+        "sha256": "b3ddd88170d3604717552eaa6c17d5648bbd2d87751adaa0bab230671d661d72",
+        "members": {
+          "gn.exe": "a7d34b373ef57300ad14ef594f53f7f2307c9541942a238dd0b2d61a9dc35096"
+        }
+      },
+      "ninja": {
+        "filename": "ninja-win-x64.zip",
+        "version": "1.11.1",
+        "url": "https://github.com/ninja-build/ninja/releases/download/v1.11.1/ninja-win.zip",
+        "sha256": "524b344a1a9a55005eaf868d991e090ab8ce07fa109f1820d40e74642e289abc",
+        "members": {
+          "ninja.exe": "23e7d60c17b3fcd42d9c00d49eca3c3771b04d7ccb13e49836b06b34e20211c7"
+        }
+      }
+    },
+    "sourceDependencies": [
+      {
+        "destination": "build",
+        "filename": "build.tgz",
+        "revision": "01569374d46a14b225586c564146a8e1749520b6",
+        "url": "https://chromium.googlesource.com/chromium/src/build/+archive/01569374d46a14b225586c564146a8e1749520b6.tar.gz",
+        "sha256": "aaede8729d3f82cf03289c09d860b28f51afabf4d9e40fae13fa6e40d0a3f7b2"
+      },
+      {
+        "destination": "buildtools",
+        "filename": "buildtools.tgz",
+        "revision": "cccaf48c82bcf4ddafa6f8aa9f06014a1ef434bf",
+        "url": "https://chromium.googlesource.com/chromium/src/buildtools/+archive/cccaf48c82bcf4ddafa6f8aa9f06014a1ef434bf.tar.gz",
+        "sha256": "0cb7ec6fce844fecfada09578990862bf2ff46efecc4290a3f241d50fda75e62"
+      },
+      {
+        "destination": "base/allocator/partition_allocator",
+        "filename": "base_allocator_partition_allocator.tgz",
+        "revision": "bb627f4ab5d5eb26c0daad0e86b4d4a07a8b7506",
+        "url": "https://chromium.googlesource.com/chromium/src/base/allocator/partition_allocator/+archive/bb627f4ab5d5eb26c0daad0e86b4d4a07a8b7506.tar.gz",
+        "sha256": "210ce4e2799769fe1a11e2a827f7e26d38c4d98e703e1ae8401c01ce4f1b7b68"
+      },
+      {
+        "destination": "base/trace_event/common",
+        "filename": "base_trace_event_common.tgz",
+        "revision": "521ac34ebd795939c7e16b37d9d3ddb40e8ed556",
+        "url": "https://chromium.googlesource.com/chromium/src/base/trace_event/common/+archive/521ac34ebd795939c7e16b37d9d3ddb40e8ed556.tar.gz",
+        "sha256": "885bd461e7134aee8a79edae44a92c1b02057fb6f294421374dd033662e0d95e"
+      },
+      {
+        "destination": "third_party/abseil-cpp",
+        "filename": "third_party_abseil-cpp.tgz",
+        "revision": "751b72a8c1370f4586f5f726e396262f98f4dcdb",
+        "url": "https://chromium.googlesource.com/chromium/src/third_party/abseil-cpp/+archive/751b72a8c1370f4586f5f726e396262f98f4dcdb.tar.gz",
+        "sha256": "4caecd4b68caa5fdea9936558c3f4df5d1df2fd0184ee5c7c3476a05b6f05b21"
+      },
+      {
+        "destination": "third_party/freetype/src",
+        "filename": "third_party_freetype_src.tgz",
+        "revision": "905270925dd0492ba557e58938e5513f062e6fc5",
+        "url": "https://chromium.googlesource.com/chromium/src/third_party/freetype2/+archive/905270925dd0492ba557e58938e5513f062e6fc5.tar.gz",
+        "sha256": "efa9145bcb9dfe8410e0277a5292b8e16414c47c699fc87baa1f406ba7d1da18"
+      },
+      {
+        "destination": "third_party/libjpeg_turbo",
+        "filename": "third_party_libjpeg_turbo.tgz",
+        "revision": "ed683925e4897a84b3bffc5c1414c85b97a129a3",
+        "url": "https://chromium.googlesource.com/chromium/deps/libjpeg_turbo/+archive/ed683925e4897a84b3bffc5c1414c85b97a129a3.tar.gz",
+        "sha256": "18b44c71b437887973b741aee14950e7dbb7c50d8bea54f861c861bfe04b8daa"
+      },
+      {
+        "destination": "third_party/icu",
+        "filename": "third_party_icu.tgz",
+        "revision": "20f8ac695af59b6c830def7d4e95bfeb13dd7be5",
+        "url": "https://chromium.googlesource.com/chromium/deps/icu/+archive/20f8ac695af59b6c830def7d4e95bfeb13dd7be5.tar.gz",
+        "sha256": "646d7aacf5f6b67634a72e0e27a24bad363445100c6ab1d8113c7ea38d6d26b1"
+      },
+      {
+        "destination": "third_party/zlib",
+        "filename": "third_party_zlib.tgz",
+        "revision": "6fe4ce825fd93c6e7a23eecd385a66e181fb6b81",
+        "url": "https://chromium.googlesource.com/chromium/src/third_party/zlib/+archive/6fe4ce825fd93c6e7a23eecd385a66e181fb6b81.tar.gz",
+        "sha256": "21ec43839eeb152dc3be620a961bd7346f137b7c05b75bb9d553f6d3f7d44689"
+      },
+      {
+        "destination": "third_party/googletest/src",
+        "filename": "third_party_googletest_src.tgz",
+        "revision": "af29db7ec28d6df1c7f0f745186884091e602e07",
+        "url": "https://chromium.googlesource.com/external/github.com/google/googletest/+archive/af29db7ec28d6df1c7f0f745186884091e602e07.tar.gz",
+        "sha256": "b9cf601f21e4c7619fa28e9c0744532b471aef8c0404e164c49b673e86382680"
+      },
+      {
+        "destination": "third_party/jinja2",
+        "filename": "third_party_jinja2.tgz",
+        "revision": "ee69aa00ee8536f61db6a451f3858745cf587de6",
+        "url": "https://chromium.googlesource.com/chromium/src/third_party/jinja2/+archive/ee69aa00ee8536f61db6a451f3858745cf587de6.tar.gz",
+        "sha256": "15093fb909cb2b3755f0f264caf6232ebc4641096e6c697e0a0e6596a93c3331"
+      },
+      {
+        "destination": "third_party/markupsafe",
+        "filename": "third_party_markupsafe.tgz",
+        "revision": "1b882ef6372b58bfd55a3285f37ed801be9137cd",
+        "url": "https://chromium.googlesource.com/chromium/src/third_party/markupsafe/+archive/1b882ef6372b58bfd55a3285f37ed801be9137cd.tar.gz",
+        "sha256": "d63477394ce0ad13cdd98fd7e0e8e2bd7016b7252cda41c177c98c663bc24c0d"
+      },
+      {
+        "destination": "third_party/nasm",
+        "filename": "third_party_nasm.tgz",
+        "revision": "9215e8e1d0fe474ffd3e16c1a07a0f97089e6224",
+        "url": "https://chromium.googlesource.com/chromium/deps/nasm/+archive/9215e8e1d0fe474ffd3e16c1a07a0f97089e6224.tar.gz",
+        "sha256": "4bcd1f8623c7e4b2b203de849637117d3ec72f287e23c242203e67260dd65e8c"
+      },
+      {
+        "destination": "tools/clang",
+        "filename": "tools_clang.tgz",
+        "revision": "a5e0d72349d028a4023927d6d166a8478355fac3",
+        "url": "https://chromium.googlesource.com/chromium/src/tools/clang/+archive/a5e0d72349d028a4023927d6d166a8478355fac3.tar.gz",
+        "sha256": "f44e8e52d211a198e614a3535a4aeb671dbfdc4144261dff2c266ca12e94e758"
+      },
+      {
+        "destination": "third_party/test_fonts",
+        "filename": "third_party_test_fonts.tgz",
+        "revision": "7f51783942943e965cd56facf786544ccfc07713",
+        "url": "https://chromium.googlesource.com/chromium/src/third_party/test_fonts/+archive/7f51783942943e965cd56facf786544ccfc07713.tar.gz",
+        "sha256": "10349dc722cd1e42df5944484925b6888a8db1fb33bd4dd502bdbf11b1c2bb82"
+      }
+    ],
+    "offlineWindowsBuild": "NOT_PERFORMED"
+  }
+}

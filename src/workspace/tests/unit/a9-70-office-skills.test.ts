@@ -33,14 +33,15 @@ describe('OfficeSkillsService P6 contract', () => {
       },
     });
 
-    expect(BUILTIN_OFFICE_SKILLS).toHaveLength(3);
+    expect(BUILTIN_OFFICE_SKILLS).toHaveLength(4);
+    expect(BUILTIN_OFFICE_SKILLS.map((skill: any) => skill.name)).toContain('office-document-review');
     for (const s of BUILTIN_OFFICE_SKILLS) {
       expect(s.bytes).toBeLessThanOrEqual(OFFICE_SKILLS_LIMITS.maxSkillBytes);
       expect(s.targetPath).toMatch(/^\.agents\/skills\/[a-z0-9-]+\/SKILL\.md$/);
     }
 
     const plan = await service.planInstallOfficeSkills(identity);
-    expect(plan.skills).toHaveLength(3);
+    expect(plan.skills).toHaveLength(4);
     const res = await service.executeInstallOfficeSkills({ planId: plan.planId, identity, approvalId: 'ui-authorized' });
     expect(res.status).toBe('completed');
     expect(res.code).toBe('SKILLS_INSTALL_OK');
@@ -53,7 +54,7 @@ describe('OfficeSkillsService P6 contract', () => {
     await expect(service.planInstallOfficeSkills({ ...identity, turnId: 'turn-2' }))
       .rejects.toMatchObject({ code: 'SKILLS_TARGET_EXISTS' });
 
-    // Diff / review reports only the 3 SKILL.md files (no transient .a9-skl-*.tmp noise).
+    // Diff / review reports only the installed SKILL.md files.
     const review = service.getCheckpointManager().getTurnReview(identity.turnId)!;
     expect(review.files.map(f => f.path).sort()).toEqual(BUILTIN_OFFICE_SKILLS.map((s: any) => s.targetPath).sort());
 

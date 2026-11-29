@@ -28,6 +28,9 @@
   const OFFICE_TOOL_LABELS = Object.freeze({
     office_workflow_help: '查看办公能力说明',
     workspace_scan_metadata: '扫描工作区文件信息',
+    document_extract: '提取资料片段',
+    document_diff: '比较文档差异',
+    document_search: '检索选定资料',
     batch_organize_plan: '生成文件整理计划',
     batch_organize: '执行文件整理',
     transfer_plan: '生成跨工作区移动计划',
@@ -65,6 +68,7 @@
       case 'move': return pair('移动');
       case 'delete': return subject('删除', args.path);
       case 'shell': return subject('运行命令', String(args.command || '').slice(0, 80));
+      case 'run_python': return subject('运行 Python', String(args.cwd || '.'));
       case 'start_process': return subject('启动后台进程', String(args.command || '').slice(0, 80));
       case 'stop_process': return subject('停止后台进程', args.handleId);
       case 'read_process_output': return subject('读取后台输出', args.handleId);

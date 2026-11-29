@@ -29,6 +29,9 @@ function loadA9PackageRuntime(options) {
   const runnerHelper = resolveReleasePath(applicationRoot, descriptor.runner_helper, releaseRoot);
   assertHash('A9_PACKAGE_STORAGE_BINDING', storageBinding, manifest.required_native.better_sqlite3_node);
   assertHash('A9_PACKAGE_RUNNER_HELPER', runnerHelper, manifest.required_native.runner_helper);
+  const office = officeIdentity(descriptor.lock_id);
+  const packagedOffice = office
+    ? loadPackagedOffice(applicationRoot, releaseRoot, manifest.required_native, office) : undefined;
 
   const argv = Array.isArray(config.argv) ? config.argv : process.argv;
   const env = config.env || process.env;
@@ -61,6 +64,7 @@ function loadA9PackageRuntime(options) {
     runnerHelper,
     runnerHelperProfile: descriptor.runner_helper_profile,
     runnerHelperProtocol: descriptor.runner_helper_protocol,
+    ...(packagedOffice ? { packagedOffice } : {}),
     portable,
     userDataPath,
   });
@@ -68,6 +72,20 @@ function loadA9PackageRuntime(options) {
 
 const STREAMING_PROFILE = 'D-013-v26-a9-trusted-shell-current-user';
 const MANAGED_PROFILE = 'D-013-v26-managed-a9-trusted-shell-current-user';
+const OFFICE_IDENTITIES = Object.freeze({
+  'A9-78-DEVELOPER-INPUTS-D013-OFFICE': Object.freeze({
+    profile: 'D-013-a9-78-office-a9-trusted-shell-current-user', version: '0.3.0-a9.78.dev.1', pdf: false,
+  }),
+  'A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF': Object.freeze({
+    profile: 'D-013-a9-78-office-pdf-a9-trusted-shell-current-user', version: '0.3.0-a9.78.dev.2', pdf: true,
+  }),
+  'A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF-R2': Object.freeze({
+    profile: 'D-013-a9-78-office-pdf-a9-trusted-shell-current-user', version: '0.3.0-a9.78.dev.3', pdf: true, candidateSource: true,
+  }),
+});
+const officeIdentity = (id) => typeof id === 'string' && Object.prototype.hasOwnProperty.call(OFFICE_IDENTITIES, id)
+  ? OFFICE_IDENTITIES[id] : null;
+const officeProfiles = Object.values(OFFICE_IDENTITIES).map((identity) => identity.profile);
 const A9_32_LOCK_ID = 'A9-32-DEVELOPER-INPUTS-D013-V26-MANAGED';
 const ALPHA8_DEV_LOCK_ID = 'A9-ALPHA8-DEVELOPER-INPUTS-D013-V26-MANAGED';
 // Formal batch-2 locks and the exact release identity each one may carry (alpha.3 WIN7-56, alpha.4 WIN7-57).
@@ -100,6 +118,12 @@ function manifestContract(descriptor) {
   const managed = descriptor.runner_helper_profile === MANAGED_PROFILE;
   const lockId = descriptor.lock_id;
   const hasCandidate = Object.prototype.hasOwnProperty.call(descriptor, 'candidate');
+  const office = officeIdentity(lockId);
+  if (office || officeProfiles.includes(descriptor.runner_helper_profile)) {
+    if (!office || descriptor.runner_helper_profile !== office.profile || hasCandidate ||
+        descriptor.release_id !== 'WIN7-CODING-AGENT-A9-78-DEV') throw new Error('A9_PACKAGE_RUNTIME_CONFIG_INVALID');
+    return { kind: 'DEVELOPER', version: office.version, status: 'A9_78_DEVELOPER_CHECK_NOT_WIN7_CANDIDATE', lockId };
+  }
   if (lockId === undefined) {
     if (hasCandidate) throw new Error('A9_PACKAGE_RUNTIME_CONFIG_INVALID');
     return { kind: 'DEVELOPER', version: '0.3.0-alpha.2', status: managed ? 'A9_31_DEVELOPER_CHECK_NOT_WIN7_CANDIDATE' : 'A9_30_DEVELOPER_CHECK_NOT_WIN7_CANDIDATE', lockId: undefined };
@@ -127,7 +151,7 @@ function validateDescriptor(descriptor, manifest) {
       descriptor.storage_native_binding !== '../native/storage/node_modules/better-sqlite3/build/Release/better_sqlite3.node' ||
       descriptor.runner_helper !== '../native/runner/spike02_helper.exe' ||
       !((descriptor.runner_helper_profile === 'D-013-v25-a9-trusted-shell-current-user' && descriptor.runner_helper_protocol === 2 && descriptor.version === '0.3.0-alpha.1') ||
-        ([STREAMING_PROFILE, MANAGED_PROFILE].includes(descriptor.runner_helper_profile) && descriptor.runner_helper_protocol === 3)) ||
+        ([STREAMING_PROFILE, MANAGED_PROFILE, ...officeProfiles].includes(descriptor.runner_helper_profile) && descriptor.runner_helper_protocol === 3)) ||
       descriptor.data_root !== '%LOCALAPPDATA%\\Win7CodingAgent\\a9' || descriptor.portable_flag !== '--portable') {
     throw new Error('A9_PACKAGE_RUNTIME_CONFIG_INVALID');
   }
@@ -169,6 +193,57 @@ function resolveReleasePath(root, relativePath, releaseRoot) {
   return resolved;
 }
 
+function loadPackagedOffice(applicationRoot, releaseRoot, pins, identity) {
+  function fixedPath(relative) {
+    const actual = resolveReleasePath(applicationRoot, relative, releaseRoot);
+    if (path.relative(actual, path.resolve(releaseRoot, 'resources', 'app', relative)) !== '') {
+      throw new Error(`A9_PACKAGE_OFFICE_PATH_MISMATCH:${relative}`);
+    }
+    return actual;
+  }
+
+  const manifestPath = fixedPath('../native/office/a9-office-inputs-manifest.json');
+  const manifestBytes = fs.readFileSync(manifestPath);
+  assertBytesHash('A9_PACKAGE_OFFICE_MANIFEST', manifestBytes, pins.office_manifest);
+  const manifest = JSON.parse(manifestBytes.toString('utf8'));
+  if (manifest.schemaVersion !== 1 || manifest.profileId !== 'A9-78-WIN7-LOCAL-OFFICE-INPUTS' ||
+      manifest.status !== 'PRE_ADMISSION' || !Array.isArray(manifest.files)) throw new Error('A9_PACKAGE_OFFICE_MANIFEST_INVALID');
+  assertHash('A9_PACKAGE_OFFICE_EXCEL_SCRIPT', fixedPath('office-runtime/python/a9_excel_reconcile.py'), pins.office_excel_script);
+  const inputs = new Map(manifest.files.map((file) => [file.path, file.sha256]));
+  assertHash('A9_PACKAGE_OFFICE_PYTHON_PATHS', fixedPath('../native/office/python/python38._pth'), inputs.get('python/python38._pth'));
+  const programs = {};
+  for (const [name, relative] of [['python', 'python/python.exe'], ['busybox', 'busybox/busybox64.exe']]) {
+    const pin = pins[`office_${name}`];
+    if (!pin || typeof pin.version !== 'string' || !pin.version || pin.sha256 !== inputs.get(relative)) {
+      throw new Error('A9_PACKAGE_OFFICE_PROGRAM_PIN_INVALID');
+    }
+    const executable = fixedPath(`../native/office/${relative}`);
+    assertHash('A9_PACKAGE_OFFICE_PROGRAM', executable, pin.sha256);
+    programs[name] = Object.freeze({ path: executable, sha256: pin.sha256, version: pin.version });
+  }
+  if (identity.pdf) {
+    const pdf = pins.office_pdf;
+    if (pdf?.version !== 'text-v1' || !Number.isSafeInteger(pdf.bytes) || pdf.bytes < 1 || pdf.bytes > 4 * 1024 * 1024 ||
+        ![pdf.sha256, pdf.notices_manifest_sha256, pdf.source_lock_sha256].every((digest) => /^[a-f0-9]{64}$/.test(digest || ''))) {
+      throw new Error('A9_PACKAGE_PDF_PIN_INVALID');
+    }
+    const executable = fixedPath('../native/office/pdf/a9_pdf_text.exe');
+    if (fs.statSync(executable).size !== pdf.bytes) throw new Error('A9_PACKAGE_PDF_SIZE_MISMATCH');
+    assertHash('A9_PACKAGE_PDF', executable, pdf.sha256);
+    assertHash('A9_PACKAGE_PDF_NOTICES', fixedPath('../native/office/pdf/notices-manifest.json'), pdf.notices_manifest_sha256);
+    assertHash('A9_PACKAGE_PDF_SOURCE', fixedPath('../../a9-78-pdfium-source-lock.json'), pdf.source_lock_sha256);
+    if (identity.candidateSource) {
+      assertHash('A9_PACKAGE_PDF_CANDIDATE_SOURCE', fixedPath('../../a9-78-pdfium-candidate-source-lock.json'), pdf.candidate_source_lock_sha256);
+    } else if (Object.prototype.hasOwnProperty.call(pdf, 'candidate_source_lock_sha256')) {
+      throw new Error('A9_PACKAGE_PDF_PIN_INVALID');
+    }
+    programs.pdf = Object.freeze({ path: executable, sha256: pdf.sha256, version: pdf.version });
+  } else if (Object.prototype.hasOwnProperty.call(pins, 'office_pdf')) {
+    throw new Error('A9_PACKAGE_PDF_PROFILE_MISMATCH');
+  }
+  return Object.freeze(programs);
+}
+
 function readJson(filePath, label) {
   try {
     return JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -178,7 +253,11 @@ function readJson(filePath, label) {
 }
 
 function assertHash(label, filePath, expected) {
-  const actual = crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+  assertBytesHash(label, fs.readFileSync(filePath), expected);
+}
+
+function assertBytesHash(label, bytes, expected) {
+  const actual = crypto.createHash('sha256').update(bytes).digest('hex');
   if (!/^[a-f0-9]{64}$/.test(expected || '') || actual !== expected) throw new Error(`${label}_SHA256_MISMATCH`);
 }
 

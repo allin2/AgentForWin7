@@ -1157,6 +1157,7 @@ function workspaceRuntimeOptions() {
     },
     ...(a9PackageRuntime ? {
       runnerHelperPath: a9PackageRuntime.runnerHelper,
+      packagedOffice: a9PackageRuntime.packagedOffice,
       requireRunnerHelper: true,
     } : {}),
     ...(process.env.WIN7AGENT_A9_ELECTRON_SQLITE

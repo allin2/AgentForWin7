@@ -265,6 +265,10 @@ export class StdioHelperTransport implements HelperTransport {
             failStream('A9_RELEASE_PROTOCOL_ERROR'); return;
           }
         }
+        if (protocolVersion === 3 && 'shellSource' in request && request.shellSource === 'package_fixed' &&
+            message.type === 'error' && readySeen) {
+          failStream('A9_OUTPUT_PROTOCOL_ORDER'); return;
+        }
         if (finalResponse) {
           child?.kill();
           finish({ kind: 'helper_crashed', detail: 'Helper emitted more than one final response', cleanupConfirmed: false });

@@ -7,6 +7,7 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import { CheckpointManager } from './checkpoint-manager';
 import { IoGuard, captureAnchor, captureNearestAnchor, samePath, assertAnchor } from './directory-identity';
+import { createOfficeScanQuery, OfficeScanQueryOptions, OfficeScanSummary } from './a9-office-scan-query';
 
 export const OFFICE_BATCH_LIMITS = Object.freeze({ files: 2000, entries: 8000, fileBytes: 16 * 1024 * 1024,
   totalHashBytes: 64 * 1024 * 1024, returnBytes: 512 * 1024, planBytes: 128 * 1024, actions: 100, plans: 16, outputPath: 240 });
@@ -81,7 +82,9 @@ function validateIdentity(value: OfficeBatchIdentity): void {
     Object.values(value).some(v => typeof v !== 'string' || !/^[\w.-]{1,128}$/.test(v))) fail('BATCH_IDENTITY_INVALID');
 }
 function identityKey(value: OfficeBatchIdentity): string { validateIdentity(value); return JSON.stringify([value.workspaceId, value.conversationId, value.turnId]); }
-export interface OfficeScanOptions { hash?: 'none' | 'size_groups'; maxFiles?: number; maxFileBytes?: number; maxReturnBytes?: number; signal?: AbortSignal; }
+export interface OfficeScanOptions extends OfficeScanQueryOptions {
+  hash?: 'none' | 'size_groups'; maxFiles?: number; maxFileBytes?: number; maxReturnBytes?: number; signal?: AbortSignal;
+}
 export interface OfficeMetadata {
   path: string; type: 'file' | 'directory' | 'symlink' | 'other'; sizeBytes: number; mtimeMs: number; extension: string;
   sha256?: string; hashSkipped?: string;
@@ -90,6 +93,8 @@ export interface OfficeMetadataScan {
   schemaVersion: 1; entries: OfficeMetadata[]; skipped: Array<{ path: string; reason: string }>;
   status: 'completed' | 'cancelled'; truncated: boolean; truncationReasons: string[];
   limitations: string[];
+  summary?: OfficeScanSummary;
+  topNLimited?: boolean;
 }
 export type OfficeOrganizeActionInput = { kind: 'move' | 'rename' | 'quarantine_duplicate' | 'skip_conflict'; source: string; destination?: string; duplicateOf?: string; };
 export interface OfficeOrganizeAction extends OfficeOrganizeActionInput {
@@ -159,23 +164,32 @@ export class OfficeBatchService {
     const maxFileBytes = limit(options.maxFileBytes, OFFICE_BATCH_LIMITS.fileBytes);
     const maxReturn = limit(options.maxReturnBytes, OFFICE_BATCH_LIMITS.returnBytes, 1024);
     if (options.hash !== undefined && !['none', 'size_groups'].includes(options.hash)) fail('BATCH_HASH_MODE_INVALID');
+    const query = createOfficeScanQuery(options, OFFICE_BATCH_LIMITS.files, fail);
+    if (query?.summaryOnly && options.hash === 'size_groups') fail('BATCH_SCAN_QUERY_INVALID');
     const start = target ? this.filePath(target) : this.resolve('').absPath;
     if (target && excluded(target)) fail('BATCH_PATH_EXCLUDED');
+    if (start.length > OFFICE_BATCH_LIMITS.outputPath) fail('BATCH_PATH_TOO_LONG');
     const startAnchor = captureAnchor(start);
     const guard = new IoGuard([captureAnchor(this.root), startAnchor]);
     const directoryAnchors = new Map([[start, startAnchor]]);
     const observed = new Map<string, FileIdentity>();
     const result: OfficeMetadataScan = { schemaVersion: 1, entries: [], skipped: [], status: 'completed', truncated: false,
       truncationReasons: [], limitations: ['WINDOWS_HIDDEN_ATTRIBUTE_NOT_AVAILABLE', 'TRUSTED_WORKSPACE_PATH_RACES_NOT_ATOMIC'] };
-    let bytes = 512, visited = 0, files = 0;
+    const matches: OfficeMetadata[] = [];
+    let bytes = 512, visited = 0, files = 0, returnLimited = false;
     const stop = (reason: string): void => { result.truncated = true; if (!result.truncationReasons.includes(reason)) result.truncationReasons.push(reason); };
     const add = (item: OfficeMetadata | { path: string; reason: string }): boolean => {
       const cost = Buffer.byteLength(JSON.stringify(item), 'utf8') + 256; // reserve hash/status fields
-      if (bytes + cost > maxReturn) { stop('return_bytes'); return false; }
+      if (bytes + cost > maxReturn) {
+        returnLimited = true;
+        if (!query) stop('return_bytes');
+        return false;
+      }
       bytes += cost;
       if ('reason' in item) result.skipped.push(item); else result.entries.push(item);
       return true;
     };
+    const skip = (relative: string, reason: string): boolean => add({ path: relative, reason }) || Boolean(query);
     const stack = [start];
     try {
       while (stack.length && !result.truncated) {
@@ -188,10 +202,12 @@ export class OfficeBatchService {
         try {
           for (;;) {
             cancelled(options.signal); dirGuard.checkInside(dir);
-            const entry = handle.readSync(); if (!entry) break;
+            const entry = query ? await handle.read() : handle.readSync();
+            if (query) { cancelled(options.signal); dirGuard.checkInside(dir); }
+            if (!entry) break;
             if (++visited > OFFICE_BATCH_LIMITS.entries) { stop('entries'); break; }
             children.push(entry.name);
-            if (visited % 32 === 0) await tick();
+            if (!query && visited % 32 === 0) await tick();
           }
         } finally { handle.closeSync(); }
         children.sort(compare);
@@ -199,22 +215,49 @@ export class OfficeBatchService {
         for (const name of children) {
           cancelled(options.signal);
           const absolute = path.join(dir, name), relative = path.relative(this.root, absolute).replace(/\\/g, '/');
-          if (excluded(relative)) { if (!add({ path: relative, reason: 'excluded' })) break; continue; }
+          if (excluded(relative)) { if (!skip(relative, 'excluded')) break; continue; }
+          if (absolute.length > OFFICE_BATCH_LIMITS.outputPath) { if (!skip(relative, 'path_too_long')) break; continue; }
           dirGuard.check(absolute);
           const stat = fs.lstatSync(absolute);
-          if (stat.isSymbolicLink()) { if (!add({ path: relative, reason: 'reparse_or_symlink' })) break; continue; }
+          if (stat.isSymbolicLink()) { if (!skip(relative, 'reparse_or_symlink')) break; continue; }
           const type = stat.isFile() ? 'file' : stat.isDirectory() ? 'directory' : 'other';
           if (type === 'file' && ++files > maxFiles) { stop('files'); break; }
-          if (!add({ path: relative, type, sizeBytes: stat.size, mtimeMs: stat.mtimeMs, extension: path.extname(name).toLowerCase() })) break;
-          if (type === 'file') observed.set(relative, identity(stat));
+          const item: OfficeMetadata = { path: relative, type, sizeBytes: stat.size, mtimeMs: stat.mtimeMs, extension: path.extname(name).toLowerCase() };
+          if (query) { if (query.matches(item)) matches.push(item); }
+          else if (!add(item)) break;
+          if (type === 'file' && options.hash === 'size_groups') observed.set(relative, identity(stat));
           if (type === 'directory') { directoryAnchors.set(absolute, captureAnchor(absolute)); directories.push(absolute); }
           await tick(); dirGuard.check(absolute);
         }
         stack.push(...directories.reverse());
       }
+      if (query) {
+        const summary = query.summarize(matches);
+        if (summary.groups) {
+          let count = 0;
+          for (const group of summary.groups) {
+            const cost = Buffer.byteLength(JSON.stringify(group), 'utf8') + 1;
+            if (bytes + cost > maxReturn) { returnLimited = true; break; }
+            bytes += cost;
+            count++;
+          }
+          summary.groups = summary.groups.slice(0, count);
+        }
+        result.summary = summary;
+        result.topNLimited = !query.summaryOnly && query.topN !== undefined && matches.length > query.topN;
+        if (!query.summaryOnly) {
+          for (const entry of matches.sort(query.compare).slice(0, query.topN ?? matches.length)) {
+            if (!add(entry)) break;
+          }
+        }
+      }
       if (options.hash === 'size_groups') {
         const groups = new Map<number, OfficeMetadata[]>();
-        for (const entry of result.entries.filter(e => e.type === 'file')) groups.set(entry.sizeBytes, [...(groups.get(entry.sizeBytes) || []), entry]);
+        for (const entry of (query ? matches : result.entries).filter(e => e.type === 'file')) {
+          const group = groups.get(entry.sizeBytes);
+          if (group) group.push(entry);
+          else groups.set(entry.sizeBytes, [entry]);
+        }
         let hashedBytes = 0;
         for (const entry of result.entries.filter(e => e.type === 'file')) {
           cancelled(options.signal);
@@ -233,7 +276,9 @@ export class OfficeBatchService {
       if (errorCode(error) !== 'BATCH_CANCELLED') throw error;
       result.status = 'cancelled'; stop('cancelled');
     }
-    result.entries.sort((a, b) => compare(a.path, b.path)); result.skipped.sort((a, b) => compare(a.path, b.path));
+    if (returnLimited) stop('return_bytes');
+    if (!query) result.entries.sort((a, b) => compare(a.path, b.path));
+    result.skipped.sort((a, b) => compare(a.path, b.path));
     return result;
   }
 

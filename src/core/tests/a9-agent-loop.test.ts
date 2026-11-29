@@ -126,7 +126,7 @@ describe('A9-05: A9AgentLoop and Coding Workflow', () => {
     }
   });
 
-  it('finishes the current tool and replans without dispatching the rest of its old batch', async () => {
+  it.each([undefined, 'development'] as const)('keeps tool scope %s when a supplement supersedes the rest of a batch', async (toolScenario) => {
     let pending: string | undefined;
     const write = jest.fn(async () => {
       pending = '保留已完成的文件，只读取结果';
@@ -148,11 +148,15 @@ describe('A9-05: A9AgentLoop and Coding Workflow', () => {
         pending = undefined;
       },
     });
-    const result = await loop.runTurn('write two files');
+    const result = await loop.runTurn('write two files', { toolScenario });
     expect(write).toHaveBeenCalledTimes(1);
     expect(result.toolCallsExecuted).toBe(1);
     expect(applied).toEqual([{ turnId: result.turnId, step: 2 }]);
-    const [nextRequest] = (provider.sendStreamRequest as jest.Mock).mock.calls[1];
+    const [[firstRequest], [nextRequest]] = (provider.sendStreamRequest as jest.Mock).mock.calls;
+    expect(nextRequest.tools).toEqual(firstRequest.tools);
+    const advertisedNames = nextRequest.tools.map((tool: { name: string }) => tool.name);
+    expect(advertisedNames.includes('tool_catalog_enable')).toBe(toolScenario === 'development');
+    expect(advertisedNames.includes('copy')).toBe(toolScenario === undefined);
     expect(nextRequest.messages).toEqual(expect.arrayContaining([
       expect.objectContaining({ toolCallId: 'completed', role: 'tool' }),
       expect.objectContaining({ toolCallId: 'superseded', content: expect.stringContaining('A9_TOOL_SUPERSEDED') }),

@@ -16,6 +16,8 @@
 
 - [A9-77 运行中补充本轮](tasks/A9_77_IN_TURN_STEERING.md) 已完成两轮云端 P2 修复并取得 GPT‑6.2 Sol XHigh 独立复审 `PASS`（绑定提交 `2699980a…`），经 Claude Opus 5.5 High 合并前审查与开发机验证后并入 `main`（私有 Staging）。适用合同见 [ADR-0367](DECISIONS.md#adr-0367-同轮补充的轮次绑定与重新规划) ～ [ADR-0369](DECISIONS.md#adr-0369-a9-77-补充接收计量的持久化与草稿消费)。Win7 实机、正式门 A/B 与公开推送均为 `NOT_PERFORMED`。
 
+- [A9-78 纯内网办公与执行第 1 批](tasks/A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md#win10-dev3-同包开发验证) 的同一开发包 `0.3.0-a9.78.dev.3` 在 Win10 和 Win7 SP1 x64 普通桌面均取得 `DEV_CHANNEL PASS`。源码 `530e8063…`，ZIP `6e5c92e3…`，Win7 运行 `e86b6bc8…`。覆盖产品启动、新 D-013/PDFium 提取与检索、便携 Python/BusyBox、XLS 和 Excel 对账撤销。两轮任务均已收尾，相关进程和临时目录均为零。性能实测、正式门 A/B 与发布为 `NOT_PERFORMED`。dev.2 的 Win10 和 Win7 记录保留在任务书。
+
 - [Staging State 与 Shell 修复合入](tasks/README.md#当前工作与待批准任务) 基于私有主线 `9c7d1ad3…`，移植 `95055739…` 的 State/Shell 修复与对应测试。内容涵盖损坏元数据、Provider 入场、目录改名和锁续期诊断。Linux 开发机的同源码组合通过 State 定向回归 331 项、Shell 定向回归 87 项。Windows 夹具沿用主线 `76d8327a…`。本组合的 Win7 实机验证为 `NOT_PERFORMED`，PID 复用导致的锁接管仍为 `BLOCKED`。见 [ADR-0364](DECISIONS.md#adr-0364-staging-state-与-shell-修复合入)。
 
 - [A9-71 同目录并行](tasks/A9_71_SAME_WORKSPACE_READONLY_CONCURRENCY.md#9-主线集成) 与 [A9-74 收件箱和提醒](tasks/A9_72_INBOX_REMINDERS.md#11-主线集成与验证) 完成开发机集成验证。合并父提交为 `8ec0174b…` 与 `76affa21…`，后者包含 A9-71 交接 `8e8caa57…`。Electron 22 同目录 6 项、跨工作区 10 项、提醒 4 项通过。历史 Win7 r7 绑定 `76affa21…` 的开发包，当前组合的目标机验证为 `NOT_PERFORMED`。

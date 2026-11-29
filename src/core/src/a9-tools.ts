@@ -11,7 +11,7 @@ import { ToolRegistry, ToolSpec } from './tools';
  * 生成 A9 核心工具规格列表
  * @param mode 权限模式（默认 FULL_ACCESS）
  */
-export function a9ToolSpecs(mode: PermissionMode = PermissionMode.FULL_ACCESS, options: { images?: boolean; office?: boolean } = {}): ToolSpec[] {
+export function a9ToolSpecs(mode: PermissionMode = PermissionMode.FULL_ACCESS, options: { images?: boolean; office?: boolean; python?: boolean } = {}): ToolSpec[] {
   const writeLevel = mode === PermissionMode.FULL_ACCESS
     ? ApprovalLevel.FULL_ACCESS
     : mode === PermissionMode.REVIEW
@@ -343,7 +343,7 @@ export function a9ToolSpecs(mode: PermissionMode = PermissionMode.FULL_ACCESS, o
     {
       schemaVersion: '2.0',
       name: 'shell',
-      description: '通过系统 Shell (PowerShell 5.1 / CMD) 执行命令、脚本、测试或构建。',
+      description: '通过当前批准的命令行执行命令、脚本、测试或构建。先查看本轮环境说明。列目录、查找和统计文件使用 workspace_scan_metadata。',
       approvalLevel: writeLevel,
       capability: 'shell.exec',
       inputSchema: {
@@ -378,6 +378,15 @@ export function a9ToolSpecs(mode: PermissionMode = PermissionMode.FULL_ACCESS, o
     schemaVersion: '2.0', name: 'stop_process', description: '停止当前工作区及对话的托管进程，必须取得实际清理证明。',
     approvalLevel: writeLevel, capability: 'shell.exec',
     inputSchema: { properties: { handleId: { type: 'string', description: '产品返回的进程句柄。' } }, required: ['handleId'], additionalProperties: false },
+  });
+  if (mode === PermissionMode.FULL_ACCESS && options.python) mutatingTools.push({
+    schemaVersion: '2.0', name: 'run_python', capability: 'shell.exec', approvalLevel: ApprovalLevel.FULL_ACCESS,
+    description: '批准准确脚本后，用随包 CPython 3.8.10 短命执行一次。UTF-8 输出，无交互输入，以当前用户权限运行。',
+    inputSchema: { properties: {
+      script: { type: 'string', description: '完整 UTF-8 Python 源码。', maxLength: 32768 },
+      cwd: { type: 'string', description: '工作目录，省略为工作区根目录。', default: '' },
+      timeoutMs: { type: 'number', description: '可选终止期限（毫秒）。', minimum: 1000, maximum: 3600000 },
+    }, required: ['script'], additionalProperties: false },
   });
   return [...readOnlyTools, ...mutatingTools];
 }
