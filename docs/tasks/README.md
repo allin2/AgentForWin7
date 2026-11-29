@@ -8,7 +8,7 @@
 任务书路径保持稳定，不通过移动文件表达生命周期。
 
 架构治理 R1（协调者转达负责人 `/goal` 任务规范，2026-11-29 UTC）为 `APPROVED_FOR_IMPLEMENTATION`。
-实际分支 `gov/arch-governance-r1`，基线 `0dea4bbc…`（`main`）。范围限保持业务行为的内部重构、调用方迁移、旧实现删除与适度防回归约束，最多 5 个批次。
+实际分支 `gov/arch-governance-r1`，基线 `0dea4bbc…`（`main`）；第一轮独立复审（`FAIL`，P1=1、P2=4）的修复在 `gov/arch-governance-r1-fix1`，自 `db530d72…` 派生，范围同上。范围限保持业务行为的内部重构、调用方迁移、旧实现删除与适度防回归约束，最多 5 个批次。
 不改产品行为、Schema IPC、SQLite Schema、对外错误码、权限与安全语义、依赖与技术栈；超出范围的事项只写入台账的待决策提案。
 必要验证为受影响模块构建与日常回归、新增约束的反例测试和 `npm run docs:check`。台账见 [架构治理统一台账](../plans/ARCHITECTURE_GOVERNANCE_LEDGER.md)。
 仅授权本地提交。独立复审由协调者另行派送，复审前不合入 `main`；推送、Win7 实机、正式门 A/B 与发布不在范围内。
