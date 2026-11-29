@@ -8,11 +8,11 @@
 任务书路径保持稳定，不通过移动文件表达生命周期。
 
 架构治理 R1（协调者转达负责人 `/goal` 任务规范，2026-11-29 UTC）为 `APPROVED_FOR_IMPLEMENTATION`。
-实际分支 `gov/arch-governance-r1`，基线 `0dea4bbc…`（`main`）；第一轮独立复审（`FAIL`，P1=1、P2=4）的修复在 `gov/arch-governance-r1-fix1`，自 `db530d72…` 派生；第二轮独立复审（`FAIL`，P1=1、P2=3）的修复在 `gov/arch-governance-r1-fix2`，自 `ce7f8a90…` 派生；第三轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审 `bea0a7ba…`（`FAIL`，P0=0、P1=0、P2=3，S2/S3 已 `CLOSED`）的修复在 `gov/arch-governance-r1-fix3`，自 `bea0a7ba…` 派生；第四轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审 `898620b3…`（`FAIL`，P0=0、P1=0、P2=5，T3 已 `CLOSED`）的修复在 `gov/arch-governance-r1-fix4`，自 `898620b3…` 派生；第五轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审 `f2a18fff…`（`FAIL`，P0=0、P1=0、P2=4，第四轮 P2-1/P2-2 当时场景通过）的修复在 `gov/arch-governance-r1-fix5`，自 `f2a18fff…` 派生；范围同上。范围限保持业务行为的内部重构、调用方迁移、旧实现删除与适度防回归约束，最多 5 个批次。
+实际分支 `gov/arch-governance-r1`，基线 `0dea4bbc…`（`main`）；第一轮独立复审（`FAIL`，P1=1、P2=4）的修复在 `gov/arch-governance-r1-fix1`，自 `db530d72…` 派生；第二轮独立复审（`FAIL`，P1=1、P2=3）的修复在 `gov/arch-governance-r1-fix2`，自 `ce7f8a90…` 派生；第三轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审 `bea0a7ba…`（`FAIL`，P0=0、P1=0、P2=3，S2/S3 已 `CLOSED`）的修复在 `gov/arch-governance-r1-fix3`，自 `bea0a7ba…` 派生；第四轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审 `898620b3…`（`FAIL`，P0=0、P1=0、P2=5，T3 已 `CLOSED`）的修复在 `gov/arch-governance-r1-fix4`，自 `898620b3…` 派生；第五轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审 `f2a18fff…`（`FAIL`，P0=0、P1=0、P2=4，第四轮 P2-1/P2-2 当时场景通过）的修复在 `gov/arch-governance-r1-fix5`，自 `f2a18fff…` 派生；第六轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审 `d7ac864d…`（`FAIL`，P0=0、P1=0、P2=3，第五轮 P2-2/P2-3 与 `static {}` 已 `CLOSED`）的修复在 `gov/arch-governance-r1-fix6`，自 `d7ac864d…` 派生；范围同上。范围限保持业务行为的内部重构、调用方迁移、旧实现删除与适度防回归约束，最多 5 个批次。
 第二轮修复按复审发现在默认 CI 的 docs job 增加 `npm run verify:tools` 一步，不新增依赖、权限或密钥。
 不改产品行为、Schema IPC、SQLite Schema、对外错误码、权限与安全语义、依赖与技术栈；超出范围的事项只写入台账的待决策提案。
 必要验证为受影响模块构建与日常回归、新增约束的反例测试和 `npm run docs:check`。台账见 [架构治理统一台账](../plans/ARCHITECTURE_GOVERNANCE_LEDGER.md)。
-仅授权本地提交。独立复审由协调者另行派送，第六轮为 `NOT_PERFORMED（待 Antigravity · Gemini 4 Hydrogen xhigh 复核）`，复审通过前不合入 `main`；推送、Win7 实机、正式门 A/B 与发布不在范围内。
+仅授权本地提交。独立复审由协调者另行派送，第七轮为 `NOT_PERFORMED（待 Antigravity · Gemini 4 Hydrogen xhigh 复核）`，复审通过前不合入 `main`；推送、Win7 实机、正式门 A/B 与发布不在范围内。
 
 本轮 A9-76 Alpha.11 正式验收与发布 为 `APPROVED_FOR_IMPLEMENTATION`。负责人明确选择正式验收。
 实际分支 `release/a9-alpha11`（保留在 Staging 隔离 Alpha.11 候选构建，`4a523ac5…` 起不含 A9-77；工具与守卫修复已并入 `main`），发布基线 `f2ee0f7a…`。范围为版本打包、同包全阶段 Win7 预演、双干净构建、冻结、独立审核、正式门 A/B 和同字节发布。
