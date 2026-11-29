@@ -169,6 +169,18 @@ describe('A9-78 packaged Office binding', () => {
       fs.writeFileSync(pdfExe, 'pdf');
       fs.writeFileSync(notices, 'changed');
       expect(load).toThrow('A9_PACKAGE_PDF_NOTICES_SHA256_MISMATCH');
+      fs.writeFileSync(notices, 'notices');
+      Object.assign(descriptor, { lock_id: 'A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF-R2', version: '0.3.0-a9.78.dev.3' });
+      Object.assign(release, { lock_id: descriptor.lock_id, version: descriptor.version });
+      fs.writeFileSync(descriptorPath, JSON.stringify(descriptor));
+      const candidateSource = write(env.releaseRoot, 'a9-78-pdfium-candidate-source-lock.json', 'candidate source');
+      fs.writeFileSync(releasePath, JSON.stringify(release));
+      expect(load).toThrow('A9_PACKAGE_PDF_CANDIDATE_SOURCE_SHA256_MISMATCH');
+      release.required_native.office_pdf.candidate_source_lock_sha256 = digest('candidate source');
+      fs.writeFileSync(releasePath, JSON.stringify(release));
+      expect(load().packagedOffice.pdf.sha256).toBe(digest('pdf'));
+      fs.writeFileSync(candidateSource, 'changed');
+      expect(load).toThrow('A9_PACKAGE_PDF_CANDIDATE_SOURCE_SHA256_MISMATCH');
       delete descriptor.lock_id;
       fs.writeFileSync(descriptorPath, JSON.stringify(descriptor));
       expect(load).toThrow('A9_PACKAGE_RUNTIME_CONFIG_INVALID');

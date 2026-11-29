@@ -28,7 +28,7 @@ import { verifyV26ReturnReview } from './a9-v26-return-evidence.mjs';
 import { applyHelperRecoveryToSbom, loadRecoveredHelper, validateRunnerInputSelection, verifyHelperRecoveryManifest } from './a9-helper-recovery.mjs';
 import { candidateIdentity, createCandidateContract, renderCandidateSuiteFile } from './a9-candidate-suite.mjs';
 import {
-  isOfficeDeveloperLock, officeDeveloperLockId, officePdfDeveloperLockId, stageOfficeDeveloperInputs,
+  isOfficeDeveloperLock, officeDeveloperLockId, officePdfDeveloperLockId, officePdfR2DeveloperLockId, stageOfficeDeveloperInputs,
   validateOfficePdfPin, validateOfficePdfRunner, verifyOfficeDeveloperInputs, verifyOfficeZipBindings,
 } from './a9-78-office-package.mjs';
 
@@ -48,6 +48,12 @@ const RELEASE_PROFILES = {
     releaseId: 'WIN7-CODING-AGENT-A9-78-DEV', version: '0.3.0-a9.78.dev.2',
     taskBook: 'docs/tasks/A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md',
     lockFile: 'a9-78-pdf-dev-input-lock.json', kitFile: 'A9_78_DEVELOPER_CHECK.json',
+  },
+  [officePdfR2DeveloperLockId]: {
+    task: 'A9-78', developmentOnly: true, officePdf: true, officePdfCandidateSource: true,
+    releaseId: 'WIN7-CODING-AGENT-A9-78-DEV', version: '0.3.0-a9.78.dev.3',
+    taskBook: 'docs/tasks/A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md',
+    lockFile: 'a9-78-pdf-r2-dev-input-lock.json', kitFile: 'A9_78_DEVELOPER_CHECK.json',
   },
   'A9-ALPHA10-INPUTS-D013-V26-MANAGED': {
     task: 'A9-73', candidate: 'WIN7-64', candidateTentative: true, batch2: true,
@@ -2602,7 +2608,7 @@ export function validateA9Lock(lock) {
         lock.inputs.runner_return_zip.protocol_version !== 3 || lock.inputs.storage_return_zip?.electron_abi !== 110 ||
         lock.inputs.storage_return_zip.sqlite !== '3.43.1' || !lock.office || typeof lock.office !== 'object' ||
         (profile.officePdf
-          ? !validateOfficePdfPin(lock.office.pdf) || !validateOfficePdfRunner(lock.inputs.runner_return_zip)
+          ? !validateOfficePdfPin(lock.office.pdf, profile.officePdfCandidateSource) || !validateOfficePdfRunner(lock.inputs.runner_return_zip)
           : 'pdf' in lock.office)) {
       throw new Error('A9_78_DEVELOPER_LOCK_INVALID');
     }

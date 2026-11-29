@@ -6,9 +6,16 @@ import { assertHash, loadJson, sha256Bytes, sha256File } from './release-contrac
 
 export const officeDeveloperLockId = 'A9-78-DEVELOPER-INPUTS-D013-OFFICE';
 export const officePdfDeveloperLockId = 'A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF';
+export const officePdfR2DeveloperLockId = 'A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF-R2';
 const lockBase = 'release/win7-product-v3';
 const officeInputLock = `${lockBase}/a9-78-office-input-lock.json`;
 const pdfSourceLock = `${lockBase}/a9-78-pdfium-source-lock.json`;
+const pdfCandidateSourceLock = `${lockBase}/a9-78-pdfium-candidate-source-lock.json`;
+const developmentLocks = new Map([
+  [officeDeveloperLockId, 'a9-78-dev-input-lock.json'],
+  [officePdfDeveloperLockId, 'a9-78-pdf-dev-input-lock.json'],
+  [officePdfR2DeveloperLockId, 'a9-78-pdf-r2-dev-input-lock.json'],
+]);
 const excelScript = 'office-runtime/python/a9_excel_reconcile.py';
 const manifestName = 'a9-office-inputs-manifest.json';
 const pdfExe = 'a9_pdf_text.exe';
@@ -16,16 +23,22 @@ const pdfManifest = 'notices-manifest.json';
 const digestPattern = /^[a-f0-9]{64}$/;
 
 export function isOfficeDeveloperLock(lockId) {
-  return lockId === officeDeveloperLockId || lockId === officePdfDeveloperLockId;
+  return developmentLocks.has(lockId);
 }
 
 function developmentLock(lock) {
-  return lock.lock_id === officePdfDeveloperLockId ? 'a9-78-pdf-dev-input-lock.json' : 'a9-78-dev-input-lock.json';
+  return developmentLocks.get(lock.lock_id);
 }
 
-export function validateOfficePdfPin(pdf) {
+export function validateOfficePdfPin(pdf, candidateSource) {
   return pdf?.version === 'text-v1' && Number.isSafeInteger(pdf.bytes) && pdf.bytes > 0 && pdf.bytes <= 4 * 1024 * 1024 &&
-    [pdf.sha256, pdf.notices_manifest_sha256, pdf.source_lock_sha256].every((hash) => digestPattern.test(hash || ''));
+    [pdf.sha256, pdf.notices_manifest_sha256, pdf.source_lock_sha256].every((hash) => digestPattern.test(hash || '')) &&
+    (candidateSource ? digestPattern.test(pdf.candidate_source_lock_sha256 || '') : pdf.candidate_source_lock_sha256 === undefined);
+}
+
+function pdfSourcePins(pdf) {
+  return [[pdfSourceLock, pdf.source_lock_sha256],
+    ...(pdf.candidate_source_lock_sha256 === undefined ? [] : [[pdfCandidateSourceLock, pdf.candidate_source_lock_sha256]])];
 }
 
 export function validateOfficePdfRunner(runner) {
@@ -75,7 +88,9 @@ export function verifyOfficeDeveloperInputs(root, lockPath, lock, git) {
   assertHash('A9_78_OFFICE_INPUT_LOCK', sha256File(path.join(root, officeInputLock)), lock.office.input_lock_sha256);
   assertHash('A9_78_EXCEL_SCRIPT', sha256File(path.join(root, 'src/shell', excelScript)), lock.office.excel_script_sha256);
   if (lock.office.pdf) {
-    assertHash('A9_78_PDF_SOURCE_LOCK', sha256File(path.join(root, pdfSourceLock)), lock.office.pdf.source_lock_sha256);
+    for (const [file, digest] of pdfSourcePins(lock.office.pdf)) {
+      assertHash(`A9_78_PDF_SOURCE_LOCK:${path.basename(file)}`, sha256File(path.join(root, file)), digest);
+    }
   }
 }
 
@@ -125,7 +140,9 @@ function stagePdfDeveloperInputs(root, stage, officeRoot, pdf, artifacts) {
     assertHash(`A9_78_PDF_NOTICE:${name}`, sha256Bytes(bytes), digest);
     fs.writeFileSync(path.join(destination, relative), bytes, { flag: 'wx' });
   }
-  fs.copyFileSync(path.join(root, pdfSourceLock), path.join(stage, path.basename(pdfSourceLock)), fs.constants.COPYFILE_EXCL);
+  for (const [file] of pdfSourcePins(pdf)) {
+    fs.copyFileSync(path.join(root, file), path.join(stage, path.basename(file)), fs.constants.COPYFILE_EXCL);
+  }
 }
 
 export function verifyOfficeZipBindings(lock, manifest, read) {
@@ -187,7 +204,7 @@ export function verifyOfficeZipBindings(lock, manifest, read) {
     const inventory = pdfRoot + pdfManifest;
     if (payload.get(executable)?.size !== office.pdf.bytes ||
         payload.get(executable)?.sha256 !== office.pdf.sha256 ||
-        payload.get(path.basename(pdfSourceLock))?.sha256 !== office.pdf.source_lock_sha256) {
+        pdfSourcePins(office.pdf).some(([file, digest]) => payload.get(path.basename(file))?.sha256 !== digest)) {
       throw new Error('A9_78_PDF_ZIP_BINDING_INVALID');
     }
     const pdfEntries = [[executable, office.pdf.sha256], [inventory, office.pdf.notices_manifest_sha256],

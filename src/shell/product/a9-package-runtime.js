@@ -31,7 +31,7 @@ function loadA9PackageRuntime(options) {
   assertHash('A9_PACKAGE_RUNNER_HELPER', runnerHelper, manifest.required_native.runner_helper);
   const office = officeIdentity(descriptor.lock_id);
   const packagedOffice = office
-    ? loadPackagedOffice(applicationRoot, releaseRoot, manifest.required_native, office.pdf) : undefined;
+    ? loadPackagedOffice(applicationRoot, releaseRoot, manifest.required_native, office) : undefined;
 
   const argv = Array.isArray(config.argv) ? config.argv : process.argv;
   const env = config.env || process.env;
@@ -78,6 +78,9 @@ const OFFICE_IDENTITIES = Object.freeze({
   }),
   'A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF': Object.freeze({
     profile: 'D-013-a9-78-office-pdf-a9-trusted-shell-current-user', version: '0.3.0-a9.78.dev.2', pdf: true,
+  }),
+  'A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF-R2': Object.freeze({
+    profile: 'D-013-a9-78-office-pdf-a9-trusted-shell-current-user', version: '0.3.0-a9.78.dev.3', pdf: true, candidateSource: true,
   }),
 });
 const officeIdentity = (id) => typeof id === 'string' && Object.prototype.hasOwnProperty.call(OFFICE_IDENTITIES, id)
@@ -189,7 +192,7 @@ function resolveReleasePath(root, relativePath, releaseRoot) {
   return resolved;
 }
 
-function loadPackagedOffice(applicationRoot, releaseRoot, pins, pdfEnabled) {
+function loadPackagedOffice(applicationRoot, releaseRoot, pins, identity) {
   function fixedPath(relative) {
     const actual = resolveReleasePath(applicationRoot, relative, releaseRoot);
     if (path.relative(actual, path.resolve(releaseRoot, 'resources', 'app', relative)) !== '') {
@@ -217,7 +220,7 @@ function loadPackagedOffice(applicationRoot, releaseRoot, pins, pdfEnabled) {
     assertHash('A9_PACKAGE_OFFICE_PROGRAM', executable, pin.sha256);
     programs[name] = Object.freeze({ path: executable, sha256: pin.sha256, version: pin.version });
   }
-  if (pdfEnabled) {
+  if (identity.pdf) {
     const pdf = pins.office_pdf;
     if (pdf?.version !== 'text-v1' || !Number.isSafeInteger(pdf.bytes) || pdf.bytes < 1 || pdf.bytes > 4 * 1024 * 1024 ||
         ![pdf.sha256, pdf.notices_manifest_sha256, pdf.source_lock_sha256].every((digest) => /^[a-f0-9]{64}$/.test(digest || ''))) {
@@ -228,6 +231,11 @@ function loadPackagedOffice(applicationRoot, releaseRoot, pins, pdfEnabled) {
     assertHash('A9_PACKAGE_PDF', executable, pdf.sha256);
     assertHash('A9_PACKAGE_PDF_NOTICES', fixedPath('../native/office/pdf/notices-manifest.json'), pdf.notices_manifest_sha256);
     assertHash('A9_PACKAGE_PDF_SOURCE', fixedPath('../../a9-78-pdfium-source-lock.json'), pdf.source_lock_sha256);
+    if (identity.candidateSource) {
+      assertHash('A9_PACKAGE_PDF_CANDIDATE_SOURCE', fixedPath('../../a9-78-pdfium-candidate-source-lock.json'), pdf.candidate_source_lock_sha256);
+    } else if (Object.prototype.hasOwnProperty.call(pdf, 'candidate_source_lock_sha256')) {
+      throw new Error('A9_PACKAGE_PDF_PIN_INVALID');
+    }
     programs.pdf = Object.freeze({ path: executable, sha256: pdf.sha256, version: pdf.version });
   } else if (Object.prototype.hasOwnProperty.call(pins, 'office_pdf')) {
     throw new Error('A9_PACKAGE_PDF_PROFILE_MISMATCH');

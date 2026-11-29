@@ -216,3 +216,8 @@ Win7-Validation: NOT_PERFORMED
 - 两轮均实际用新 PDFium 提取文字和表格。`pdf-replaced-image` 将已锁定便携 `python.exe` 复制到副本包的固定 PDF 路径，复算实际替换文件哈希并写入请求。两轮均收到单一 `SHELL_IDENTITY_REJECTED`，原因为内置 PDF SHA-256 不符。原有声明摘要失配负例仍返回独立原因。两轮 PE、静态 CRT、旧协议、Job 整树取消与测试清理均通过。回收 22 件原始文件均匹配远端摘要，派发任务禁用，实例及相关进程为零，两份夹具目录已删除。
 - 开发机原生逻辑通过。同一组新摘要断言在旧源码上准确失败。旧 r2 回归首次读取当前分支文件，触发原套件的源树漂移保护。改用系统临时目录里的 Git 固定输入夹具复验，保留生产守卫。定向回归 180 项通过，2 项开发机无法执行的 Windows PowerShell 5.1 测试跳过。新回包的合成测试验证替换哈希、路径与拒绝原因三类错配。开发机回包核验器返回 `READY_FOR_INDEPENDENT_RETURN_REVIEW`。
 - 使用现有打包暂存入口在开发机临时目录复验新 PDFium 和 18 件通知的完整闭包，便携办公清单保持 `c866952f…`。证据在 `outputs/a9-78/win10-d013-pdf-r2/`。产品输入登记等待独立复核结论。新包及其 Win7 实机、正式门 A/B、性能预算 [#1～#12](../PERFORMANCE_BUDGET.md) 和发布仍为 `NOT_PERFORMED`。
+
+### 独立复核与开发包输入登记
+
+- AGY Gemini 4 Neon High 独立复核为 `PASS`，P0、P1、P2 均为零。复核绑定 `595576b6…`、冻结 Kit `387bcc19…`、两份实际 Win10 回包、同字节 helper `ac59572e…`、候选 PDFium `c31290ce…` 及 18 件通知清单 `466411c8…`。新旧双回包核验通过，九项真实回包语义篡改均被拒绝。保留 `outputs/a9-78/win10-d013-pdf-r2/agy-review-receipt.json`。
+- 独立正式候选准备继续使用 D-017 已复核的新输入。先用 `0.3.0-a9.78.dev.3` 做开发级整包装配，覆盖新原生输入一起进入安装包后的路径、加载和闭包。新 [开发输入锁](../../release/win7-product-v3/a9-78-pdf-r2-dev-input-lock.json) 绑定双回包、PDFium、两份来源锁和 18 件通知。dev.2 保持原版本、锁和证据。dev.3 的开发验证与正式门 A/B 独立记录。
