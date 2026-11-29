@@ -110,6 +110,7 @@
 - 验证（B2+B3+B4 组合状态）：`npm run test:local` 7 模块 PASS，退出码 0，8 项 design-guards 通过。
   套件与用例：gateway 24/364、workspace 43/726（2 项跳过）、state 37/713、core 43/996、runner 13/299、git-adapter 6/106、shell 105/2306（12 项按日常集合移出）。
   与基线相比只增加新测试：workspace +1 套件/+14 项，shell +1 套件/+7 项。`shell lint` 63 个 product JS 文件语法检查通过。
+- 提交：`3626f0fbf60596ef45c9607faa7b7180f5620caf`。
 - 未执行：`npm run verify:release` 为 `NOT_PERFORMED`，本批未改打包工具，product 文件集合不变。Electron 22 真实启动与 Win7 实机均为 `NOT_PERFORMED`。
 
 ## 4. 待决策提案与疑似缺陷
@@ -141,3 +142,18 @@
 - 证据层级只有开发机。Win10、Win7 实机均为 `NOT_PERFORMED`。
 - 日常集合按 `scripts/README.md` 移出两项慢检查，并在 Linux 区分大小写文件系统上移出 1 项，运行时打印 `NOT_PERFORMED`。
 - 独立复审为 `NOT_PERFORMED（待 GPT-6.2 Sol Max 独立复审）`。
+
+## 6. 收尾状态
+
+本轮在第 4 批后停止，未启动 B5。停止理由：已调查范围内证据充分、收益明确且可安全实施的任务已处理完。
+剩余候选需要负责人决策（G-02、G-06、G-10），或需要共享区域所有者协调（G-11），或收益不足以单独成批（G-13、G-14）。
+
+| 类别 | 事项 |
+|---|---|
+| 已完成（开发机） | B1 台账与范围登记；B2 Office 宿主内核（G-01）；B3 模块依赖守卫（G-03）；B4 组合根共享规则（G-04、G-05） |
+| 待验证 | 4 个批次的独立复审 `NOT_PERFORMED（待 GPT-6.2 Sol Max 独立复审）`；Win7 实机与 `verify:release` 为 `NOT_PERFORMED`；D-02 不稳定用例的时序根因 `UNKNOWN` |
+| 待决策 | P-01 Office 输出路径保留前缀统一（含 D-01）；P-02 凭据脱敏口径统一；G-10 新版本完整性清单生成方式 |
+| 后续建议 | G-09 将 `a9-history` 与持久化上下文纯函数下沉到 state，删除反向测试基线；G-14 删除 template 宿主中未使用的两个常量；G-12 让打包工具复用 `module_graph.mjs`（需 `verify:release`） |
+
+继续工作的上下文：分支 `gov/arch-governance-r1` 位于本台账最后一次提交。
+B3 守卫的反向依赖基线位于 `scripts/lib/module_graph.mjs`，G-09 每完成一个下沉，就从基线删除对应条目。
