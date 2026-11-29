@@ -306,17 +306,19 @@ function lex(text, topLevelAwait, typescript) {
     // when an `x as T` type ended before it, so a `/` divides even after `void` or a type keyword.
     let statementEnded = false;
     let asTypeEnded = false;
+    // Type parameters of a function type (`as <T>\n() =>`, `let f: new <T>\n() =>`, a return type
+    // `(): <T>\n() =>`) continue at `(` across a line break; `A<T>\n(` is a type reference that ends.
+    const functionTypeContinues = Boolean(entry.typeMode) && Boolean(previous) && endsType(previous)
+      && ch === '(' && typeParametersEnd(tokens, typeArgumentsStart);
     // `x as T` ends its type at the first token that cannot continue a type, on the same line or
     // after a line break. A conditional type's `?` needs an open `extends`, its `:` an open `?`.
     if (entry.typeMode === 'as' && previous && !previous.typeOperator && endsType(previous)) {
       const rest = text.slice(index, index + 8);
       const sameLine = !newlineBefore;
-      // Type parameters of a function type (`as <T>\n() =>`) continue at `(` across a line break.
-      const functionTypeParameters = ch === '(' && typeParametersEnd(tokens, typeArgumentsStart);
       if (entry.typeAngles) {
         // Inside `<...>` a line break after a complete type is followed by a token that continues it;
         // anything else (`x as Foo < 10\nconst s = ...`, a syntax error) ends the type and its `<`.
-        if (newlineBefore && !TYPE_CONTINUATION.test(rest) && !functionTypeParameters
+        if (newlineBefore && !TYPE_CONTINUATION.test(rest) && !functionTypeContinues
           && !(isName(previous, 'const') && !previous.member && (isPunct(back(2), '<') || isPunct(back(2), ',')))) {
           entry.typeMode = null;
           entry.typeAngles = 0;
@@ -326,7 +328,7 @@ function lex(text, topLevelAwait, typescript) {
       else if (ch === '?' && next !== '.' && next !== '?' && entry.asExtends > 0) { entry.asExtends -= 1; entry.asQuestions += 1; }
       else if (ch === ':' && entry.asQuestions > 0) entry.asQuestions -= 1;
       else if (!AS_TYPE_CONTINUATION.test(rest) && !(sameLine && AS_TYPE_SAME_LINE_CONTINUATION.test(rest))
-        && !(sameLine && ch === '<' && asTypeArgumentsAhead(tokens, rest)) && !functionTypeParameters) {
+        && !(sameLine && ch === '<' && asTypeArgumentsAhead(tokens, rest)) && !functionTypeContinues) {
         entry.typeMode = null;
         asTypeEnded = true;
       }
@@ -338,8 +340,12 @@ function lex(text, topLevelAwait, typescript) {
       // A line break after a complete type ends it unless the next line continues the type. An
       // annotation (`let x: T`, `type A = T`, a return type) then ends its declaration; `x as T`
       // only ends the type and the expression goes on (`x as T\n/ 2` divides).
-      if (entry.typeMode && entry.typeMode !== 'as' && endsType(previous) && !TYPE_CONTINUATION.test(rest)) {
+      if (entry.typeMode && entry.typeMode !== 'as' && endsType(previous) && !TYPE_CONTINUATION.test(rest)
+        && !functionTypeContinues) {
         statementEnded = true;
+        // The declaration ended here, also after a type keyword such as `void`: `function`/`class`
+        // on the next line declare and `{` opens a block.
+        previous.boundary = true;
         if (entry.typeMode === 'return') entry.pendingBody = null;
         entry.typeMode = null;
       }
@@ -481,7 +487,8 @@ function lex(text, topLevelAwait, typescript) {
           || (previous.value === 'await' && isName(back(2), 'for') && !back(2).member));
       const paren = { forHead: keyword && (previous.value === 'for' || previous.value === 'await') };
       if (entry.pendingFunction) { paren.fnInfo = entry.pendingFunction; entry.pendingFunction = null; }
-      else if (entry.kind === 'object' || entry.kind === 'class') {
+      else if ((entry.kind === 'object' || entry.kind === 'class') && !typeContext) {
+        // Inside a type (`m(): abstract new <T>() => void {`) a `(` never starts a method.
         paren.fnInfo = methodInfo(entry);
         if (paren.fnInfo?.optional) entry.ternary = Math.max(0, entry.ternary - 1);
       }
@@ -728,8 +735,10 @@ function closesTypeArguments(tokens, typeArgumentsStart, typescript) {
       const before = tokens[i - 1];
       const literal = token.value === '-' && following?.type === 'number' && i + 1 < close
         && (before.type === 'punct' ? !')]}>'.includes(before.value) : isName(before, 'extends') && !before.member);
+      // `{ +readonly [K in T]-?: U }`: `readonly` right after the `{`, `?` right after the key's `]`.
       const modifier = brackets[brackets.length - 1] === '{'
-        && (isPunct(following, '?') || (isName(following, 'readonly') && !following.member));
+        && ((isPunct(following, '?') && isPunct(before, ']'))
+          || (isName(following, 'readonly') && !following.member && isPunct(before, '{')));
       if (!literal && !modifier) return false;
       continue;
     }

@@ -345,6 +345,26 @@ try {
     `declare const x: number, s: string;\nconst z = x as void\nclass C { m() {} }\n${pathLikeRegex}\nexport {};\n`,
     `declare const a: number, x: number, readonly: number, s: string;\nconst z = a < (x + readonly) > ${pathLikeRegex}\nexport {};\n`,
   ];
+  // Seventh-round review (P2-1 and edge item): `<T>\n(`, `new <T>\n(`, `abstract new <T>\n(` in annotations,
+  // aliases, bodyless and async/generator/method return types; mapped modifiers inside `a < {...} >`.
+  const seventhRoundForms = [
+    ...['<T>', 'new <T>', 'abstract new <T>'].flatMap((g) => [
+      [`let f: ${g}\n() => number\nPROBE\n`, 3],
+      [`type F = ${g}\n() => number\nPROBE\n`, 3],
+      [`declare function g(): ${g}\n() => number\nPROBE\n`, 3],
+    ]),
+    ...['<T>', 'new <T>', 'abstract new <T>'].flatMap((g) => [
+      [`const o = { async m(): ${g}\n() => void { await PROBE } };\n`, 2],
+      [`const f = async (): ${g}\n() => void => { await PROBE };\n`, 2],
+      [`function* g(): ${g}\n() => void { yield PROBE }\n`, 2],
+    ]),
+    [`class C { async *m(): abstract new <T>\n() => void { yield PROBE } }\n`, 2],
+    [`const o = { async m(): (<T>\n() => void) { await PROBE } };\n`, 2],
+    [`function g(): void\nfunction g(): any { return 0 }\nPROBE\n`, 3],
+    [`declare const a: number, readonly: number, s: string;\nconst z = a < { x: 1 + readonly } > PROBE\n`, 2],
+  ];
+  const seventhRoundBlocked = seventhRoundForms.map(([form, line]) => [form.replace('PROBE', regexThenRef), line]);
+  const seventhRoundBuilt = seventhRoundForms.map(([form]) => `${form.replace('PROBE', pathLikeRegex)}export {};\n`);
   const sixthRoundBlockedJs = [[`const f = async <const T,>(x) => await ${regexThenRef}\n`, 1]];
   const sixthRoundBuiltJs = [`const f = async <const T,>(x) => await ${pathLikeRegex}\n`];
 
@@ -372,6 +392,8 @@ try {
     ...fifthRoundBlocked,
     // Sixth-round review: comparisons after `as` types, chained assertions, `<T>\n() =>`, declarations after `as void`.
     ...sixthRoundBlocked,
+    // Seventh-round review: generic function types across a line break outside `as`, mapped modifier positions.
+    ...seventhRoundBlocked,
   ]) {
     const blocked = verify(source);
     assert.equal(blocked.status, 1, source);
@@ -384,7 +406,7 @@ try {
   for (const source of ["if (process.env.X) /'..\\/..\\/state\\/dist'/.test('');\nexport {};\n",
     "while (Date.now() < 0) /'..\\/..\\/state\\/dist'/.test('');\nexport {};\n",
     'const tag = (s: TemplateStringsArray) => s.raw;\nexport const t = [tag`\\unicode`, tag`\\x1`, tag`\\u{110000}`];\n',
-    ...thirdRoundBuilt, ...fourthRoundBuilt, ...fifthRoundBuilt, ...sixthRoundBuilt]) {
+    ...thirdRoundBuilt, ...fourthRoundBuilt, ...fifthRoundBuilt, ...sixthRoundBuilt, ...seventhRoundBuilt]) {
     const built = verify(source);
     assert.equal(built.status, 0, `${source}\n${built.stderr}`);
     assert.equal(built.built, true);
@@ -427,3 +449,4 @@ console.log('PASS: real scanner follows object/ternary/case/label nesting, conte
 console.log('PASS: real scanner follows type ASI, class heritage, async generic/optional/parenthesized-return contexts, concise-body ASI, bodyless signatures, as/satisfies and conditional type arguments (fourth-round counterexamples)');
 console.log('PASS: real scanner follows multi-line as/satisfies types, per-arrow async parameter lists, arrows inside type parameters, abstract/generic function types, rest/template/negative/mapped type arguments and class static blocks in .ts and .js (fifth-round counterexamples)');
 console.log('PASS: real scanner follows comparisons after as/satisfies types, chained assertions after f<T> and as void, generic function types across line breaks, declarations after as void and JS async <const T,> (sixth-round counterexamples)');
+console.log('PASS: real scanner follows generic function types across line breaks in annotations, aliases and async/generator/method return types, declarations after a void annotation and mapped modifier positions (seventh-round counterexamples)');

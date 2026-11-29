@@ -464,6 +464,47 @@ for (const [source, typescript, values] of sixthRoundCases) {
 // A syntax error (`x as Foo < 10` opens type arguments in TypeScript) does not let `<` swallow the next line.
 assert.deepEqual(extractPathLiterals(`const r = x as Foo < 10\nconst s = (${div});`, { typescript: true }).map(({ value }) => value),
   ['../../c/dist']);
+// Seventh-round review (Gemini 4 Hydrogen xhigh): generic function types across a line break in
+// annotations, aliases and return types, and mapped modifiers inside `a < {...} >`.
+// `[source, typescript, values]`; values are TypeScript createSourceFile's (no syntax errors).
+const genericFunctionTypes = ['<T>', 'new <T>', 'abstract new <T>'];
+const seventhRoundCases = [
+  // P2-1: `<T>\n(` continues the type in `let f:`, `type F =` and a bodyless return type; the next line is a statement.
+  ...genericFunctionTypes.flatMap((g) => ['let f: ', 'type F = ', 'declare function g(): '].flatMap((head) => [
+    [`${head}${g}\n() => number\n${reThen}`, true, ['../../c/dist']],
+    [`${head}${g}\n() => number\n${reRef}`, true, []],
+  ])),
+  // P2-1: async, generator and method return types keep their body context after `<T>\n()`.
+  ...genericFunctionTypes.flatMap((g) => [
+    [`const o = { async m(): ${g}\n() => void { await ${reThen} } };`, true, ['../../c/dist']],
+    [`const o = { async m(): ${g}\n() => void { await ${reRef} } };`, true, []],
+    [`const f = async (): ${g}\n() => void => { await ${reThen} };`, true, ['../../c/dist']],
+    [`const f = async (): ${g}\n() => void => { await ${reRef} };`, true, []],
+    [`function* g(): ${g}\n() => void { yield ${reThen} }`, true, ['../../c/dist']],
+    [`function* g(): ${g}\n() => void { yield ${reRef} }`, true, []],
+    [`class C { async *m(): ${g}\n() => void { yield ${reThen} } }`, true, ['../../c/dist']],
+    [`class C { async *m(): ${g}\n() => void { yield ${reRef} } }`, true, []],
+    [`const o = { async m(): (${g}\n() => void) { await ${reThen} } };`, true, ['../../c/dist']],
+  ]),
+  [`class C { async m(): <T, U extends <V>\n() => V>\n() => void { await ${reThen} } }`, true, ['../../c/dist']],
+  [`class C { async m(): abstract new () => void { await ${reThen} } }`, true, ['../../c/dist']],
+  // `A<T>\n(` is a type reference followed by an expression statement.
+  [`let x: A<T>\n(${div});`, true, ['../../c/dist']],
+  [`type F = A<T>\n(${div});`, true, ['../../c/dist']],
+  // A line break that ends an annotation after `void` ends the declaration: `function` on the next line declares.
+  [`function g(): void\nfunction g(): any { return 0 }\n${reThen}`, true, ['../../c/dist']],
+  [`function g(): void\nfunction g(): any { return 0 }\n${reRef}`, true, []],
+  [`let f: void\n{ ${reThen} }`, true, ['../../c/dist']],
+  // Edge item: `readonly` is a mapped modifier only right after `{`, `?` only right after `]`.
+  [`const z = a < { x: 1 + readonly } > ${reThen}`, true, ['../../c/dist']],
+  [`const z = a < { x: 1 + readonly } > ${reRef}`, true, []],
+  [`const z = a < { x: 1, y: b - readonly } > ${reRef}`, true, []],
+  [`const z = f<{ +readonly [K in keyof T]-?: T[K] }> ${D};`, true, ['../../c/dist']],
+  [`const z = f<{ -readonly [K in keyof T]+?: T[K] }> ${D};`, true, ['../../c/dist']],
+];
+for (const [source, typescript, values] of seventhRoundCases) {
+  assert.deepEqual(extractPathLiterals(source, { typescript }).map(({ value }) => value), values, source);
+}
 // Tagged templates keep the raw quasi (String.raw), so a backslash path is still checked.
 assert.deepEqual(extractPathLiterals('const p = String.raw`..\\..\\c\\dist`;'),
   [{ value: '....cdist', raw: '..\\..\\c\\dist', line: 1, kind: 'path' }]);
@@ -475,7 +516,7 @@ let seed = 7;
 const alphabet = ['/', '\\', '`', '${', '}', '{', '(', ')', "'", '"', '!', '++', 'x', 'if', '\n', '\r', LS, '*', 'u{', '1', ' ',
   '?', ':', '=>', '=', ',', ';', '[', ']', '<', '>', '#x', '.', 'async ', 'function ', 'class ', 'type ', 'case ', 'of ', 'for ', 'await ', 'yield ', 'export ',
   'as ', 'satisfies ', 'extends ', 'implements ', 'declare ', 'void ', 'let x: ', 'static ', 'abstract ', '-', '...', '||', '\n?', '\n:',
-  '<=', '<<', 'number ', 'const ', 'new ', '+'];
+  '<=', '<<', 'number ', 'const ', 'new ', '+', 'type F = ', '(): ', 'readonly '];
 for (let round = 0; round < 3000; round++) {
   let text = '';
   for (let length = 0; length < 24; length++) { seed = (seed * 1103515245 + 12345) % 2147483648; text += alphabet[seed % alphabet.length]; }
@@ -486,6 +527,7 @@ console.log('PASS: lexer follows object/ternary/case/label nesting, contextual o
 console.log('PASS: lexer follows type ASI, class heritage bodies, async generic/optional/parenthesized-return contexts, concise-body ASI, bodyless signatures, as/satisfies types and conditional type arguments like TypeScript (fourth-round counterexamples)');
 console.log('PASS: lexer follows multi-line as/satisfies types, per-arrow async parameter lists, arrows inside type parameters and ternaries, abstract/generic function types, rest/template/negative/mapped type arguments and class static blocks like TypeScript (fifth-round counterexamples)');
 console.log('PASS: lexer follows comparisons and shifts after as/satisfies types, chained assertions after f<T> and as void, generic function types across line breaks, mapped modifiers, declarations after as void and JS async <const T,> like TypeScript (sixth-round counterexamples)');
+console.log('PASS: lexer follows generic function types across line breaks in annotations, aliases and async/generator/method return types, declarations after a void annotation and mapped modifier positions like TypeScript (seventh-round counterexamples)');
 
 // Fixture tree: a -> b; c unrelated; shell is the composition root.
 const fixture = mkdtempSync(join(tmpdir(), 'module-graph-'));
