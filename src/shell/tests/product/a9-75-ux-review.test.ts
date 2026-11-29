@@ -207,8 +207,9 @@ describe('A9-75 card renderers: every tool and terminal outcome speaks Chinese',
   const coreToolNames = () => {
     const tools = fs.readFileSync(path.join(coreRoot, 'a9-tools.ts'), 'utf8');
     const office = fs.readFileSync(path.join(coreRoot, 'a9-office-tools.ts'), 'utf8');
+    const scenarios = fs.readFileSync(path.join(coreRoot, 'a9-tool-scenarios.ts'), 'utf8');
     const names = new Set<string>();
-    for (const match of tools.matchAll(/name: '([a-z_]+)'/g)) names.add(match[1]);
+    for (const match of [tools, scenarios].join('\n').matchAll(/name: '([a-z_]+)'/g)) names.add(match[1]);
     for (const match of tools.matchAll(/\['(document_inspect)', '(document_read)'\]/g)) { names.add(match[1]); names.add(match[2]); }
     const lists = office.match(/OFFICE_(?:READ|WRITE)_TOOLS = \[([\s\S]*?)\] as const/g) || [];
     for (const list of lists) for (const match of list.matchAll(/'([a-z_]+)'/g)) names.add(match[1]);
