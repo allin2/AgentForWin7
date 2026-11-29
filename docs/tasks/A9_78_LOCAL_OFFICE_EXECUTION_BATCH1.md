@@ -180,3 +180,9 @@ Win7-Validation: NOT_PERFORMED
 - `5bdb5846-8e2b-439d-8ae7-63df05817bb0` 的 Win7 整包运行结果为 `DEV_CHANNEL PASS`。2026-11-29 09:34:30～09:34:45 UTC，在 `DCCS-CHAIZL-PC` 的 Win7 SP1 x64 普通 `agent` Session 1、Medium 令牌下执行。运行前逐项核对隔离副本的 4,857 个清单文件。产品 Electron 22.3.27 开窗、渲染并正常退出。启动报告的 9 个文件摘要与包内清单一致，运行目录和便携数据目录与本次运行一致。
 - PDF 消费者完成 5 次包内 D-013 / PDFium 调用，覆盖中文路径、多页和表格提取、数值差异、SQLite 全文检索与扫描件拒绝。办公消费者完成 7 个作业，便携 CPython、BusyBox、SQLite、XLS 及 Excel 对账撤销均为 `PASS`。办公夹具输出中的 Win10 字样是沿用的模式标签，本次系统版本和令牌以 Win7 控制器及任务身份报告为准。
 - 回收 12 件原始证据，逐件核对大小及 SHA-256，位于 `outputs/win7-dev/a9-78/5bdb5846/`。收尾回读显示本轮任务、进程及测试目录均为零，锁为空闲。原 Alpha.10 的四个进程 PID 与预检一致。正式门 A/B、发布与性能预算 [#1～#12](../PERFORMANCE_BUDGET.md) 仍为 `NOT_PERFORMED`。
+
+### ASAR 校验修复复核与复验
+
+- AGY Gemini 4 Hydrogen xhigh 独立只读复核为 `PASS`，P0、P1、P2 均为零。复核绑定基线 `0e19bf46…`、原 ZIP `33a2ff6b…` 和修复后控制器 `33f61c03…`。控制器改用 `original-fs` 读取普通文件，保留路径、文件类型、大小及 SHA-256 校验。复核确认 Win7 重试材料嵌入了相同的控制器字节。
+- 复核完成后，在开发机 Electron 22.3.27 / Node 16.17.1 上执行同一份 ZIP 的三组对照。旧控制器复现同位置断言失败，修复后控制器通过 4,857 项物理文件校验。将临时解包副本中的 `default_app.asar` 末字节翻转一位后，文件长度不变，SHA-256 校验准确拒绝。测试临时目录已清理。
+- 开发机复验上一窗口 Win7 运行 `5bdb5846…` 的 12 件回收文件、控制器及 ZIP 摘要绑定和收尾状态，全部通过。两份验证报告位于 `outputs/a9-78/win7-dev2-20261129/asar-review/`。复核后的新一轮 Win7 实机运行和正式门 A/B 为 `NOT_PERFORMED`。
