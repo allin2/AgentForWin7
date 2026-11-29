@@ -321,6 +321,32 @@ try {
     [`class C { static { await ${regexThenRef} } }\n`, 1],
   ];
   const fifthRoundBuiltJs = [`class C { static { await ${pathLikeRegex} } }\n`];
+  // Sixth-round review (P2-1..P2-3 and edge items): `<`/`<=`/`<<` after an `as` type, chained assertions
+  // after `f<T>` or `as void`, generic function types across a line break, declarations after `as void`.
+  const sixthRoundBlocked = [
+    ...['<=', '<', '<<'].map((cmp) => [`declare const x: number;\nconst r = x as number ${cmp} ${grouped};\n`, 2]),
+    [`declare const x: number;\nconst r = x satisfies number <= ${grouped};\n`, 2],
+    [`declare const x: number;\nconst r = x as number < 10\nconst s = ${grouped};\n`, 3],
+    [`declare const x: number;\nconst r = x as abstract new () => { a: number } < ${grouped};\n`, 2],
+    // A syntax error (TypeScript opens type arguments at `Foo <`) still reports the next line.
+    [`declare const x: number;\nconst r = x as Foo < 10\nconst s = ${grouped};\n`, 3],
+    [`const r = f<[number, ...string[]]> as () => { a: number } ${division};\n`, 1],
+    [`const r = f<number> satisfies () => { a: number } ${division};\n`, 1],
+    [`const z = x as () => void as () => { a: number } ${division};\n`, 1],
+    [`const z = x as void satisfies { a: number } ${division};\n`, 1],
+    [`const z = x as <T>\n() => { a: number } ${division};\n`, 2],
+    [`const z = x as new <T>\n() => { a: number } ${division};\n`, 2],
+    [`const z = x as abstract new <T>\n() => { a: number } ${division};\n`, 2],
+    [`const z = x satisfies <T extends Foo>\n() => { a: number } ${division};\n`, 2],
+    [`const z = x as void\nclass C { m() {} }\n${regexThenRef}\n`, 3],
+  ];
+  const sixthRoundBuilt = [
+    `declare const x: number, s: string;\nconst z = x as number < B >\n${pathLikeRegex}\nexport {};\n`,
+    `declare const x: number, s: string;\nconst z = x as void\nclass C { m() {} }\n${pathLikeRegex}\nexport {};\n`,
+    `declare const a: number, x: number, readonly: number, s: string;\nconst z = a < (x + readonly) > ${pathLikeRegex}\nexport {};\n`,
+  ];
+  const sixthRoundBlockedJs = [[`const f = async <const T,>(x) => await ${regexThenRef}\n`, 1]];
+  const sixthRoundBuiltJs = [`const f = async <const T,>(x) => await ${pathLikeRegex}\n`];
 
   const commentOnly = verify("// const old = require('../../state/dist');\n/* import { x } from '../../state/dist'; */\nexport {};\n");
   assert.equal(commentOnly.status, 0, commentOnly.stderr);
@@ -344,6 +370,8 @@ try {
     ...fourthRoundBlocked,
     // Fifth-round review: multi-line `as` types, stale async parameter lists, `<...>` arrows, type syntax, static blocks.
     ...fifthRoundBlocked,
+    // Sixth-round review: comparisons after `as` types, chained assertions, `<T>\n() =>`, declarations after `as void`.
+    ...sixthRoundBlocked,
   ]) {
     const blocked = verify(source);
     assert.equal(blocked.status, 1, source);
@@ -356,7 +384,7 @@ try {
   for (const source of ["if (process.env.X) /'..\\/..\\/state\\/dist'/.test('');\nexport {};\n",
     "while (Date.now() < 0) /'..\\/..\\/state\\/dist'/.test('');\nexport {};\n",
     'const tag = (s: TemplateStringsArray) => s.raw;\nexport const t = [tag`\\unicode`, tag`\\x1`, tag`\\u{110000}`];\n',
-    ...thirdRoundBuilt, ...fourthRoundBuilt, ...fifthRoundBuilt]) {
+    ...thirdRoundBuilt, ...fourthRoundBuilt, ...fifthRoundBuilt, ...sixthRoundBuilt]) {
     const built = verify(source);
     assert.equal(built.status, 0, `${source}\n${built.stderr}`);
     assert.equal(built.built, true);
@@ -364,13 +392,13 @@ try {
   // .cts/.mts sources compile (to .cjs/.mjs) under runner's tsconfig, so they are production code.
   writeFileSync(join(fixture, 'src/runner/tests/x.test.ts'), 'export {};\n');
   const jsTest = 'src/runner/tests/y.test.js';
-  for (const [source, line] of fifthRoundBlockedJs) {
+  for (const [source, line] of [...fifthRoundBlockedJs, ...sixthRoundBlockedJs]) {
     const blocked = verify(source, jsTest);
     assert.equal(blocked.status, 1, source);
     assert.equal(blocked.built, false, `build ran before the guard failed: ${source}`);
     assert.ok(blocked.stderr.includes(`build-closure ${jsTest}:${line} -> src/state/dist`), blocked.stderr);
   }
-  for (const source of fifthRoundBuiltJs) {
+  for (const source of [...fifthRoundBuiltJs, ...sixthRoundBuiltJs]) {
     const built = verify(source, jsTest);
     assert.equal(built.status, 0, `${source}\n${built.stderr}`);
     assert.equal(built.built, true);
@@ -398,3 +426,4 @@ console.log('PASS: real scanner blocks ./, \\, .., import(), export-from, postfi
 console.log('PASS: real scanner follows object/ternary/case/label nesting, contextual of/await/yield, private names and semicolon-free declarations/jumps (third-round counterexamples)');
 console.log('PASS: real scanner follows type ASI, class heritage, async generic/optional/parenthesized-return contexts, concise-body ASI, bodyless signatures, as/satisfies and conditional type arguments (fourth-round counterexamples)');
 console.log('PASS: real scanner follows multi-line as/satisfies types, per-arrow async parameter lists, arrows inside type parameters, abstract/generic function types, rest/template/negative/mapped type arguments and class static blocks in .ts and .js (fifth-round counterexamples)');
+console.log('PASS: real scanner follows comparisons after as/satisfies types, chained assertions after f<T> and as void, generic function types across line breaks, declarations after as void and JS async <const T,> (sixth-round counterexamples)');

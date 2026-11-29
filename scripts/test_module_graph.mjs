@@ -409,6 +409,61 @@ const fifthRoundCases = [
 for (const [source, typescript, values] of fifthRoundCases) {
   assert.deepEqual(extractPathLiterals(source, { typescript }).map(({ value }) => value), values, source);
 }
+// Sixth-round review (Gemini 4 Hydrogen xhigh): `<`/`<=`/`<<` after an `as` type, chained assertions
+// after `f<T>` or `as void`, generic function types across a line break, and edge items.
+// `[source, typescript, values]`; values are TypeScript createSourceFile's (no syntax errors).
+const sixthRoundCases = [
+  // P2-1: `<=` never, and `<`/`<<` only after a name that takes type arguments, continue an `as` type.
+  [`const r = x as number <= (${div});`, true, ['../../c/dist']],
+  [`const r = x as number < (${div});`, true, ['../../c/dist']],
+  [`const r = x as number << (${div});`, true, ['../../c/dist']],
+  [`const r = x satisfies number <= (${div});`, true, ['../../c/dist']],
+  [`const r = x as number < 10\nconst s = (${div});`, true, ['../../c/dist']],
+  [`const r = x as number < 10\n(${div});`, true, ['../../c/dist']],
+  [`const z = x as number < B >\n${reRef}`, true, []],
+  [`const z = x as number < B > ${reRef}`, true, []],
+  [`const r = x as abstract new () => { a: number } < (${div});`, true, ['../../c/dist']],
+  [`const r = x as void < (${div});`, true, ['../../c/dist']],
+  [`const r = x as this < (${div});`, true, ['../../c/dist']],
+  [`const r = x as Foo <= (${div});`, true, ['../../c/dist']],
+  [`const r = x as A.B <= 10\nconst s = (${div});`, true, ['../../c/dist']],
+  [`const r = x as typeof y << (${div});`, true, ['../../c/dist']],
+  [`const r = x as A<B> < (${div});`, true, ['../../c/dist']],
+  [`const r = x as Foo<<T>() => T> ${D};`, true, ['../../c/dist']],
+  [`const r = x as A.B<C> ${D};`, true, ['../../c/dist']],
+  // P2-2: type arguments `f<T>` and an ended `as void` / function type end the operand of a chained `as`/`satisfies`.
+  [`const r = f<[number, ...string[]]> as () => { a: number } ${D};`, true, ['../../c/dist']],
+  [`const r = f<number> satisfies () => { a: number } ${D};`, true, ['../../c/dist']],
+  [`const z = x as () => void as () => { a: number } ${D};`, true, ['../../c/dist']],
+  [`const z = x as void satisfies { a: number } ${D};`, true, ['../../c/dist']],
+  [`const z = x as any as () => { a: number } ${D};`, true, ['../../c/dist']],
+  [`const z = x as unknown satisfies { a: number } ${D};`, true, ['../../c/dist']],
+  [`const z = f<T>() as () => { a: number } ${D};`, true, ['../../c/dist']],
+  [`const z = f<T> as const;\n${reRef}`, true, []],
+  [`const z = (f<T> as const, ${div});`, true, ['../../c/dist']],
+  // P2-3: the `(` after the type parameters of a function type continues the type across a line break.
+  [`const z = x as <T>\n() => { a: number } ${D};`, true, ['../../c/dist']],
+  [`const z = x as new <T>\n() => { a: number } ${D};`, true, ['../../c/dist']],
+  [`const z = x as abstract new <T>\n() => { a: number } ${D};`, true, ['../../c/dist']],
+  [`const z = x satisfies <T>\n() => { a: number } ${D};`, true, ['../../c/dist']],
+  [`const z = x as <T extends Foo>\n() => { a: number } ${D};`, true, ['../../c/dist']],
+  [`const z = x as A<T>\n(${div});`, true, ['../../c/dist']],
+  // Edge items: mapped modifiers only inside `{ ... }`; `class`/`function` after `as void` and ASI declare; JS `async <const T,>(`.
+  [`const z = a < (x + readonly) > ${reRef}`, true, []],
+  [`const z = a < (x + readonly) > ${reThen}`, true, ['../../c/dist']],
+  [`const z = x as void\nclass C { m() {} }\n${reRef}`, true, []],
+  [`const z = x as void\nclass C { m() {} }\n${reThen}`, true, ['../../c/dist']],
+  [`const z = x as void\nfunction h() {}\n${reThen}`, true, ['../../c/dist']],
+  [`const f = async <const T,>(x) => await ${reThen}`, false, ['../../c/dist']],
+  [`const f = async <const T,>(x) => await ${reRef}`, false, []],
+  [`const f = async <const T>(x) => await ${reThen}`, true, ['../../c/dist']],
+];
+for (const [source, typescript, values] of sixthRoundCases) {
+  assert.deepEqual(extractPathLiterals(source, { typescript }).map(({ value }) => value), values, source);
+}
+// A syntax error (`x as Foo < 10` opens type arguments in TypeScript) does not let `<` swallow the next line.
+assert.deepEqual(extractPathLiterals(`const r = x as Foo < 10\nconst s = (${div});`, { typescript: true }).map(({ value }) => value),
+  ['../../c/dist']);
 // Tagged templates keep the raw quasi (String.raw), so a backslash path is still checked.
 assert.deepEqual(extractPathLiterals('const p = String.raw`..\\..\\c\\dist`;'),
   [{ value: '....cdist', raw: '..\\..\\c\\dist', line: 1, kind: 'path' }]);
@@ -419,7 +474,8 @@ assert.deepEqual(extractPathLiterals(`a;\r\nb;\rc;\n${ref}`).map(({ line }) => l
 let seed = 7;
 const alphabet = ['/', '\\', '`', '${', '}', '{', '(', ')', "'", '"', '!', '++', 'x', 'if', '\n', '\r', LS, '*', 'u{', '1', ' ',
   '?', ':', '=>', '=', ',', ';', '[', ']', '<', '>', '#x', '.', 'async ', 'function ', 'class ', 'type ', 'case ', 'of ', 'for ', 'await ', 'yield ', 'export ',
-  'as ', 'satisfies ', 'extends ', 'implements ', 'declare ', 'void ', 'let x: ', 'static ', 'abstract ', '-', '...', '||', '\n?', '\n:'];
+  'as ', 'satisfies ', 'extends ', 'implements ', 'declare ', 'void ', 'let x: ', 'static ', 'abstract ', '-', '...', '||', '\n?', '\n:',
+  '<=', '<<', 'number ', 'const ', 'new ', '+'];
 for (let round = 0; round < 3000; round++) {
   let text = '';
   for (let length = 0; length < 24; length++) { seed = (seed * 1103515245 + 12345) % 2147483648; text += alphabet[seed % alphabet.length]; }
@@ -429,6 +485,7 @@ console.log('PASS: lexer separates regex from division after postfix ++/--, non-
 console.log('PASS: lexer follows object/ternary/case/label nesting, contextual of/await/yield, private names and semicolon-free declarations and jumps like TypeScript');
 console.log('PASS: lexer follows type ASI, class heritage bodies, async generic/optional/parenthesized-return contexts, concise-body ASI, bodyless signatures, as/satisfies types and conditional type arguments like TypeScript (fourth-round counterexamples)');
 console.log('PASS: lexer follows multi-line as/satisfies types, per-arrow async parameter lists, arrows inside type parameters and ternaries, abstract/generic function types, rest/template/negative/mapped type arguments and class static blocks like TypeScript (fifth-round counterexamples)');
+console.log('PASS: lexer follows comparisons and shifts after as/satisfies types, chained assertions after f<T> and as void, generic function types across line breaks, mapped modifiers, declarations after as void and JS async <const T,> like TypeScript (sixth-round counterexamples)');
 
 // Fixture tree: a -> b; c unrelated; shell is the composition root.
 const fixture = mkdtempSync(join(tmpdir(), 'module-graph-'));
