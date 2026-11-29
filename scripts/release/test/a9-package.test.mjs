@@ -1746,7 +1746,7 @@ test('WIN7-36 build rejects stale W35 candidate-scoped errors after driver deriv
 
 test('WIN7-37 carries A9-19 on the immutable WIN7-36 with a 21-case current-candidate closure', () => {
   const root = tempRoot('a9-win37-candidate-');
-  const sourceRepositoryRoot = cleanSourceFixture(root);
+  const sourceRepositoryRoot = cleanSourceFixture(root, 'dd6cb1a9aeebb366478e155267996ea03653667b');
   const inputs = fixture(root, sourceRepositoryRoot, 'win37');
   const built = buildA9ProductCandidate({ repositoryRoot: sourceRepositoryRoot, ...inputs, outputRoot: path.join(root, 'out') });
   const stage = built.stage;

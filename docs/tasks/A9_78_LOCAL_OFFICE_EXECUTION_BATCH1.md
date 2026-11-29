@@ -36,7 +36,7 @@ Win7-Validation: NOT_PERFORMED
 
 便携执行回归检查包内固定路径、锁定 SHA-256 与参数模板三者同时匹配。反例覆盖路径偏转、替换映像、冒用显式 Shell、旧协议、后台请求和取消前状态。无有效准入 helper 的启动不能派发便携进程。旧 Shell 请求作为健康对照。
 
-## 开发机接续点
+## 开发机接续点（装配前）
 
 这些结果绑定本任务分支、基线 `f2ee0f7a…` 和同次提交中的源码。ADR-0369～ADR-0374 的编号已与 `origin/main`、`release/a9-alpha11`、`dev/a9-turn-steering` 的本地对象核对。
 
@@ -90,4 +90,8 @@ Win7-Validation: NOT_PERFORMED
 
 ### 开发包装配
 
-从干净的 `140fb684…` 接续。在独立开发包 Profile 中锁定已复核 helper、办公清单与产品 Python 脚本，复用历史锁定 Electron 和 SQLite 工件。验证不变量是实际包内加载器接受准确生产者输出，文件失配即拒绝，旧包继续使用其原启动合同。Win7 实机与正式门 A/B 保持 `NOT_PERFORMED`。
+- 开发机在干净源码 `547dc7d14864a30575f49b537eddbb509c12fdae` 上用 `npm run package:win7` 装配 `Win7CodingAgent-0.3.0-a9.78.dev.1-win7-x64.zip`。ZIP SHA-256 为 `d8b31e369c61b38c55b3edcd93e1211b20d6d0927ec98013bfcda0121c814091`，清单 SHA-256 为 `066a8342090e0cdb7e8aab61bc6f6ef99ddd662595c4c5fa2d57ae8c0deb97b7`。开发包完整性为 `PASS`，包和证据位于 `outputs/a9-78/developer-package-547dc7d1/`。
+- [开发包输入锁](../../release/win7-product-v3/a9-78-dev-input-lock.json) 绑定 Win10 已复核回包 A 的原字节、双构建证据、办公清单和内置 Excel 脚本。复用按 SHA-256 校验的 Electron 22.3.27 和 D-014 SQLite 3.43.1。ZIP 内含 258 个办公文件，以及 Python、三个锁定 wheel、BusyBox 许可证和对应源码。冻结 r2 套件复验仍为 `KIT_BYTES_VERIFIED`。
+- 对 ZIP 与 sidecar 独立复算，核验 4,836 个 payload 文件。从这份 ZIP 在系统临时目录另行解包。真实 Electron 22.3.27 / Node 16.17.1 / ABI 110 读取包内启动描述符、Office 模块和工作区实现，使用包内 wheel 与对账脚本、macOS Python 及 ABI 110 SQLite 完成 XLS 检索及刷新、混合格式精确对账、审批和保存点撤销。7 个办公作业目录与解包夹具已清理。归档身份错配、Electron 文件摘要错配、重复清单记录与 `python38._pth` 篡改均被拒绝。Shell 启动/兼容回归 63 项通过。
+- 首轮发布回归报 8 项历史夹具不匹配。Alpha.4～Alpha.10 用例把 A9-78 当前 helper 源码与旧锁比较，改用源码 `7e45ee5c…` 和历史注册表后 17 项通过。WIN7-37 闭包用例在当前产品源码中查找历史模型预览表达式，改用任务书记录的 `dd6cb1a…` 后定向通过。两处修正各自使用系统临时目录和真实核验或构建入口。首败和定向复验记录与开发 ZIP 同目录。
+- Win10 已确认原生 helper 双构建和冒烟。此 ZIP 的 Windows 产品启动和包内调用、Win7 SP1 x64 实机及性能项 [#1～#12](../PERFORMANCE_BUDGET.md)、门 A/B 为 `NOT_PERFORMED`。PDFium 静态工件及 PDF 路径仍待独立准入。
