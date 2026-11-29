@@ -9,7 +9,7 @@ Phase-Gate: A9_78_IMPLEMENTATION_AUTHORIZED
 Win7-Validation: NOT_PERFORMED
 ```
 
-负责人于 2026-11-28 批准[两批方案](../plans/A9_OFFICE_AND_WIN7_EXECUTION_OPTIMIZATION.md)，要求 Codex 6.2 Sol 在独立工作树开发。授权当前分支本地实现、开发机验证与本地提交。Win7 连接、正式门 A/B、推送与发布为 `NOT_PERFORMED`。
+负责人于 2026-11-28 批准[两批方案](../plans/A9_OFFICE_AND_WIN7_EXECUTION_OPTIMIZATION.md)，要求 Codex 6.2 Sol 在独立工作树开发。初始授权覆盖本地实现、开发机验证与本地提交。后续获准的 Win7 开发验证记录见本文末节。正式门 A/B、推送与发布为 `NOT_PERFORMED`。
 
 ## 范围与验收
 
@@ -32,7 +32,7 @@ Win7-Validation: NOT_PERFORMED
 
 先构建依赖，再跑 Core、Workspace、Runner、State、Shell 的受影响定向测试和 Electron 22 / Node 16 的真实消费者。新增临时夹具在系统临时目录内创建，使用清理钩子。完成文档和 Git 差异检查。
 
-路径身份、权限、完整性、持久化与进程清理任一失配时，停止依赖动作。基于开发机结果记录实际通过项。Win7 SP1 x64 的实际兼容性、内网模型生成、性能预算 [#1～#12](../PERFORMANCE_BUDGET.md) 和正式门均为 `NOT_PERFORMED`。
+路径身份、权限、完整性、持久化与进程清理任一失配时，停止依赖动作。各阶段按实际环境记录通过项。Win7 SP1 x64 正式兼容性验收、内网模型生成、性能预算 [#1～#12](../PERFORMANCE_BUDGET.md) 和正式门均为 `NOT_PERFORMED`。
 
 便携执行回归检查包内固定路径、锁定 SHA-256 与参数模板三者同时匹配。反例覆盖路径偏转、替换映像、冒用显式 Shell、旧协议、后台请求和取消前状态。无有效准入 helper 的启动不能派发便携进程。旧 Shell 请求作为健康对照。
 
@@ -171,3 +171,12 @@ Win7-Validation: NOT_PERFORMED
 - 负责人于 2026-11-29 批准当前工作树的一次 30 分钟开发验证。2026-11-29 09:07～09:10 UTC 从局域网以既有主机键连接 `192.168.1.4`。Win7 `DCCS-CHAIZL-PC` 的 SP1 x64 build 7601、管理账户和普通 `agent` 活动控制台 Session 1 通过只读身份检查。管理端 PowerShell 为 5.1.14409.1018。系统目录可见 `ucrtbase.dll` 和 UCRT runtime API-set。包内 Python 实际加载仍为 `NOT_PERFORMED`。
 - `C:\A9-DEV\` 占用 33,298,788,191 字节，系统盘可用 848,061,919,232 字节。开发根超过默认 20 GB 上限。闲置锁仍归属 `a976-rehearsal`，时间戳为 `2026-11-28T13:47:02.7811530Z`。通道任务为零，无解包活动标记。既有 Alpha.10 包的四个 Electron 进程正常列出。原始状态及独立会话、锁回读位于 `outputs/win7-dev/actions/`。
 - 本次装配估算新增 1,076,946,543 字节，含原 ZIP、解包、隔离副本、桌面启动器及测试余量。待负责人批准本次 35 GB 限额和上述闲置锁交接。预检阶段在 Win7 仅读取状态。ZIP 上传、任务派发、实机冒烟和正式门 A/B 为 `NOT_PERFORMED`。
+
+### Win7 dev.2 整包开发验证
+
+- 负责人批准本次 35 GB 限额和上述闲置锁交接。运行 `c0b78688-8d49-440e-9dd0-16bafe9eafce` 使用持有者 `a978-c0b78688`，写入窗口截至 2026-11-29 09:37:00 UTC。一次性通道绑定原闲置锁的持有者和时间戳，复核活动控制台、任务和解包标记后完成交接。时间和容量仅对本次运行生效。
+- Win7 收到并复核 dev.2 原 ZIP 的 129,577,002 字节及完整 SHA-256 `33a2ff6b7356cad72eda27e4bee883bf8ccff6163fdbf7ef10a22900a611840a`。开发通道解包并检查 4,858 个文件，返回目录 `C:\A9-DEV\cand\33a2ff6b7356cad7\expanded`。本次执行材料及记录在 `outputs/a9-78/win7-dev2-20261129/`。
+- 首次派发在 Win7 普通用户 Session 1 验证了 Electron 22.3.27 的 Node 入口和 Medium 令牌。测试夹具在产品开窗前因物理文件检查失败，原报告保存在 `outputs/win7-dev/runs/c0b78688-office/`。开发机同版 Electron 复现普通 `fs` 将 `default_app.asar` 报告为目录，而 `original-fs` 读得普通文件及真实大小。首轮临时目录、任务和进程已清理。随后以 `original-fs` 在新运行目录重试夹具，沿用原 ZIP。
+- `5bdb5846-8e2b-439d-8ae7-63df05817bb0` 的 Win7 整包运行结果为 `DEV_CHANNEL PASS`。2026-11-29 09:34:30～09:34:45 UTC，在 `DCCS-CHAIZL-PC` 的 Win7 SP1 x64 普通 `agent` Session 1、Medium 令牌下执行。运行前逐项核对隔离副本的 4,857 个清单文件。产品 Electron 22.3.27 开窗、渲染并正常退出。启动报告的 9 个文件摘要与包内清单一致，运行目录和便携数据目录与本次运行一致。
+- PDF 消费者完成 5 次包内 D-013 / PDFium 调用，覆盖中文路径、多页和表格提取、数值差异、SQLite 全文检索与扫描件拒绝。办公消费者完成 7 个作业，便携 CPython、BusyBox、SQLite、XLS 及 Excel 对账撤销均为 `PASS`。办公夹具输出中的 Win10 字样是沿用的模式标签，本次系统版本和令牌以 Win7 控制器及任务身份报告为准。
+- 回收 12 件原始证据，逐件核对大小及 SHA-256，位于 `outputs/win7-dev/a9-78/5bdb5846/`。收尾回读显示本轮任务、进程及测试目录均为零，锁为空闲。原 Alpha.10 的四个进程 PID 与预检一致。正式门 A/B、发布与性能预算 [#1～#12](../PERFORMANCE_BUDGET.md) 仍为 `NOT_PERFORMED`。
