@@ -222,6 +222,12 @@ static void TestParseJsonConfig() {
         "\"schemaVersion\":3", "\"schemaVersion\":2"), "current-user-v2", "current-user-v1");
     CHECK(!ParseJsonConfig(v2Office, &office, &error));
     CHECK(error == "packaged program requires protocol v3");
+    const auto pdf = replaced(replaced(python, "\"shellKind\":\"python\"", "\"shellKind\":\"pdf\""),
+        "\"stderr\":\"cp936\"", "\"stderr\":\"utf-8\"");
+    CHECK(ParseJsonConfig(pdf, &office, &error));
+    CHECK(office.envOverlay.empty());
+    CHECK(!ParseJsonConfig(replaced(pdf, "\"stdout\":\"utf-8\"", "\"stdout\":\"cp936\""), &office, &error));
+    CHECK(error == "packaged PDF requires UTF-8 output");
 
     // v2 is exact and fail-closed: downgrade spelling, unknown fields,
     // duplicate fields, deadline coercion and secret/control env are rejected.
@@ -430,6 +436,15 @@ static void TestWhitelist() {
         L"busybox", office, busyboxPin) == TrustedShellDecision::Allow);
     CHECK(CheckPackagedOfficeHost(busybox, {L"sh", L"-c", L"echo ok && pwd"}, L"echo ok && pwd",
         L"busybox", office, busyboxPin) == TrustedShellDecision::RejectArgv);
+
+    const std::wstring pdf = office + L"\\pdf\\a9_pdf_text.exe";
+    const std::wstring pdfPin = L"2cedac87c936c5790f53a474f13d3282ca1e6014858cff71d6a8b85faf23a3be";
+    const std::vector<std::wstring> pdfArgs{L"--text-v1"};
+    CHECK(CheckPackagedOfficeHost(pdf, pdfArgs, L"--text-v1", L"pdf", office, pdfPin) == TrustedShellDecision::Allow);
+    CHECK(CheckPackagedOfficeHost(pdf, {L"--text-v1", L"other.pdf"}, L"--text-v1", L"pdf", office, pdfPin) == TrustedShellDecision::RejectArgv);
+    CHECK(CheckPackagedOfficeHost(pdf, pdfArgs, L"other.pdf", L"pdf", office, pdfPin) == TrustedShellDecision::RejectArgv);
+    CHECK(CheckPackagedOfficeHost(pdf, pdfArgs, L"--text-v1", L"pdf", office, pythonPin) == TrustedShellDecision::RejectBinding);
+    CHECK(CheckPackagedOfficeHost(python, pdfArgs, L"--text-v1", L"pdf", office, pdfPin) == TrustedShellDecision::RejectExecutable);
 }
 
 static void TestPathShape() {

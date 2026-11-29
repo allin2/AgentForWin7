@@ -35,7 +35,7 @@ export interface NativeHelperRequestV2 {
   idleTimeoutMs?: number;
 }
 
-export type PackagedOfficeProgram = 'python' | 'busybox';
+export type PackagedOfficeProgram = 'python' | 'busybox' | 'pdf';
 
 export interface NativeHelperRequestV3 extends Omit<NativeHelperRequestV2, 'schemaVersion' | 'profileId' | 'shellKind' | 'shellSource'> {
   schemaVersion: 3;

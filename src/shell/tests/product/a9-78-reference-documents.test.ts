@@ -12,14 +12,16 @@ function readData(result: { data: string }): any[] {
   return JSON.parse(result.data.split('\n')[1]);
 }
 
-async function withWorkspace(run: (fixture: { root: string; index: string; service: any }) => Promise<void>) {
+async function withWorkspace(run: (fixture: { root: string; index: string; service: any }) => Promise<void>,
+  executePdf?: (cwd: string, signal: AbortSignal) => Promise<unknown>) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'a9-78-ref-')));
   const dataRoot = path.join(root, 'data');
   const work = path.join(root, 'work');
   fs.mkdirSync(dataRoot);
   fs.mkdirSync(work);
   const index = path.join(dataRoot, 'a9-document-index-' + 'a'.repeat(64) + '.sqlite');
-  const service = createOfficeService({ workspaceRoot: work, workspace, containsSensitiveData: (text: string) => text.includes('private-marker'),
+  const service = createOfficeService({ workspaceRoot: work, workspace, executePdf,
+    containsSensitiveData: (text: string) => text.includes('private-marker'),
     documentIndex: () => ({ dataRoot, file: index, sqliteModule: require.resolve('better-sqlite3') }) });
   try { await run({ root: work, index, service }); }
   finally {
@@ -55,6 +57,50 @@ it('extracts current DOCX, XLSX and EML fragments with source identities and loc
       { location: { kind: 'mail_body', line: 1 }, cleanText: '资料来信' },
     ]);
   });
+});
+
+it('uses one fixed PDF snapshot for extraction, comparison and index refresh, and cleans it on rejection', async () => {
+  const calls: string[] = [];
+  const executePdf = async (cwd: string) => {
+    calls.push(cwd);
+    expect(fs.readdirSync(cwd)).toEqual(['input.pdf']);
+    const content = fs.readFileSync(path.join(cwd, 'input.pdf'), 'utf8');
+    if (content === 'scanned') {
+      return { status: 'exited', exitCode: 6, stdout: '', stderr: 'A9_PDF_SCANNED_UNSUPPORTED\r\n', processTreeReaped: true };
+    }
+    return { status: 'exited', exitCode: 0, stderr: '', processTreeReaped: true,
+      stdout: JSON.stringify({ schemaVersion: 1, pages: [{ page: 1, text: '' }, { page: 2, text: '采购合计\t' + content }] }) };
+  };
+  await withWorkspace(async ({ root, service }) => {
+    fs.writeFileSync(path.join(root, '原 稿.pdf'), '19.00');
+    fs.writeFileSync(path.join(root, '修 订.pdf'), '19.01');
+    const result = await service.extractDocument({ path: '原 稿.pdf' });
+    expect(result.fileSha256).toBe(crypto.createHash('sha256').update('19.00').digest('hex'));
+    expect(readData(result)).toMatchObject([{ location: { kind: 'page_line', page: 2, line: 1 },
+      cleanText: '采购合计\t19.00', tables: [['采购合计', '19.00']] }]);
+    const diff = await service.diffDocuments({ left: '原 稿.pdf', right: '修 订.pdf' });
+    expect(readData(diff)).toMatchObject([{ left: { location: { page: 2 } }, right: { location: { page: 2 } },
+      numericLiterals: { before: ['19.00'], after: ['19.01'] } }]);
+    const search = () => service.searchDocuments({ paths: ['原 稿.pdf'], query: '采购' });
+    expect(readData(await search())).toMatchObject([{ path: '原 稿.pdf', location: { page: 2 }, cleanText: '采购合计\t19.00' }]);
+    expect((await search()).refreshedFiles).toBe(0);
+    expect(calls).toHaveLength(4);
+    fs.writeFileSync(path.join(root, '原 稿.pdf'), 'scanned');
+    await expect(search()).rejects.toMatchObject({ code: 'A9_PDF_SCANNED_UNSUPPORTED' });
+    expect(calls).toHaveLength(5);
+    expect(calls.every(dir => !fs.existsSync(dir))).toBe(true);
+  }, executePdf);
+});
+
+it('stops PDF projection and blocks another native launch when cleanup cannot be confirmed', async () => {
+  let calls = 0;
+  await withWorkspace(async ({ root, service }) => {
+    fs.writeFileSync(path.join(root, '资料.pdf'), 'snapshot');
+    await expect(service.extractDocument({ path: '资料.pdf' })).rejects.toMatchObject({ residueRisk: true });
+    await expect(service.extractDocument({ path: '资料.pdf' }))
+      .rejects.toMatchObject({ code: 'A9_OFFICE_RUNTIME_CLEANUP_UNKNOWN' });
+    expect(calls).toBe(1);
+  }, async () => { calls++; return { status: 'failed', residueRisk: true }; });
 });
 
 it('tracks insertions and exact numeric changes across shifted lines and refuses stale source hashes', async () => {

@@ -11,15 +11,16 @@ function officeAvailable() {
   });
 }
 function createOfficeService({ workspaceRoot, workspace, workspaceService, containsSensitiveData, documentIndex,
-  executePython, timeoutMs = 15000, workerPath }) {
+  executePython, executePdf, timeoutMs = 15000, workerPath }) {
   let active = null;
-  let pythonJob = null;
+  let nativeJob = null;
+  let nativeCleanupUnknown = false;
   let indexActive = false;
   let closed = false;
   async function execute(input, signal) {
     if (closed) fail('A9_OFFICE_CLOSED');
     if (signal?.aborted) fail('A9_OFFICE_CANCELLED');
-    if (active || pythonJob) fail('A9_OFFICE_BUSY');
+    if (active || nativeJob) fail('A9_OFFICE_BUSY');
     const worker = new Worker(workerPath || path.join(__dirname, 'office-lite-worker.js'), {
       workerData: input, resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 16 }, env: {},
     });
@@ -68,6 +69,7 @@ function createOfficeService({ workspaceRoot, workspace, workspaceService, conta
     assertReferencePath(target);
     const kind = documentFormat(target);
     if (kind === 'xls' && !executePython) fail('A9_DOCUMENT_XLS_UNAVAILABLE');
+    if (kind === 'pdf' && !executePdf) fail('A9_DOCUMENT_PDF_UNAVAILABLE');
     const file = await workspace.readOfficeFile(workspaceRoot, target, signal, true);
     if (documentFormat(file.path) !== kind) fail('A9_DOCUMENT_FORMAT_MISMATCH');
     if (containsSensitiveData?.(file.path)) fail('A9_OFFICE_SENSITIVE_PATH');
@@ -76,7 +78,7 @@ function createOfficeService({ workspaceRoot, workspace, workspaceService, conta
   }
   async function searchDocuments(args, signal) {
     if (!documentIndex) fail('A9_DOCUMENT_INDEX_UNAVAILABLE');
-    if (indexActive || pythonJob) fail('A9_OFFICE_BUSY');
+    if (indexActive || nativeJob) fail('A9_OFFICE_BUSY');
     indexActive = true;
     try {
       const settings = documentIndex();
@@ -100,7 +102,7 @@ function createOfficeService({ workspaceRoot, workspace, workspaceService, conta
         const snapshot = await readDocumentSnapshot(target, fact.sha256, signal);
         if (snapshot.mtime !== fact.mtime || snapshot.bytes !== fact.bytes) fail('A9_DOCUMENT_INDEX_STALE');
         const parsed = documentFormat(snapshot.path) === 'xls' ? await parseXls(snapshot, signal, true)
-          : await execute({ action: 'parse_index', snapshots: [snapshot] }, signal);
+          : await execute({ action: 'parse_index', snapshots: [await prepareDocument(snapshot, signal, true)] }, signal);
         const serialized = JSON.stringify(parsed);
         if (containsSensitiveData?.(serialized)) fail('A9_DOCUMENT_INDEX_SENSITIVE_DATA');
         payloadBytes += Buffer.byteLength(serialized, 'utf8');
@@ -128,22 +130,31 @@ function createOfficeService({ workspaceRoot, workspace, workspaceService, conta
     return files;
   }
   async function runExclusive(signal, operation, ownsIndex = false) {
-    if (!executePython || closed) fail('A9_OFFICE_RUNTIME_UNAVAILABLE');
+    if (closed) fail('A9_OFFICE_RUNTIME_UNAVAILABLE');
+    if (nativeCleanupUnknown) fail('A9_OFFICE_RUNTIME_CLEANUP_UNKNOWN');
     if (signal?.aborted) fail('A9_OFFICE_CANCELLED');
-    if (pythonJob || active || (indexActive && !ownsIndex)) fail('A9_OFFICE_BUSY');
+    if (nativeJob || active || (indexActive && !ownsIndex)) fail('A9_OFFICE_BUSY');
     const controller = new AbortController();
     const abort = () => controller.abort();
     signal?.addEventListener('abort', abort, { once: true });
     const completion = Promise.resolve().then(() => operation(controller.signal));
-    pythonJob = { controller, completion };
+    nativeJob = { controller, completion };
     try { return await completion; }
-    finally { pythonJob = null; signal?.removeEventListener('abort', abort); }
+    catch (error) {
+      if (error?.residueRisk) nativeCleanupUnknown = true;
+      throw error;
+    } finally { nativeJob = null; signal?.removeEventListener('abort', abort); }
+  }
+  function prepareDocument(snapshot, signal, ownsIndex = false) {
+    if (documentFormat(snapshot.path) !== 'pdf') return snapshot;
+    return runExclusive(signal, jobSignal => require('./a9-office-pdf').extractPdfSnapshot(snapshot, executePdf, jobSignal), ownsIndex);
   }
   function parseXls(snapshot, signal, ownsIndex = false) {
     return runExclusive(signal, jobSignal => require('./a9-office-python').runExcelJob({ action: 'extract_xls',
       files: [{ snapshot, spec: {} }], signal: jobSignal, execute: executePython }), ownsIndex);
   }
   async function reconcileExcel(args, signal, publish) {
+    if (!executePython) fail('A9_OFFICE_RUNTIME_UNAVAILABLE');
     return runExclusive(signal, async jobSignal => {
       const files = await readWorkbooks(args.sources, jobSignal);
       const { runExcelJob } = require('./a9-office-python');
@@ -164,22 +175,27 @@ function createOfficeService({ workspaceRoot, workspace, workspaceService, conta
     read: (args, signal) => read('read', args, signal),
     searchDocuments,
     reconcileExcel,
-    runPython: (script, signal, execute) => runExclusive(signal, jobSignal => {
+    async runPython(script, signal, execute) {
+      if (!executePython) fail('A9_OFFICE_RUNTIME_UNAVAILABLE');
       const { withPythonScript } = require('./a9-office-python');
-      return withPythonScript(script, jobSignal, filename => execute(filename, jobSignal));
-    }),
+      return runExclusive(signal, jobSignal => withPythonScript(script, jobSignal, filename => execute(filename, jobSignal)));
+    },
     async extractDocument(args, signal) {
       const snapshot = await readDocumentSnapshot(args.path, args.fileSha256, signal);
       if (documentFormat(snapshot.path) === 'xls') {
         const { fragments, ...source } = await parseXls(snapshot, signal);
         return { ...source, ...pageData(fragments, args.start, args.limit) };
       }
-      return execute({ action: 'extract', snapshots: [snapshot], start: args.start, limit: args.limit }, signal);
+      return execute({ action: 'extract', snapshots: [await prepareDocument(snapshot, signal)], start: args.start, limit: args.limit }, signal);
     },
     async diffDocuments(args, signal) {
       const left = await readDocumentSnapshot(args.left, args.leftSha256, signal);
       const right = await readDocumentSnapshot(args.right, args.rightSha256, signal);
-      return execute({ action: 'diff', snapshots: [left, right], start: args.start, limit: args.limit }, signal);
+      if (![left, right].every(snapshot => ['docx', 'text', 'pdf'].includes(documentFormat(snapshot.path)))) {
+        fail('A9_DOCUMENT_DIFF_FORMAT_UNSUPPORTED');
+      }
+      const snapshots = [await prepareDocument(left, signal), await prepareDocument(right, signal)];
+      return execute({ action: 'diff', snapshots, start: args.start, limit: args.limit }, signal);
     },
     async writeCopy(args, turnId, signal) {
       if (closed) fail('A9_OFFICE_CLOSED');
@@ -210,7 +226,7 @@ function createOfficeService({ workspaceRoot, workspace, workspaceService, conta
     },
     async close() {
       closed = true;
-      if (pythonJob) { pythonJob.controller.abort(); await Promise.allSettled([pythonJob.completion]); }
+      if (nativeJob) { nativeJob.controller.abort(); await Promise.allSettled([nativeJob.completion]); }
       if (active) await active.terminate();
     },
   };

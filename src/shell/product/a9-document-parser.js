@@ -8,8 +8,7 @@ function fail(code) { throw Object.assign(new Error(code), { code }); }
 function documentFormat(target) {
   const ext = path.extname(target).toLowerCase();
   if (textExtensions.has(ext)) return 'text';
-  if (ext === '.pdf') fail('A9_DOCUMENT_PDF_UNAVAILABLE');
-  if (['.docx', '.xlsx', '.xls', '.eml'].includes(ext)) return ext.slice(1);
+  if (['.docx', '.xlsx', '.xls', '.eml', '.pdf'].includes(ext)) return ext.slice(1);
   fail('A9_DOCUMENT_FORMAT_UNSUPPORTED');
 }
 
@@ -39,9 +38,11 @@ const DocumentParserAdapter = Object.freeze({
   parse(snapshot) {
     const format = documentFormat(snapshot.path);
     if (format === 'xls') fail('A9_DOCUMENT_XLS_UNAVAILABLE');
-    const bytes = Buffer.from(snapshot.buffer);
+    const bytes = format === 'pdf' ? null : Buffer.from(snapshot.buffer);
     let warnings = [], fragments;
-    if (format === 'docx' || format === 'xlsx') {
+    if (format === 'pdf') {
+      fragments = require('./a9-office-pdf').pdfFragments(snapshot.pdfOutput);
+    } else if (format === 'docx' || format === 'xlsx') {
       const extracted = require('./office-lite-engine').extractOfficeUnits(bytes, format);
       warnings = extracted.warnings;
       if (format === 'docx') {
@@ -146,7 +147,7 @@ function processDocumentRequest(input) {
     const { fragments, ...source } = DocumentParserAdapter.parse(input.snapshots[0]);
     return { ...source, ...pageData(fragments, input.start, input.limit) };
   }
-  if (input.action !== 'diff' || !input.snapshots.every(snapshot => ['docx', 'text'].includes(documentFormat(snapshot.path)))) {
+  if (input.action !== 'diff' || !input.snapshots.every(snapshot => ['docx', 'text', 'pdf'].includes(documentFormat(snapshot.path)))) {
     fail('A9_DOCUMENT_DIFF_FORMAT_UNSUPPORTED');
   }
   const [left, right] = input.snapshots.map(snapshot => DocumentParserAdapter.parse(snapshot));

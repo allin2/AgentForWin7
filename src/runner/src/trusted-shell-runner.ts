@@ -96,7 +96,7 @@ export interface TrustedShellRunnerOptions {
   helperTransport?: HelperTransport;
   helperProtocolVersion?: 2 | 3;
   /** Host-only, populated from an admitted package. The helper repeats both checks. */
-  packagedOffice?: Readonly<Record<PackagedOfficeProgram, { path: string; sha256: string; version: string }>>;
+  packagedOffice?: Readonly<Partial<Record<PackagedOfficeProgram, { path: string; sha256: string; version: string }>>>;
   outputEncoding?: { stdout: OutputEncoding; stderr: OutputEncoding };
   /** 原始日志目录；默认 os.tmpdir()/win7-agent-shell-logs。 */
   logDir?: string;
@@ -175,7 +175,7 @@ export class TrustedShellRunner {
     maxOutputBytes: number,
     managed: boolean,
   ): NativeHelperRequestV2 {
-    if (shellMeta.kind === 'sh' || shellMeta.kind === 'python' || shellMeta.kind === 'busybox') {
+    if (shellMeta.kind !== 'cmd' && shellMeta.kind !== 'powershell' && shellMeta.kind !== 'bash') {
       throw new Error('D-013 v25 requires cmd, Windows PowerShell, or an explicitly configured bash host');
     }
     const envOverlay = validateTrustedShellEnvironmentOverlay(request.envOverlay ?? {}, this.options.getSensitiveValues?.());
@@ -225,10 +225,11 @@ export class TrustedShellRunner {
     }
     const cwd = request.cwd ?? process.cwd();
     const maxOutputBytes = request.maxOutputBytes ?? 65_536;
-    const argv = kind === 'python' ? ['-X', 'utf8', '-B', request.command] : ['ash', '-c', request.command];
-    const outputEncoding = kind === 'python'
-      ? { stdout: 'utf-8', stderr: 'utf-8' } as const
-      : { stdout: 'cp936', stderr: 'cp936' } as const;
+    const argv = kind === 'python' ? ['-X', 'utf8', '-B', request.command]
+      : kind === 'busybox' ? ['ash', '-c', request.command] : [request.command];
+    const outputEncoding = kind === 'busybox'
+      ? { stdout: 'cp936', stderr: 'cp936' } as const
+      : { stdout: 'utf-8', stderr: 'utf-8' } as const;
     const requestId = crypto.randomUUID();
     const outputLimit = Math.max(1024, Math.min(maxOutputBytes, 1024 * 1024));
     const deadline = request.timeoutMs === undefined ? { deadlineMode: 'none' as const }
@@ -636,14 +637,17 @@ export class TrustedShellRunner {
     const source = { stdout: 0, stderr: 0 };
     let outputSeq = 0;
     let paths: { stdout: string; stderr: string } | undefined;
-    try {
-      fs.mkdirSync(this.logDir, { recursive: true });
-      // Generated request IDs are UUIDs; never accept a user path as a log basename.
-      const logId = crypto.randomUUID();
-      paths = { stdout: path.join(this.logDir, `${logId}.stdout.log`), stderr: path.join(this.logDir, `${logId}.stderr.log`) };
-      fs.writeFileSync(paths.stdout, '', { encoding: 'utf8', flag: 'wx' });
-      fs.writeFileSync(paths.stderr, '', { encoding: 'utf8', flag: 'wx' });
-    } catch (_error) { return { ...mapHelperFailure('A9_OUTPUT_LOG_FAILED', 'protocol_error', true), durationMs: Date.now() - started, shell }; }
+    // PDF stdout is document data. Keep the bounded, redacted payload in memory.
+    if (shell.kind !== 'pdf') {
+      try {
+        fs.mkdirSync(this.logDir, { recursive: true });
+        // Generated request IDs are UUIDs; never accept a user path as a log basename.
+        const logId = crypto.randomUUID();
+        paths = { stdout: path.join(this.logDir, `${logId}.stdout.log`), stderr: path.join(this.logDir, `${logId}.stderr.log`) };
+        fs.writeFileSync(paths.stdout, '', { encoding: 'utf8', flag: 'wx' });
+        fs.writeFileSync(paths.stderr, '', { encoding: 'utf8', flag: 'wx' });
+      } catch (_error) { return { ...mapHelperFailure('A9_OUTPUT_LOG_FAILED', 'protocol_error', true), durationMs: Date.now() - started, shell }; }
+    }
     const publish = async (stream: 'stdout' | 'stderr', fragment: string, terminal = false) => {
       const warning = streams[stream].warning;
       if (warning) cut[stream] = true;
@@ -656,9 +660,11 @@ export class TrustedShellRunner {
         safe = new TextDecoder('utf-8', { fatal: false }).decode(Buffer.from(safe).subarray(0, room)).replace(/\uFFFD$/, ''); cut[stream] = true;
       }
       text[stream] += safe;
-      const logRoom = Math.max(0, this.maxLogBytes - logged[stream]);
-      const log = Buffer.from(safe).subarray(0, logRoom);
-      fs.appendFileSync(paths![stream], log); logged[stream] += log.length;
+      if (paths) {
+        const logRoom = Math.max(0, this.maxLogBytes - logged[stream]);
+        const log = Buffer.from(safe).subarray(0, logRoom);
+        fs.appendFileSync(paths[stream], log); logged[stream] += log.length;
+      }
       const pieces: string[] = [];
       let piece = ''; let bytes = 0;
       for (const character of safe) {

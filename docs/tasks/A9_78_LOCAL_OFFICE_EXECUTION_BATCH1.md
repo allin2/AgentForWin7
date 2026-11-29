@@ -123,3 +123,11 @@ Win7-Validation: NOT_PERFORMED
 - `a9_pdf_text.exe` 为 3,359,744 字节，SHA-256 `2cedac87c936c5790f53a474f13d3282ca1e6014858cff71d6a8b85faf23a3be`。Win10 `dumpbin` 和开发机对同一 EXE 的解析一致。PE32+ AMD64 控制台，OS 与子系统头版本均为 5.02。常规导入只有 `KERNEL32.dll` 和 `GDI32.dll`，延迟导入目录为空，无动态 CRT、PDFium DLL 或既有 D-017 检查列出的禁用 API 命中。
 - Win10 独立 CLI 提取为 `PASS`。真实 EXE 通过中文及空格路径、多页中文、表格列与数值的健康样例，以及扫描件、仅页码扫描件、损坏文件、超大文件、超页数和额外参数六个拒绝样例。原始回收文件 53 件按远端摘要复核，存于 `outputs/a9-78/win10-pdfium-r7`。七个一次性任务已禁用，实例数均为零，复查无本轮构建或冒烟临时目录残留。
 - 本轮证据覆盖 Win10 单次独立 CLI 构建、PE 导入与提取运行。第三方通知闭包、D-013 固定工件接入、产品装配与调用、Win7 SP1 x64 实机、性能项 [#1～#12](../PERFORMANCE_BUDGET.md) 和门 A/B 为 `NOT_PERFORMED`。
+
+- 后续 Win10 `a9pdf-r8` 复用已核验 Kit 与同一普通用户 Session 2，保留七份实际 Ninja 链接响应文件。常规复编的 EXE 与 r7 逐字节一致。附加 `/verbose` 诊断重链改变了链接产物字节，原入口按此判据退出，失败保留。诊断追踪补充说明链接器读取了 `libcmt.lib`、`libcpmt.lib`、`libvcruntime.lib` 和 `libucrt.lib` 的对象。未将诊断产物用于准入。任务已禁用，实例数为零，临时目录已移除。回收并校验 51 件原始文件于 `outputs/a9-78/win10-pdfium-r8`。
+- 基于 r8 常规复编响应文件和锁定源归档，生成 17 件候选第三方通知，包括嵌入字体和源文件内的许可证声明。通知清单 `notices-manifest.json` SHA-256 为 `e799bc0516dd56c675aba404a918cc04986f8181d9a08ee28704ec0bfa0d52d4`。保留精确静态 CRT 文件摘要与 PDFium EXE 绑定。产品重新装配和验证通知闭包为 `NOT_PERFORMED`。
+
+### PDF 资料消费源码
+
+- 更新 D-013 源码为 `1.4.3-d013-a9-78-office-pdf`，在 v3 Current User 前台协议中绑定 PDF 固定路径、r7/r8 EXE 哈希、唯一参数及 UTF-8。在现有资料服务中复用工作区文件快照、每工作区串行、取消和清理证明。按页行位置提取文字与列间隔，供现有差异和 SQLite FTS5 使用。已有开发 ZIP 的装配锁保持原样，未准入 PDF 时仍返回 `A9_DOCUMENT_PDF_UNAVAILABLE`。
+- 开发机原生逻辑、Runner 和 Shell 定向回归通过。实际 macOS Electron 22.3.27 / Node 16.17.1 / ABI 110 用静态 PDFium CLI 与原生 SQLite 验证提取、数值差异、FTS 刷新、扫描件拒绝及临时目录清理。证据为 `outputs/a9-78/win10-pdfium-r8/macos-pdf-consumer.json`。该运行通过开发机适配器调用真实 CLI，Win10 新 D-013 helper 实编与 Job Object 运行、产品装配、Win7、性能预算 [#1～#12](../PERFORMANCE_BUDGET.md) 和正式门 A/B 为 `NOT_PERFORMED`。

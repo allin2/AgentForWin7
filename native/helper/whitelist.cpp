@@ -227,7 +227,18 @@ TrustedShellDecision CheckPackagedOfficeHost(
     const std::wstring& officeRoot, const std::wstring& identity) {
     if (ClassifyPathShape(officeRoot) != PathShape::Absolute) return TrustedShellDecision::RejectBinding;
 
-    // Both pins come from release/win7-product-v3/a9-78-office-input-lock.json.
+    // PDF is the A9-78 r7 artifact, reproduced byte-for-byte in r8.
+    if (kind == L"pdf") {
+        if (!PathsEqualIgnoreCase(executable, officeRoot + L"\\pdf\\a9_pdf_text.exe")) {
+            return TrustedShellDecision::RejectExecutable;
+        }
+        if (!PathsEqualIgnoreCase(identity, L"2cedac87c936c5790f53a474f13d3282ca1e6014858cff71d6a8b85faf23a3be")) {
+            return TrustedShellDecision::RejectBinding;
+        }
+        return command == L"--text-v1" && argv == std::vector<std::wstring>{L"--text-v1"}
+            ? TrustedShellDecision::Allow : TrustedShellDecision::RejectArgv;
+    }
+    // Python and BusyBox are pinned in release/win7-product-v3/a9-78-office-input-lock.json.
     const bool python = kind == L"python";
     if (!python && kind != L"busybox") return TrustedShellDecision::RejectExecutable;
     const wchar_t* relative = python ? L"\\python\\python.exe" : L"\\busybox\\busybox64.exe";

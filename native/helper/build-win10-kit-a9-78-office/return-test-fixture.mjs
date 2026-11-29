@@ -26,6 +26,9 @@ const cmdExe = 'C:\\Windows\\System32\\cmd.exe';
 const overlayMarker = 'D013_FORBIDDEN_OVERLAY_VALUE';
 
 const officeRejections = {
+  'pdf-bad-argv': ['SHELL_HOST_REJECTED', 'packaged PDF argv does not match its fixed template'],
+  'pdf-wrong-path': ['SHELL_HOST_REJECTED', 'packaged executable is outside its fixed package path'],
+  'pdf-wrong-hash': ['SHELL_IDENTITY_REJECTED', 'packaged executable does not match the declared SHA-256'],
   'wrong-path': ['SHELL_HOST_REJECTED', 'packaged executable is outside its fixed package path'],
   'wrong-declared-hash': ['SHELL_IDENTITY_REJECTED', 'packaged executable does not match the declared SHA-256'],
   'replaced-image': ['SHELL_IDENTITY_REJECTED', 'packaged BusyBox does not match its built-in SHA-256 pin'],
@@ -165,7 +168,7 @@ function legacyEvidence(evidence, fixtureRoot) {
   }
 }
 
-function officeEvidence(evidence, { caseNames, fixtureRoot, runId, revision, source, helperSha, officeLockBytes }) {
+function officeEvidence(evidence, { caseNames, fixtureRoot, runId, revision, source, helperSha, officeLockBytes, pdfSha }) {
   const lock = JSON.parse(officeLockBytes);
   const officeSha = hash(officeLockBytes);
   const pkg = win.join(fixtureRoot, '中文 空格');
@@ -206,22 +209,25 @@ function officeEvidence(evidence, { caseNames, fixtureRoot, runId, revision, sou
   }));
   for (const name of caseNames) {
     const python = ['python', 'cancel', 'python-bad-argv', 'python-replaced-image'].includes(name);
+    const pdf = name === 'pdf' || name.startsWith('pdf-');
     const isCancel = name === 'cancel';
     const isReplacement = name === 'replaced-image' || name === 'python-replaced-image';
     const schemaVersion = name === 'legacy-schema' ? 2 : 3;
     const requestId = 'd013-a9-78-' + name;
     const profileId = 'a9-trusted-shell-current-user-v' + (schemaVersion - 1);
-    const cwd = win.join(pkg, name === 'python' || name === 'busybox' ? '中文 work' : isCancel ? 'cancel' : 'rejections');
-    const executable = isReplacement ? win.join(alternate, 'office', python ? 'python\\python.exe' : 'busybox\\busybox64.exe')
+    const cwd = win.join(pkg, ['python', 'busybox', 'pdf'].includes(name) ? '中文 work' : isCancel ? 'cancel' : 'rejections');
+    const executable = pdf ? win.join(name === 'pdf-wrong-path' ? win.join(pkg, '中文 work') : win.join(native, 'office', 'pdf'), 'a9_pdf_text.exe')
+      : isReplacement ? win.join(alternate, 'office', python ? 'python\\python.exe' : 'busybox\\busybox64.exe')
       : name === 'wrong-path' ? win.join(pkg, 'busybox64.exe') : python ? pythonExe : busyboxExe;
-    const command = python ? win.join(isCancel ? cwd : win.join(pkg, '中文 work'), 'a9-run.py') : boxCommand;
+    const command = pdf ? '--text-v1' : python ? win.join(isCancel ? cwd : win.join(pkg, '中文 work'), 'a9-run.py') : boxCommand;
     const request = {
-      schemaVersion, profileId, requestId, executable, shellPath: executable, shellKind: python ? 'python' : 'busybox',
+      schemaVersion, profileId, requestId, executable, shellPath: executable, shellKind: pdf ? 'pdf' : python ? 'python' : 'busybox',
       shellSource: name === 'explicit-shell' ? 'workspace_explicit' : 'package_fixed',
-      shellVersion: python ? lock.python.version : lock.busybox.version,
-      shellIdentity: isReplacement || name === 'wrong-declared-hash' ? fakeHash('replacement-' + (python ? 'python' : 'busybox'))
+      shellVersion: pdf ? 'text-v1' : python ? lock.python.version : lock.busybox.version,
+      shellIdentity: pdf ? (name === 'pdf-wrong-hash' ? 'a'.repeat(64) : pdfSha) :
+        isReplacement || name === 'wrong-declared-hash' ? fakeHash('replacement-' + (python ? 'python' : 'busybox'))
         : python ? lock.python.pythonExeSha256 : lock.busybox.sha256,
-      command, argv: python ? ['-X', 'utf8', '-B', command] : ['ash', '-c', command], cwd,
+      command, argv: pdf ? [command] : python ? ['-X', 'utf8', '-B', command] : ['ash', '-c', command], cwd,
       envOverlay: name === 'env-overlay-reject' ? { A9_MODE: overlayMarker } : {},
       managed: name === 'managed-reject', deadlineMode: 'none', maxStdoutBytes: 8192, maxStderrBytes: 8192,
     };
@@ -232,6 +238,7 @@ function officeEvidence(evidence, { caseNames, fixtureRoot, runId, revision, sou
       else request.argv.push('; printf BAD_ARGV');
     }
     if (name === 'python-bad-argv') request.argv = ['-c', 'print("BAD_ARGV")'];
+    if (name === 'pdf-bad-argv') request.argv.push('other.pdf');
     const stem = 'a9-78-office-' + name;
     evidence.set(stem + '-request.json', asJson(request));
     evidence.set(stem + '-stderr.bin', '');
@@ -240,7 +247,9 @@ function officeEvidence(evidence, { caseNames, fixtureRoot, runId, revision, sou
       evidence.set(stem + '-stdout.jsonl', asJson({ schemaVersion, requestId, type: 'error', error, message }));
       continue;
     }
-    const marker = isCancel ? 'A9_RELEASE_CHILD:' + cancel.child_pid + ':' + cancel.child_start_ticks + '\r\n'
+    const marker = pdf ? asJson({ schemaVersion: 1, pages: [
+      { page: 1, text: '中文中文\r\nAmount\t12.50' }, { page: 2, text: 'Page two, total 25.00' },
+    ] }) : isCancel ? 'A9_RELEASE_CHILD:' + cancel.child_pid + ':' + cancel.child_start_ticks + '\r\n'
       : python ? asJson({
         marker: 'A9_D013_中文', runtime: lock.python.version, utf8_mode: 1, no_bytecode: true,
         cwd, script: command, executable: pythonExe,
@@ -311,7 +320,7 @@ export function syntheticOfficeReturn(kit, directory, label, buildNumber, mutate
   legacyEvidence(evidence, fixtureRoot);
   officeEvidence(evidence, {
     caseNames: profile.office_contract.cases, fixtureRoot, runId, revision: profile.revision,
-    source: kitLock.source_commit, helperSha, officeLockBytes: readKit(officeLock),
+    source: kitLock.source_commit, helperSha, officeLockBytes: readKit(officeLock), pdfSha: profile.office_contract.pdf_sha256,
   });
   const binding = {
     ...identity, schema_version: 1, profile: profile.profile, helper_sha256: helperSha,

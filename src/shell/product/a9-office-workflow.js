@@ -388,7 +388,9 @@ function createOfficeWorkflow({ service, identity, authority, containsSensitiveD
     async read(name, args, turnId, signal) {
       const input = request(name, args);
       if (name === 'office_workflow_help') return { ...HELP, ...(documents ? {
-        document_extract: { request: { path: '资料/原稿.docx', start: 0, limit: 20 }, formats: ['DOCX', 'XLSX', 'EML', '纯文本', ...(reconcileExcel ? ['XLS'] : [])], note: '使用 nextStart 续读，传 fileSha256 固定原件身份。' },
+        document_extract: { request: { path: '资料/原稿.docx', start: 0, limit: 20 },
+          formats: ['DOCX', 'XLSX', 'EML', '纯文本', ...(reconcileExcel ? ['XLS'] : []), ...(documents.pdfAvailable ? ['文字型 PDF'] : [])],
+          note: '使用 nextStart 续读，传 fileSha256 固定原件身份。' },
         document_diff: { request: { left: '资料/原稿.docx', right: '资料/修订稿.docx', start: 0, limit: 20 },
           note: '使用 nextStart 续读，传 leftSha256 和 rightSha256 固定双方身份。' },
         document_search: { request: { paths: ['资料/原稿.docx', '资料/协议.txt'], query: '采购条款', start: 0, limit: 20 },

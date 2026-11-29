@@ -317,7 +317,8 @@ bool ParseJsonConfig(const std::string& jsonUtf8, ProcessConfig* config,
             if (error->empty()) *error = "invalid protocol v2 request";
             return false;
         }
-        const bool officeKind = config->shellKind == L"python" || config->shellKind == L"busybox";
+        const bool officeKind = config->shellKind == L"python" || config->shellKind == L"busybox" ||
+            config->shellKind == L"pdf";
         const bool packageFixed = schema == 3 && config->shellSource == L"package_fixed" && officeKind;
         const bool shellHost = (config->shellSource == L"automatic" || config->shellSource == L"workspace_explicit") &&
             (config->shellKind == L"cmd" || config->shellKind == L"powershell" || config->shellKind == L"bash");
@@ -357,6 +358,11 @@ bool ParseJsonConfig(const std::string& jsonUtf8, ProcessConfig* config,
             }
             if (!config->envOverlay.empty()) {
                 *error = "packaged program requires an empty environment overlay";
+                return false;
+            }
+            if (config->shellKind == L"pdf" &&
+                (config->stdoutEncoding != L"utf-8" || config->stderrEncoding != L"utf-8")) {
+                *error = "packaged PDF requires UTF-8 output";
                 return false;
             }
             if (config->shellKind == L"python") config->envOverlay.emplace_back(L"PYTHONUTF8", L"1");

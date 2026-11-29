@@ -336,6 +336,9 @@ function createA9AgentRuntime(options) {
       ...(packagedOffice ? { executePython: (filename, cwd, signal) =>
         trustedShellAdapter.executePackagedOffice('python', filename,
           { cwd, signal, timeoutMs: 30000, maxOutputBytes: 4096 }) } : {}),
+      ...(packagedOffice?.pdf ? { executePdf: (cwd, signal) =>
+        trustedShellAdapter.executePackagedOffice('pdf', '--text-v1',
+          { cwd, signal, timeoutMs: 15000, maxOutputBytes: 1024 * 1024 }) } : {}),
       documentIndex: () => {
         const root = fs.realpathSync.native(dataRoot);
         const id = crypto.createHash('sha256').update(canonicalWorkspace).digest('hex');
@@ -2431,6 +2434,7 @@ function createA9AgentRuntime(options) {
               : undefined).then(redactForProjection);
           } } : {}),
           documents: officeModule.officeAvailable() ? {
+            pdfAvailable: Boolean(packagedOffice?.pdf),
             extract: (args, signal) => {
               ensureWorkdir(true, sessionId);
               validateWorkdirPath(args.path, sessionId);

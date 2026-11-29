@@ -4,7 +4,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { verifyStreamingEvidence, verifyV26ManagedEvidence } from '../../../scripts/release/a9-v26-return-evidence.mjs';
 import { readZipEntries, readZipEntry } from '../../../scripts/release/zip-utils.mjs';
-import { hash, helperProfile, helperVersion, officeCases, officeLock, profileId, revision, sourceCommit, verifyKit } from './prepare-kit.mjs';
+import { hash, officeLock, verifyKit } from './prepare-kit.mjs';
+import { verifyPdfKit } from './prepare-pdf-kit.mjs';
 import {
   checkBuildCapture, checkLegacySmoke, checkPe, checkToolchain, currentUserRequestKeys, currentUserToken, drivePath, equal,
   exactKeys, executionReady, expectedDigest, noHostJob, parse, parseLines, requireThat, samePath, text, uint, validPid,
@@ -25,6 +26,9 @@ const rejected = {
   'python-bad-argv': ['SHELL_HOST_REJECTED', 'packaged Python argv does not match its fixed template'],
   'python-replaced-image': ['SHELL_IDENTITY_REJECTED', 'packaged Python does not match its built-in SHA-256 pin'],
   'env-overlay-reject': ['JSON_PARSE_FAILED', 'invalid request: packaged program requires an empty environment overlay'],
+  'pdf-bad-argv': ['SHELL_HOST_REJECTED', 'packaged PDF argv does not match its fixed template'],
+  'pdf-wrong-path': ['SHELL_HOST_REJECTED', 'packaged executable is outside its fixed package path'],
+  'pdf-wrong-hash': ['SHELL_IDENTITY_REJECTED', 'packaged executable does not match the declared SHA-256'],
 };
 const frameIdentity = ['schemaVersion', 'requestId', 'type', 'profileId'];
 const countKeys = ['rawBytesRead', 'emittedBytes', 'omittedBytes'];
@@ -193,15 +197,15 @@ function checkPythonOutput(output, request, lock, officePath, stagedFiles) {
   }
 }
 
-function checkOffice(read, build, helperSha, lockBytes) {
+function checkOffice(read, build, helperSha, lockBytes, contract) {
   const summary = parse(read('evidence/a9-78-office.json'));
   const manifest = read('evidence/a9-78-office-inputs-manifest.json');
   const manifestSha = hash(manifest);
   const staged = parse(manifest);
   const lock = parse(lockBytes);
   const lockSha = hash(lockBytes);
-  requireThat(summary.schema_version === 1 && summary.run_id === build.run_id && summary.source_commit === sourceCommit &&
-    summary.revision === revision && summary.helper_sha256 === helperSha && equal(summary.cases, officeCases) &&
+  requireThat(summary.schema_version === 1 && summary.run_id === build.run_id && summary.source_commit === build.source_commit &&
+    summary.revision === build.revision && summary.helper_sha256 === helperSha && equal(summary.cases, contract.cases) &&
     summary.office_input_lock_sha256 === lockSha && summary.office_manifest_sha256 === manifestSha &&
     staged.schemaVersion === 1 && staged.inputLockSha256 === lockSha && staged.profileId === lock.profileId && staged.status === 'PRE_ADMISSION',
   'OFFICE_RUN_BINDING');
@@ -218,19 +222,22 @@ function checkOffice(read, build, helperSha, lockBytes) {
   const replacementOffice = win.join(replacement, 'resources', 'native', 'office');
   const work = win.join(pkg, '中文 work');
   const requests = new Map();
-  for (const name of officeCases) {
+  for (const name of contract.cases) {
     const stem = 'evidence/a9-78-office-' + name + '-';
     const request = parse(read(stem + 'request.json'));
     requests.set(name, request);
     const schema = name === 'legacy-schema' ? 2 : 3;
     const python = ['python', 'cancel', 'python-bad-argv', 'python-replaced-image'].includes(name);
+    const pdf = name === 'pdf' || name.startsWith('pdf-');
     const replacementImage = name === 'replaced-image' || name === 'python-replaced-image';
-    const relativeExe = python ? 'python\\python.exe' : 'busybox\\busybox64.exe';
-    const executable = name === 'wrong-path' ? win.join(pkg, 'busybox64.exe') :
+    const relativeExe = pdf ? 'pdf\\a9_pdf_text.exe' : python ? 'python\\python.exe' : 'busybox\\busybox64.exe';
+    const executable = name === 'pdf-wrong-path' ? win.join(work, 'a9_pdf_text.exe') :
+      name === 'wrong-path' ? win.join(pkg, 'busybox64.exe') :
       win.join(replacementImage ? replacementOffice : officePath, relativeExe);
-    const cwd = name === 'python' || name === 'busybox' ? work : win.join(pkg, name === 'cancel' ? 'cancel' : 'rejections');
-    const command = python ? win.join(name === 'cancel' ? cwd : work, 'a9-run.py') : boxCommand;
-    let argv = python ? ['-X', 'utf8', '-B', command] : ['ash', '-c', command];
+    const cwd = ['python', 'busybox', 'pdf'].includes(name) ? work : win.join(pkg, name === 'cancel' ? 'cancel' : 'rejections');
+    const command = pdf ? '--text-v1' : python ? win.join(name === 'cancel' ? cwd : work, 'a9-run.py') : boxCommand;
+    let argv = pdf ? [command] : python ? ['-X', 'utf8', '-B', command] : ['ash', '-c', command];
+    if (name === 'pdf-bad-argv') argv.push('other.pdf');
     // The frozen PS 5.1 fixture appends a fourth argument through array addition.
     if (name === 'bad-argv') argv.push('; printf BAD_ARGV');
     if (name === 'python-bad-argv') argv = ['-c', 'print("BAD_ARGV")'];
@@ -238,17 +245,19 @@ function checkOffice(read, build, helperSha, lockBytes) {
     const overlay = name === 'env-overlay-reject' ? { A9_MODE: overlayMarker } : {};
     requireThat(exactKeys(request, keys) && request.requestId === 'd013-a9-78-' + name && request.schemaVersion === schema &&
       request.profileId === 'a9-trusted-shell-current-user-v' + (schema - 1) &&
-      request.shellKind === (python ? 'python' : 'busybox') &&
+      request.shellKind === (pdf ? 'pdf' : python ? 'python' : 'busybox') &&
       request.shellSource === (name === 'explicit-shell' ? 'workspace_explicit' : 'package_fixed') &&
-      request.shellVersion === (python ? lock.python.version : lock.busybox.version) &&
+      request.shellVersion === (pdf ? 'text-v1' : python ? lock.python.version : lock.busybox.version) &&
       request.managed === (name === 'managed-reject') && request.deadlineMode === 'none' && samePath(request.cwd, cwd) &&
       request.command === command && equal(request.argv, argv) && equal(request.envOverlay, overlay) &&
       (schema === 2 || equal(request.outputEncoding, { stdout: 'utf-8', stderr: 'utf-8' })) &&
       expectedDigest(request.shellIdentity) && samePath(request.executable, executable) && samePath(request.shellPath, executable) &&
       request.maxStdoutBytes === 8192 && request.maxStderrBytes === 8192 &&
       read(stem + 'stderr.bin').length === 0, 'OFFICE_REQUEST:' + name);
-    const pin = python ? lock.python.pythonExeSha256 : lock.busybox.sha256;
-    requireThat((request.shellIdentity !== pin) === (name === 'wrong-declared-hash' || replacementImage),
+    const pin = pdf ? contract.pdf_sha256 : python ? lock.python.pythonExeSha256 : lock.busybox.sha256;
+    requireThat(expectedDigest(pin) &&
+      (request.shellIdentity !== pin) === (name === 'wrong-declared-hash' || name === 'pdf-wrong-hash' || replacementImage) &&
+      (name !== 'pdf-wrong-hash' || request.shellIdentity === 'a'.repeat(64)),
       'OFFICE_REQUEST_PIN:' + name);
     const frames = parseLines(read(stem + 'stdout.jsonl'), 'OFFICE_FRAME_CAPTURE:' + name);
     const result = checkOfficeFrames(frames, request, name);
@@ -256,6 +265,13 @@ function checkOffice(read, build, helperSha, lockBytes) {
     if (name === 'busybox') requireThat(result.output === 'A9_BOX_OK' &&
       read('evidence/a9-78-office-busybox-marker.bin').equals(Buffer.from('A9_BOX_FILE')), 'OFFICE_BUSYBOX_OUTPUT');
     if (name === 'cancel') checkOfficeCancel(read, summary, request, frames, result);
+    if (name === 'pdf') {
+      const payload = JSON.parse(result.output);
+      requireThat(payload.schemaVersion === 1 && Array.isArray(payload.pages) &&
+        equal(payload.pages.map((page) => page.page), [1, 2]) &&
+        payload.pages[0].text.includes('中文中文') && payload.pages[0].text.includes('Amount\t12.50') &&
+        payload.pages[1].text.includes('Page two, total 25.00'), 'OFFICE_PDF_TEXT');
+    }
   }
   requireThat(requests.get('wrong-declared-hash').shellIdentity === requests.get('replaced-image').shellIdentity,
     'OFFICE_REPLACEMENT_BINDING');
@@ -279,12 +295,12 @@ function checkBuild(archive, kit, profile) {
   checkFiles(description.files, required, read);
   checkFiles(binding.files, evidence.filter((name) => name !== 'evidence/validation-binding.json'), read);
   requireThat([description, build, binding].every((record) =>
-    record.run_id === build.run_id && record.source_commit === sourceCommit && record.status === 'PASS') &&
+    record.run_id === build.run_id && record.source_commit === kitLock.source_commit && record.status === 'PASS') &&
     description.schema_version === 1 && binding.schema_version === 1 && build.schema_version === 4 &&
     /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(build.run_id) &&
     description.candidate_eligible === false && build.candidate_eligible === false &&
-    build.profile === profileId && binding.profile === profileId && build.revision === revision &&
-    binding.helper_sha256 === helperSha && build.helper_profile === helperProfile && build.helper_protocol === 3 &&
+    build.profile === profile.profile && binding.profile === profile.profile && build.revision === profile.revision &&
+    binding.helper_sha256 === helperSha && build.helper_profile === profile.office_contract.helper_profile && build.helper_protocol === 3 &&
     build.win7_validation === 'NOT_PERFORMED' && build.fixture_cleanup === 'PASS' && build.office_smoke === 'PASS' &&
     ['logic_tests', 'process_capture_selftest', 'win10_smoke', 'pe_api_crt_analysis'].every((key) => build[key] === 'PASS') &&
     description.authorized_inputs.input_lock_sha256 === hash(kit.read('input-lock.json')) &&
@@ -307,11 +323,11 @@ function checkBuild(archive, kit, profile) {
     Number.isInteger(environment.session_id) && environment.session_id > 0 && /^S-1-[0-9]+(?:-[0-9]+){2,}$/.test(environment.user_sid),
   'ORDINARY_USER_ENVIRONMENT');
   const toolchain = checkToolchain(read, environment, build, profile);
-  checkBuildCapture(read, binding, build, helperSha, helperVersion);
+  checkBuildCapture(read, binding, build, helperSha, profile.office_contract.helper_version);
   checkPe(read, helper, helperSha, profile, toolchain.dumpbin, kit.read('helper.exe.manifest'));
   verifyStreamingEvidence(read);
   verifyV26ManagedEvidence(read);
-  const office = checkOffice(read, build, helperSha, kit.read(officeLock));
+  const office = checkOffice(read, build, helperSha, kit.read(officeLock), profile.office_contract);
   checkLegacySmoke(read, office.fixtureRoot, toolchain.system32);
   return {
     run_id: build.run_id, zip_sha256: rawHash, helper_sha256: helperSha,
@@ -319,9 +335,10 @@ function checkBuild(archive, kit, profile) {
   };
 }
 
-export function verifyReturns(kitFile, expectedKitSha, first, second) {
+export function verifyReturns(kitFile, expectedKitSha, first, second, pdfBasis) {
   requireThat(expectedDigest(expectedKitSha), 'EXPECTED_KIT_HASH_REQUIRED');
-  verifyKit(kitFile, expectedKitSha);
+  const kitCheck = pdfBasis ? verifyPdfKit(pdfBasis.base, pdfBasis.commit, kitFile, expectedKitSha)
+    : verifyKit(kitFile, expectedKitSha);
   const kit = openArchive(kitFile);
   requireThat(kit.rawHash === expectedKitSha, 'KIT_CHANGED_AFTER_VERIFICATION');
   const profile = parse(kit.read('build-profile.json'));
@@ -330,15 +347,18 @@ export function verifyReturns(kitFile, expectedKitSha, first, second) {
   requireThat(a.run_id !== b.run_id && a.zip_sha256 !== b.zip_sha256 && a.helper_sha256 === b.helper_sha256 &&
     a.toolchain_sha256 === b.toolchain_sha256 && a.v26_tools_sha256 === b.v26_tools_sha256 &&
     a.office_manifest_sha256 === b.office_manifest_sha256, 'INDEPENDENT_BUILDS_OR_REPRODUCIBILITY');
-  return { status: 'READY_FOR_INDEPENDENT_RETURN_REVIEW', revision, source_commit: sourceCommit, builds,
+  return { status: 'READY_FOR_INDEPENDENT_RETURN_REVIEW', revision: kitCheck.revision, source_commit: kitCheck.source_commit, builds,
     win7_validation: 'NOT_PERFORMED' };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   try {
     const args = process.argv.slice(2);
-    if (args.length !== 4) throw new Error('usage: verify-return.mjs <kit.zip> <expected-kit-sha256> <return-a.zip> <return-b.zip>');
-    process.stdout.write(JSON.stringify(verifyReturns(...args), null, 2) + '\n');
+    if (args.length !== 4 && args.length !== 6) {
+      throw new Error('usage: verify-return.mjs <kit.zip> <expected-kit-sha256> <return-a.zip> <return-b.zip> [<r2-kit.zip> <pdf-source-commit>]');
+    }
+    const [kit, sha, first, second, base, commit] = args;
+    process.stdout.write(JSON.stringify(verifyReturns(kit, sha, first, second, base ? { base, commit } : undefined), null, 2) + '\n');
   } catch (error) {
     process.stderr.write(error.message + '\n');
     process.exitCode = 1;

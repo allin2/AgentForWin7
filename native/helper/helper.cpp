@@ -2117,13 +2117,16 @@ int RunHelperLoop() {
                         decision = CheckPackagedOfficeHost(config.executable, config.argv, config.command,
                             config.shellKind, officeRoot, identity);
                         const bool python = config.shellKind == L"python";
+                        const bool pdf = config.shellKind == L"pdf";
                         if (decision == TrustedShellDecision::RejectBinding) {
-                            message = python ? "packaged Python does not match its built-in SHA-256 pin"
+                            message = pdf ? "packaged PDF does not match its built-in SHA-256 pin"
+                                     : python ? "packaged Python does not match its built-in SHA-256 pin"
                                              : "packaged BusyBox does not match its built-in SHA-256 pin";
                         } else if (decision == TrustedShellDecision::RejectExecutable) {
                             message = "packaged executable is outside its fixed package path";
                         } else if (decision == TrustedShellDecision::RejectArgv) {
-                            message = python ? "packaged Python argv does not match its fixed template"
+                            message = pdf ? "packaged PDF argv does not match its fixed template"
+                                     : python ? "packaged Python argv does not match its fixed template"
                                              : "packaged BusyBox argv does not match its fixed template";
                         }
                     }
@@ -2216,7 +2219,7 @@ int wmain(int argc, wchar_t* argv[]) {
     if (argc >= 2) {
         const std::wstring flag = argv[1];
         if (flag == L"--version" || flag == L"-v") {
-            std::printf("win7-agent-helper 1.4.2-d013-a9-78-office win7-x64 profiles=v1-low-risk,v2-current-user,v3-streaming,v3-managed-release,v3-package-office\n");
+            std::printf("win7-agent-helper 1.4.3-d013-a9-78-office-pdf win7-x64 profiles=v1-low-risk,v2-current-user,v3-streaming,v3-managed-release,v3-package-office,v3-package-office-pdf\n");
             return 0;
         }
         if (flag == L"--help" || flag == L"-h") {
