@@ -213,6 +213,35 @@ try {
     return { status: result.status, stderr: result.stderr, built: existsSync(marker) };
   };
 
+  // Third-round review counterexamples (P2-1, P2-2). `state` stands for a sibling outside runner's
+  // closure; `blocked` sources must fail before the build with this line, `built` ones must build.
+  const stateRef = "require('../../state/dist')";
+  const division = `/ Number(${stateRef}.n) / 2`;
+  const regexThenRef = `/'/.test(s); ${stateRef};`;
+  const pathLikeRegex = "/'..\\/..\\/state\\/dist'/.test(s);";
+  const semicolonFree = ["import './local'", "import x from './local'", "export * from './local'", 'type T = { a: number }',
+    'type T = A', 'interface I { a: number }', 'declare const x: number', 'for (;;) { break', 'for (;;) { continue', 'debugger',
+    'a: for (;;) { break a', 'a: for (;;) { continue a'];
+  // The jump statements sit in a loop body that closes after the probe line.
+  const closing = (statement) => (statement.includes('for (;;) {') ? ' }' : '');
+  const thirdRoundBlocked = [
+    [`const o = {\n  a: { valueOf: () => 1 } ${division}\n};\n`, 2],
+    [`const r = c ?\n  a\n  : { valueOf: () => 1 } ${division};\n`, 3],
+    [`switch (x) { case a ? b : { valueOf: () => 1 } ${division}: break; }\n`, 1],
+    [`if (a) b(); else outer: { break outer; }\n${regexThenRef}\n`, 2],
+    [`const of = 10;\nconst r = of / 2; const s = ${stateRef}.n / 2;\n`, 2],
+    [`function f(await: number) { return await ${division}; }\n`, 1],
+    [`function f(yield: number) { return yield ${division}; }\n`, 1],
+    [`class A { #return = 1; m() { return this.#return ${division}; } }\n`, 1],
+    [`declare const o: any;\no.for\nawait (x) ${division};\n`, 3],
+    [`declare const f: any;\nconst r = f<number> ${division};\n`, 2],
+    ...semicolonFree.map((statement) => [`${statement}\n${regexThenRef}${closing(statement)}\n`, 2]),
+  ];
+  const thirdRoundBuilt = [
+    `if (a) b(); else outer: { break outer; }\n${pathLikeRegex}\nexport {};\n`,
+    ...semicolonFree.map((statement) => `${statement}\n${pathLikeRegex}${closing(statement)}\nexport {};\n`),
+  ];
+
   const commentOnly = verify("// const old = require('../../state/dist');\n/* import { x } from '../../state/dist'; */\nexport {};\n");
   assert.equal(commentOnly.status, 0, commentOnly.stderr);
   assert.equal(commentOnly.built, true);
@@ -229,6 +258,8 @@ try {
     ["let n = 1;\nconst s = n-- / Number(require('../../state/dist').n) / 2;\n", 2],
     ["declare const n: number;\nconst s = n! / Number(require('../../state/dist').n) / 2;\n", 2],
     [`// note${String.fromCharCode(0x2028)}const s = require('../../state/dist');\n`, 1],
+    // Third-round review: the reference was hidden inside a misread regex and the stale build ran.
+    ...thirdRoundBlocked,
   ]) {
     const blocked = verify(source);
     assert.equal(blocked.status, 1, source);
@@ -240,7 +271,8 @@ try {
   // crash the scanner (previously exit 1 from a false positive or a RangeError).
   for (const source of ["if (process.env.X) /'..\\/..\\/state\\/dist'/.test('');\nexport {};\n",
     "while (Date.now() < 0) /'..\\/..\\/state\\/dist'/.test('');\nexport {};\n",
-    'const tag = (s: TemplateStringsArray) => s.raw;\nexport const t = [tag`\\unicode`, tag`\\x1`, tag`\\u{110000}`];\n']) {
+    'const tag = (s: TemplateStringsArray) => s.raw;\nexport const t = [tag`\\unicode`, tag`\\x1`, tag`\\u{110000}`];\n',
+    ...thirdRoundBuilt]) {
     const built = verify(source);
     assert.equal(built.status, 0, `${source}\n${built.stderr}`);
     assert.equal(built.built, true);
@@ -266,3 +298,4 @@ try {
   rmSync(fixture, { recursive: true, force: true });
 }
 console.log('PASS: real scanner blocks ./, \\, .., import(), export-from, postfix/non-null division, U+2028-comment and .cts/.mts references before the build; comment-only, statement-head regex and tagged-template sources build');
+console.log('PASS: real scanner follows object/ternary/case/label nesting, contextual of/await/yield, private names and semicolon-free declarations/jumps (third-round counterexamples)');

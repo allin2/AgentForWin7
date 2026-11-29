@@ -54,20 +54,41 @@ export function buildClosure(selected, dependencies = MODULE_DEPENDENCIES) {
 // ---------------------------------------------------------------------------------------------
 // Lexer: string, template, regex and comment aware. It only has to tell code from literals, so
 // it emits identifiers, punctuators and literal values; everything else is skipped. A `/` starts
-// a regular expression exactly when the previous token cannot end an expression (see
-// endsExpression); statement heads, postfix operators and block ends carry that context.
+// a regular expression when the previous token cannot end an expression (its `endsExpr` flag) or
+// when it stands where only a type can continue (a type is never continued by `/`). The flags
+// come from a nesting stack that knows, per `{`/`(`/`[`/`${`, whether it is a block, an object
+// literal, a class body, a type literal, a statement head or a parameter list; whether the code
+// is inside an async function or a generator; and which `:` is a label, a `case` clause, a
+// ternary branch, an object property or a type annotation. The reference is TypeScript's
+// `createSourceFile`; scripts/test_module_graph.mjs checks the cases one by one.
 
 const IDENTIFIER_START = /[A-Za-z_$\u0080-\uffff]/;
 const IDENTIFIER_PART = /[\w$\u0080-\uffff]/;
 // ECMAScript LineTerminator: ends `//` comments and regex literals.
 const LINE_TERMINATOR = /[\n\r\u2028\u2029]/;
-// After these keywords an expression starts, so a `/` begins a regular expression.
-const REGEX_AFTER_KEYWORD = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void',
-  'throw', 'case', 'default', 'do', 'else', 'yield', 'await', 'extends']);
+// Reserved words after which an expression or a new statement starts, so a `/` begins a regex.
+// The contextual `of`, `await` and `yield` are keywords only in a `for (...)` head, an async
+// function and a generator respectively (see tokenize); elsewhere they are identifiers.
+const REGEX_AFTER_KEYWORD = new Set(['return', 'typeof', 'instanceof', 'in', 'new', 'delete', 'void',
+  'throw', 'case', 'default', 'do', 'else', 'extends', 'break', 'continue', 'debugger']);
 // `<keyword> ( ... )` is a statement head; what follows its `)` is a statement, not an operand.
 const STATEMENT_HEAD_KEYWORD = new Set(['if', 'while', 'for', 'with']);
-// Of the keywords above, these are followed by a block, not an object literal.
-const BLOCK_AFTER_KEYWORD = new Set(['do', 'else']);
+// Of the keywords above, these end or precede a statement: a `{` after them opens a block, and a
+// line break after them ends the statement (`break`/`continue`/`debugger` take no operand).
+const BLOCK_AFTER_KEYWORD = new Set(['do', 'else', 'break', 'continue', 'debugger']);
+// `{` after `let`/`const`/`var` is a destructuring pattern; `for (const of of x)` binds `of`.
+const DECLARATION_KEYWORD = new Set(['let', 'const', 'var']);
+// Inside a type, a `{` after these opens a type literal; after anything else it opens a body.
+const TYPE_PREFIX_PUNCT = new Set([':', '|', '&', '=', '<', ',', '(', '[', '=>', '?', '{']);
+const TYPE_PREFIX_NAME = new Set(['keyof', 'typeof', 'readonly', 'extends', 'is', 'infer', 'unique']);
+// A line that starts with one of these continues the type of the previous line; any other line
+// break after a complete type ends it (automatic semicolon insertion, as in TypeScript).
+const TYPE_CONTINUATION = /^(?:[|&.?:=,;{}\])>]|(?:extends|is)(?![\w$\u0080-\uffff]))/;
+// On a new line these names still continue an expression; any other name starts a statement.
+const EXPRESSION_CONTINUATION_NAME = /^(?:in|instanceof|as|satisfies)(?![\w$\u0080-\uffff])/;
+// Function context of class bodies (field initializers are outside async/generator context).
+const PLAIN_FUNCTION = Object.freeze({ await: false, yield: false });
+const OBJECT_METHOD_MODIFIER = new Set(['async', 'get', 'set']);
 
 /**
  * Decodes one escape; `index` points at the character after the backslash. Returns
@@ -105,42 +126,110 @@ function decodeEscape(text, index, template) {
 }
 
 /** True when `token` can end an expression, so a following `/` divides and a template is tagged. */
-function endsExpression(token) {
-  if (!token) return false;
-  switch (token.type) {
-    case 'name': return token.member || !REGEX_AFTER_KEYWORD.has(token.value);
-    case 'string': case 'number': case 'regex': return true;
-    case 'template': case 'templateTail': return !token.open;
-    case 'punct':
-      if (token.value === ')') return !token.statementHead;
-      if (token.value === ']') return true;
-      if (token.value === '}') return !token.blockEnd;
-      if (token.value === '++' || token.value === '--' || token.value === '!') return token.postfix;
-      return false;
-    default: return false;
-  }
-}
+const endsExpression = (token) => Boolean(token && token.endsExpr);
 
 /**
  * Tokens: `{ type, value, start }` with type `name`, `punct`, `string`, `template`,
- * `templateTail`, `number` or `regex`. A template token carries its first quasi as `value`
- * (cooked, `null` when an escape has no cooked value) and `raw`, plus `tagged`; `open: true`
- * marks a following `${`. Substitution code is lexed as ordinary tokens; later quasis are
- * `templateTail` tokens and are not path prefixes.
+ * `templateTail`, `number` or `regex`, plus `endsExpr` (a following `/` divides) and
+ * `newlineBefore`. A template token carries its first quasi as `value` (cooked, `null` when an
+ * escape has no cooked value) and `raw`, plus `tagged`; `open: true` marks a following `${`.
+ * Substitution code is lexed as ordinary tokens; later quasis are `templateTail` tokens and are
+ * not path prefixes. `)` carries `statementHead`, `}` carries `blockEnd`, `:` carries `colon`
+ * (`statement` | `ternary` | `property` | `type`), names carry `member` (a property or private
+ * name, never a keyword).
+ *
+ * As in TypeScript, `await` is a keyword at the top level only when the file is a module (it has
+ * a top-level `import`/`export` or uses `import.meta`); such a file is lexed a second time.
+ * `options.typescript` selects TypeScript expression syntax: `f<T>` takes type arguments, so a `/`
+ * after their `>` divides (JavaScript compares, so it starts a regex); `x as A<B>` does in both.
  */
-export function tokenize(text) {
+export function tokenize(text, options = {}) {
+  const typescript = options.typescript === true;
+  const script = lex(text, false, typescript);
+  return script.reparseTopLevelAwait ? lex(text, true, typescript).tokens : script.tokens;
+}
+
+function lex(text, topLevelAwait, typescript) {
   const tokens = [];
-  // One entry per open `{`, `${` or `(`: 'block' | 'object' | 'template' | 'statementHead' | 'paren'.
-  const braces = [];
-  const parens = [];
+  const topFunction = Object.freeze({ await: topLevelAwait, yield: false });
+  // Nesting entries: kind 'top' | 'block' | 'class' | 'object' | 'type' | 'template' | 'paren' |
+  // 'statementHead' | 'bracket'. Each keeps the state of the clause being lexed at its level.
+  const root = { kind: 'top', fn: topFunction, ternary: 0 };
+  const stack = [root];
   let index = 0;
   let newlineBefore = false;
+  let sawTopLevelAwait = false;
   if (text.startsWith('#!')) {
     const end = text.slice(2).search(LINE_TERMINATOR);
     index = end < 0 ? text.length : end + 2;
   }
   const last = () => tokens[tokens.length - 1];
-  const push = (token) => { token.newlineBefore = newlineBefore; newlineBefore = false; tokens.push(token); return token; };
+  const back = (offset) => tokens[tokens.length - offset];
+  const top = () => stack[stack.length - 1];
+  const fnOf = (entry) => entry.concise ?? entry.fn;
+  const inType = (entry) => entry.kind === 'type' || Boolean(entry.typeMode) || entry.typeChild === true;
+  const open = (kind, fn, extra = {}) => {
+    const entry = { kind, fn, ternary: 0, ...extra };
+    stack.push(entry);
+    return entry;
+  };
+  const close = () => (stack.length > 1 ? stack.pop() : { kind: 'unmatched', fn: topFunction, ternary: 0 });
+  const push = (token) => {
+    token.newlineBefore = newlineBefore;
+    newlineBefore = false;
+    tokens.push(token);
+    return token;
+  };
+  // A statement starts after a statement boundary, or on a new line after a complete expression
+  // (automatic semicolon insertion before a token that cannot continue it).
+  const startsStatement = (previous, token) => !previous || previous.boundary === true
+    || (token.newlineBefore && previous.endsExpr === true);
+  // `function`/`class` after a boundary (or `export`/`default`/`declare`/`abstract`) declares;
+  // after an operator, `(`, `,`, `=`, `return` and the like it is an expression.
+  // A complete expression before it (decorator, or a line break and ASI) also leaves a declaration.
+  const declarationPosition = (previous) => !previous || previous.boundary === true || previous.endsExpr === true
+    || (previous.type === 'name' && !previous.member
+      && ['export', 'default', 'declare', 'abstract'].includes(previous.value));
+  // Index of the `<` that opens the type arguments closed by the `>` at `at`, or -1.
+  const typeArgumentsStart = (at) => {
+    let depth = 0;
+    for (let i = at; i >= 0 && at - i < 256; i--) {
+      if (isPunct(tokens[i], '>')) depth += 1;
+      else if (isPunct(tokens[i], '<') && --depth === 0) return i;
+    }
+    return -1;
+  };
+  // Method parameter list `(` in an object literal or class body: `[async] [*] key(`, with
+  // optional type parameters, after the opening brace, a separator or a modifier.
+  const methodInfo = (entry) => {
+    let key = tokens.length - 1;
+    if (isPunct(tokens[key], '>')) key = typeArgumentsStart(key) - 1;
+    const keyToken = tokens[key];
+    if (!keyToken || !(keyToken.type === 'name' || keyToken.type === 'string' || keyToken.type === 'number'
+      || isPunct(keyToken, ']'))) return null;
+    if (keyToken.type === 'name' && keyToken.member && !keyToken.value.startsWith('#')) return null;
+    let before = key - 1;
+    if (isPunct(keyToken, ']')) {
+      // Computed key `[expr]`: continue before its `[`.
+      let depth = 0;
+      for (let i = key; i >= 0; i--) {
+        if (isPunct(tokens[i], ']')) depth += 1;
+        else if (isPunct(tokens[i], '[') && --depth === 0) { before = i - 1; break; }
+      }
+    }
+    let generator = false;
+    if (isPunct(tokens[before], '*')) { generator = true; before -= 1; }
+    const asyncToken = tokens[before];
+    const isAsync = asyncToken?.type === 'name' && !asyncToken.member && asyncToken.value === 'async'
+      && !tokens[before + 1].newlineBefore;
+    const separator = tokens[isAsync ? before - 1 : before];
+    const start = tokens[isAsync ? before : before + 1];
+    const separated = !separator || start.newlineBefore
+      || (separator.type === 'punct' && ['{', ',', ';', '}', ')'].includes(separator.value))
+      || (separator.type === 'name' && !separator.member && separator.endsExpr
+        && (entry.kind === 'class' || OBJECT_METHOD_MODIFIER.has(separator.value)));
+    return separated ? { await: isAsync, yield: generator, expression: false } : null;
+  };
   // Reads one template quasi starting at `index` (just after ` or }); returns [cooked, raw, closed].
   const readQuasi = () => {
     let cooked = '';
@@ -181,6 +270,24 @@ export function tokenize(text) {
       continue;
     }
     const start = index;
+    const entry = top();
+    const previous = last();
+    // The token after `=>` is either a block body or the first token of a concise body.
+    let arrowBody = null;
+    if (entry.pendingArrow) {
+      if (ch === '{') arrowBody = entry.pendingArrow;
+      else entry.concise = entry.pendingArrow;
+      entry.pendingArrow = null;
+    }
+    const typeContext = inType(entry);
+    if (newlineBefore && previous) {
+      const rest = text.slice(index, index + 12);
+      // A line break after a complete type ends it unless the next line continues the type.
+      if (entry.typeMode && endsType(previous) && !TYPE_CONTINUATION.test(rest)) entry.typeMode = null;
+      // A line break after a complete concise arrow body ends it before a new statement.
+      if (entry.concise && previous.endsExpr && (IDENTIFIER_START.test(ch) || ch === '\\')
+        && !EXPRESSION_CONTINUATION_NAME.test(rest)) entry.concise = null;
+    }
     if (ch === '\'' || ch === '"') {
       // U+2028/U+2029 are legal inside string literals (ES2019); only CR and LF end an unterminated one.
       let value = '';
@@ -195,26 +302,29 @@ export function tokenize(text) {
         value += text[index]; index += 1;
       }
       if (text[index] === ch) index += 1;
-      push({ type: 'string', value, start });
+      // `import '...'`, `... from '...'`: the module specifier ends the declaration.
+      const specifier = previous?.type === 'name' && !previous.member && (previous.value === 'from' || previous.value === 'import');
+      push({ type: 'string', value, start, endsExpr: !specifier, boundary: specifier });
       continue;
     }
     if (ch === '`') {
-      const tagged = endsExpression(last());
+      const tagged = endsExpression(previous);
       index += 1;
       const [value, raw, closed] = readQuasi();
-      push({ type: 'template', value, raw, tagged, start, open: !closed });
-      if (!closed) braces.push('template');
+      push({ type: 'template', value, raw, tagged, start, open: !closed, endsExpr: closed });
+      if (!closed) open('template', fnOf(entry));
       continue;
     }
-    if (ch === '}' && braces[braces.length - 1] === 'template') {
-      braces.pop();
+    if (ch === '}' && entry.kind === 'template') {
+      close();
       index += 1;
       const [, , closed] = readQuasi();
-      push({ type: 'templateTail', value: '`', start, open: !closed });
-      if (!closed) braces.push('template');
+      push({ type: 'templateTail', value: '`', start, open: !closed, endsExpr: closed });
+      if (!closed) open('template', fnOf(top()));
       continue;
     }
-    if (ch === '/' && !endsExpression(last())) {
+    if (ch === '/' && (typeContext || (!endsExpression(previous)
+      && !(isPunct(previous, '>') && closesTypeArguments(tokens, typeArgumentsStart, typescript))))) {
       // Regular expression literal; a line terminator before the closing slash means it was not one.
       let cursor = index + 1;
       let inClass = false;
@@ -234,100 +344,317 @@ export function tokenize(text) {
       if (closed) {
         index = cursor + 1;
         while (index < text.length && IDENTIFIER_PART.test(text[index])) index += 1;
-        push({ type: 'regex', value: text.slice(start, index), start });
+        if (entry.typeMode) entry.typeMode = null;
+        push({ type: 'regex', value: text.slice(start, index), start, endsExpr: true });
         continue;
       }
     }
-    if (IDENTIFIER_START.test(ch) || ch === '\\') {
+    // Identifiers, keywords and private names (`#x`, never a keyword).
+    if (IDENTIFIER_START.test(ch) || ch === '\\' || (ch === '#' && IDENTIFIER_START.test(next ?? ''))) {
+      index += 1;
       while (index < text.length && (IDENTIFIER_PART.test(text[index]) || text[index] === '\\')) index += 1;
-      const previous = last();
-      const member = previous?.type === 'punct' && (previous.value === '.' || previous.value === '?.');
-      push({ type: 'name', value: text.slice(start, index), start, member });
+      const value = text.slice(start, index);
+      const member = ch === '#' || isPunct(previous, '.') || isPunct(previous, '?.');
+      const token = { type: 'name', value, start, member, endsExpr: true, boundary: false, newlineBefore };
+      if (!member) {
+        const statementLevel = entry.kind === 'block' || entry.kind === 'top';
+        if (REGEX_AFTER_KEYWORD.has(value)) {
+          token.endsExpr = false;
+          token.boundary = BLOCK_AFTER_KEYWORD.has(value);
+        } else if (value === 'of') {
+          token.endsExpr = !(entry.forHead && endsExpression(previous)
+            && !(previous.type === 'name' && !previous.member && DECLARATION_KEYWORD.has(previous.value)));
+        } else if (value === 'await') {
+          token.endsExpr = !fnOf(entry).await;
+          if (fnOf(entry) === topFunction) sawTopLevelAwait = true;
+        } else if (value === 'yield') {
+          token.endsExpr = !fnOf(entry).yield;
+        } else if ((value === 'as' || value === 'satisfies') && endsExpression(previous) && !newlineBefore) {
+          token.endsExpr = false;
+          token.typeOperator = true;
+        } else if ((isName(previous, 'break') || isName(previous, 'continue')) && !previous.member && !newlineBefore) {
+          // `break label` / `continue label` end the statement like a bare `break`.
+          token.endsExpr = false;
+          token.boundary = true;
+        }
+        if (value === 'case' && statementLevel) entry.caseOpen = true;
+        if (value === 'default' && statementLevel && !isName(previous, 'export')) entry.caseOpen = true;
+        if (value === 'function') {
+          const isAsync = isName(previous, 'async') && !previous.member && !newlineBefore;
+          const before = isAsync ? back(2) : previous;
+          const expression = !declarationPosition(before);
+          entry.pendingFunction = { await: isAsync, yield: false, expression };
+        }
+        if (value === 'class') {
+          entry.pendingClass = { expression: !declarationPosition(previous) };
+          entry.pendingBody = null;
+        }
+        if (value === 'import' || value === 'export') token.atTop = entry === root;
+      }
+      push(token);
       continue;
     }
     if (/[0-9]/.test(ch) || (ch === '.' && /[0-9]/.test(next ?? ''))) {
       index += 1;
       while (index < text.length && /[\w.]/.test(text[index])) index += 1;
-      push({ type: 'number', value: text.slice(start, index), start });
+      push({ type: 'number', value: text.slice(start, index), start, endsExpr: true });
       continue;
     }
-    const previous = last();
     if (ch === '(') {
-      // `for await (` is a statement head as well.
+      // `if (`, `while (`, `for (`, `for await (`, `with (` open a statement head.
       const keyword = previous?.type === 'name' && !previous.member
         && (STATEMENT_HEAD_KEYWORD.has(previous.value)
-          || (previous.value === 'await' && tokens[tokens.length - 2]?.type === 'name' && tokens[tokens.length - 2].value === 'for'));
-      parens.push(keyword ? 'statementHead' : 'paren');
+          || (previous.value === 'await' && isName(back(2), 'for') && !back(2).member));
+      const paren = { forHead: keyword && (previous.value === 'for' || previous.value === 'await') };
+      if (entry.pendingFunction) { paren.fnInfo = entry.pendingFunction; entry.pendingFunction = null; }
+      else if (entry.kind === 'object' || entry.kind === 'class') paren.fnInfo = methodInfo(entry);
+      paren.asyncPrefix = isName(previous, 'async') && !previous.member && !newlineBefore;
+      if (typeContext) paren.typeChild = true;
+      open(keyword ? 'statementHead' : 'paren', fnOf(entry), paren);
       index += 1;
-      push({ type: 'punct', value: '(', start });
+      push({ type: 'punct', value: '(', start, endsExpr: false });
       continue;
     }
     if (ch === ')') {
+      const closed = close();
+      const statementHead = closed.kind === 'statementHead';
       index += 1;
-      push({ type: 'punct', value: ')', start, statementHead: parens.pop() === 'statementHead' });
+      push({ type: 'punct', value: ')', start, statementHead, endsExpr: !statementHead, boundary: statementHead });
+      const parent = top();
+      if (closed.fnInfo) { parent.pendingBody = closed.fnInfo; parent.pendingClass = null; }
+      parent.lastClose = { asyncPrefix: closed.asyncPrefix === true, at: tokens.length - 1 };
+      continue;
+    }
+    if (ch === '[') {
+      open('bracket', fnOf(entry), typeContext ? { typeChild: true } : {});
+      index += 1;
+      push({ type: 'punct', value: '[', start, endsExpr: false });
+      continue;
+    }
+    if (ch === ']') {
+      close();
+      index += 1;
+      push({ type: 'punct', value: ']', start, endsExpr: true });
       continue;
     }
     if (ch === '{') {
-      braces.push(blockOpens(tokens) ? 'block' : 'object');
+      let kind = arrowBody ? 'block' : braceKind(entry, previous, tokens);
+      let fn = fnOf(entry);
+      let expressionBody = false;
+      // A block-bodied arrow is never a generator; a concise body keeps the enclosing `yield` context.
+      if (arrowBody) fn = { await: arrowBody.await, yield: false };
+      else if (kind === 'block' && entry.pendingBody) {
+        fn = entry.pendingBody;
+        expressionBody = entry.pendingBody.expression;
+        entry.pendingBody = null;
+      } else if (kind === 'block' && entry.pendingClass) {
+        kind = 'class';
+        fn = PLAIN_FUNCTION;
+        expressionBody = entry.pendingClass.expression;
+        entry.pendingClass = null;
+      }
+      open(kind, fn, { expressionBody });
       index += 1;
-      push({ type: 'punct', value: '{', start });
+      push({ type: 'punct', value: '{', start, endsExpr: false, boundary: kind === 'block' || kind === 'class' });
       continue;
     }
     if (ch === '}') {
+      const closed = close();
+      // After an object literal, a type literal or a function/class expression the expression
+      // continues; after a statement block, a declaration body or an arrow body a statement starts.
+      const endsExpr = closed.kind === 'object' || closed.kind === 'type' || closed.expressionBody === true;
       index += 1;
-      push({ type: 'punct', value: '}', start, blockEnd: braces.pop() !== 'object' });
+      push({ type: 'punct', value: '}', start, blockEnd: !endsExpr, endsExpr, boundary: !endsExpr });
       continue;
     }
     if ((ch === '+' || ch === '-') && next === ch) {
       // Postfix only directly after an operand on the same line (no line terminator before `++`).
       index += 2;
-      push({ type: 'punct', value: ch + ch, start, postfix: !newlineBefore && endsExpression(previous) });
+      const postfix = !newlineBefore && endsExpression(previous);
+      push({ type: 'punct', value: ch + ch, start, postfix, endsExpr: postfix });
       continue;
     }
     if (ch === '!' && next !== '=') {
       // TypeScript non-null assertion `x!` is postfix; logical not is prefix.
       index += 1;
-      push({ type: 'punct', value: '!', start, postfix: !newlineBefore && endsExpression(previous) });
+      const postfix = !newlineBefore && endsExpression(previous);
+      push({ type: 'punct', value: '!', start, postfix, endsExpr: postfix });
       continue;
     }
-    const multi = ['...', '!==', '!=', '=>'].find((op) => text.startsWith(op, index));
-    if (multi) { index += multi.length; push({ type: 'punct', value: multi, start }); continue; }
-    if (ch === '?' && next === '.' && !/[0-9]/.test(text[index + 2] ?? '')) { index += 2; push({ type: 'punct', value: '?.', start }); continue; }
+    if (ch === ';' || ch === ',') {
+      // Ends the clause at this level: ternaries, type annotations and concise arrow bodies. A `,`
+      // between type arguments (`Map<K, V>`) stays inside the type.
+      entry.ternary = 0;
+      if (ch === ';' || !entry.typeAngles) entry.typeMode = null;
+      entry.concise = null;
+      if (ch === ';') { entry.pendingFunction = null; entry.pendingBody = null; entry.pendingClass = null; }
+      index += 1;
+      const statementSeparator = ch === ';' && entry.kind !== 'paren' && entry.kind !== 'statementHead';
+      push({ type: 'punct', value: ch, start, endsExpr: false, boundary: statementSeparator });
+      continue;
+    }
+    if (ch === ':') {
+      // Classify the colon: ternary branch, `case`/`default` clause or label, object property, or
+      // type annotation (declarations, parameters, return types, class fields, type members).
+      let colon;
+      if (entry.ternary > 0) { entry.ternary -= 1; colon = 'ternary'; }
+      else if (entry.kind === 'block' || entry.kind === 'top') {
+        if (entry.caseOpen) { entry.caseOpen = false; colon = 'statement'; }
+        else if (previous?.type === 'name' && !previous.member && startsStatement(back(2), previous)
+          && !(back(2)?.type === 'name' && !back(2).member && DECLARATION_KEYWORD.has(back(2).value))) colon = 'statement';
+        else colon = 'type';
+      } else if (entry.kind === 'object') colon = isPunct(previous, ')') ? 'type' : 'property';
+      else if (entry.kind === 'template') colon = 'property';
+      else colon = 'type';
+      if (colon === 'type' && !entry.typeMode && entry.kind !== 'type') {
+        entry.typeMode = isPunct(previous, ')') ? 'return' : 'colon';
+        entry.typeAngles = 0;
+      }
+      index += 1;
+      push({ type: 'punct', value: ':', start, colon, endsExpr: false, boundary: colon === 'statement' });
+      continue;
+    }
+    const multi = ['...', '===', '!==', '==', '!=', '=>', '??=', '??'].find((op) => text.startsWith(op, index));
+    if (multi) {
+      if (multi === '=>') {
+        // An arrow ends a return type annotation; its body is lexed in the arrow's function context.
+        if (entry.typeMode === 'return') entry.typeMode = null;
+        if (!inType(entry)) {
+          const params = entry.lastClose;
+          const isAsync = (isPunct(previous, ')') && params?.at === tokens.length - 1 && params.asyncPrefix)
+            || (previous?.type === 'name' && !previous.member && isName(back(2), 'async') && !back(2).member && !previous.newlineBefore)
+            || (params?.asyncPrefix === true && isPunct(tokens[params.at + 1], ':'));
+          // As in TypeScript, an arrow keeps the enclosing generator context for `yield`.
+          entry.pendingArrow = { await: isAsync, yield: fnOf(entry).yield };
+        }
+      }
+      index += multi.length;
+      push({ type: 'punct', value: multi, start, endsExpr: false });
+      continue;
+    }
+    if (ch === '?' && next === '.' && !/[0-9]/.test(text[index + 2] ?? '')) {
+      index += 2;
+      push({ type: 'punct', value: '?.', start, endsExpr: false });
+      continue;
+    }
+    if (ch === '?') {
+      // `a?: T`, `(a?) =>`, `a?, b`, `a? = 1`: optional marker; otherwise a ternary that a later `:` closes.
+      let peek = index + 1;
+      while (peek < text.length && /\s/.test(text[peek])) peek += 1;
+      if (!':),='.includes(text[peek] ?? ')')) entry.ternary += 1;
+      index += 1;
+      push({ type: 'punct', value: '?', start, endsExpr: false });
+      continue;
+    }
+    if (ch === '=') {
+      // An initializer ends a type annotation; `type Name<...> =` starts a type, and so does
+      // `import Name =` (an entity name or `require('...')` that a line break ends).
+      if (!entry.typeAngles) entry.typeMode = null;
+      if (typeAliasAhead(tokens, startsStatement, typeArgumentsStart)) { entry.typeMode = 'alias'; entry.typeAngles = 0; }
+      index += 1;
+      push({ type: 'punct', value: '=', start, endsExpr: false });
+      continue;
+    }
+    // `function*` declares a generator.
+    if (ch === '*' && isName(previous, 'function') && !previous.member && entry.pendingFunction) entry.pendingFunction.yield = true;
+    // Type argument depth inside a type annotation (`Map<K, V>`).
+    if (entry.typeMode && (ch === '<' || ch === '>')) entry.typeAngles = Math.max(0, (entry.typeAngles ?? 0) + (ch === '<' ? 1 : -1));
     index += 1;
-    push({ type: 'punct', value: ch, start });
+    push({ type: 'punct', value: ch, start, endsExpr: false });
   }
-  return tokens;
+  // TypeScript reparses top-level `await` as a keyword when the file is a module.
+  let module = false;
+  for (let i = 0; i < tokens.length && !module; i++) {
+    const token = tokens[i];
+    if (token.type !== 'name' || token.member) continue;
+    const following = tokens[i + 1];
+    if (token.value === 'import' && isPunct(following, '.') && isName(tokens[i + 2], 'meta')) module = true;
+    else if (token.atTop && token.value === 'export') module = true;
+    else if (token.atTop && token.value === 'import' && !isPunct(following, '(') && !isPunct(following, '.')) module = true;
+  }
+  return { tokens, reparseTopLevelAwait: !topLevelAwait && sawTopLevelAwait && module };
 }
 
 /**
- * Whether a `{` after `previous` opens a block (statement, function or class body) rather than
- * an object literal. Only matters for the `}` that closes it: a `/` after a block starts a regex.
+ * Whether the `>` that ends `tokens` closes type arguments of an expression (`f<T>`, `x as A<B>`):
+ * an operand before the `<`, and only type syntax between (names, literals, `.`, `,`, balanced
+ * brackets with `:`/`?` inside them, single `|`/`&`, `=>`, nested `<...>`). TypeScript then reads
+ * a following `/` as division.
  */
-function blockOpens(tokens) {
-  const previous = tokens[tokens.length - 1];
-  if (!previous) return true;
-  if (previous.type === 'name') return previous.member ? false : (!REGEX_AFTER_KEYWORD.has(previous.value) || BLOCK_AFTER_KEYWORD.has(previous.value));
-  if (previous.type !== 'punct') return false;
-  if (previous.value === ':') return statementColon(tokens, tokens.length - 1);
-  return [')', '=>', ';', '{', '}', '>'].includes(previous.value);
+function closesTypeArguments(tokens, typeArgumentsStart, typescript) {
+  const close = tokens.length - 1;
+  const open = typeArgumentsStart(close);
+  if (open < 1 || open === close - 1 || !endsExpression(tokens[open - 1])) return false;
+  // JavaScript has no type arguments in expressions, except after a (TypeScript-only) `as`/`satisfies`.
+  if (!typescript && !tokens[open - 2]?.typeOperator) return false;
+  let depth = 0;
+  for (let i = open + 1; i < close; i++) {
+    const token = tokens[i];
+    if (token.type === 'name' || token.type === 'string' || token.type === 'number') continue;
+    if (token.type !== 'punct') return false;
+    if ('([{'.includes(token.value)) depth += 1;
+    else if (')]}'.includes(token.value)) { if (--depth < 0) return false; }
+    else if ([':', '?', ';'].includes(token.value)) { if (depth === 0) return false; }
+    else if (!['.', ',', '|', '&', '<', '>', '=>'].includes(token.value)) return false;
+    if ((token.value === '|' || token.value === '&') && isPunct(tokens[i - 1], token.value)) return false;
+  }
+  return depth === 0;
 }
 
-const isStatementBoundary = (token, after) => !token || after?.newlineBefore
-  || (token.type === 'punct' && (token.value === ';' || token.value === '{' || token.value === '}'
-    || (token.value === ')' && token.statementHead)));
+/** Whether `token` can end a type, so that a line break after it may end the type annotation. */
+function endsType(token) {
+  if (token.type === 'name') return token.member || !TYPE_PREFIX_NAME.has(token.value);
+  if (token.type === 'punct') return [')', ']', '}', '>'].includes(token.value);
+  return token.type !== 'regex';
+}
 
-/** Whether the `:` at `colon` ends a label (`name:`) or a `case ...:`/`default:` clause. */
-function statementColon(tokens, colon) {
-  const before = tokens[colon - 1];
-  if (before?.type === 'name' && !before.member && isStatementBoundary(tokens[colon - 2], before)) return true;
-  for (let back = colon - 1; back >= 0; back--) {
-    const token = tokens[back];
-    if (token.type === 'name' && !token.member && (token.value === 'case' || token.value === 'default')) {
-      return isStatementBoundary(tokens[back - 1], token);
-    }
-    if (isStatementBoundary(tokens[back - 1], token)) return false;
+/**
+ * Kind of a `{` after `previous` at `entry`: 'block' (statement, function or class body),
+ * 'object' (object literal or destructuring pattern) or 'type' (type literal). Decides what
+ * follows the matching `}`: a statement (regex) after a block, an operator (division) otherwise.
+ */
+function braceKind(entry, previous, tokens) {
+  if (entry.kind === 'type' || entry.typeChild || entry.typeMode) {
+    if (!previous || (previous.type === 'punct' && TYPE_PREFIX_PUNCT.has(previous.value))
+      || (previous.type === 'name' && !previous.member && (TYPE_PREFIX_NAME.has(previous.value) || previous.typeOperator))) return 'type';
+    if (entry.kind === 'type' || entry.typeChild) return 'type';
+    entry.typeMode = null; // a body after a return type: `function f(): T[] {`
+    return 'block';
   }
-  return false;
+  if (!previous) return 'block';
+  if (previous.type === 'name') {
+    if (previous.member) return 'object';
+    if (previous.typeOperator) return 'type';
+    if (previous.boundary) return 'block';
+    if (DECLARATION_KEYWORD.has(previous.value) || !previous.endsExpr) return 'object';
+    return 'block';
+  }
+  if (previous.type === 'punct') {
+    if (previous.value === ':') return previous.colon === 'statement' ? 'block' : 'object';
+    return [')', '=>', ';', '{', '}', '>'].includes(previous.value) ? 'block' : 'object';
+  }
+  // `declare module 'x' {` and `import 'x'\n{` open blocks.
+  const before = tokens[tokens.length - 2];
+  if (previous.boundary || (previous.type === 'string' && before?.type === 'name' && !before.member
+    && (before.value === 'module' || before.value === 'namespace'))) return 'block';
+  return 'object';
+}
+
+/**
+ * Whether the tokens before an `=` are `type Name`/`type Name<...>` at the start of a statement or
+ * `import Name`/`import type Name` (TypeScript import-equals declaration).
+ */
+function typeAliasAhead(tokens, startsStatement, typeArgumentsStart) {
+  let name = tokens.length - 1;
+  if (isPunct(tokens[name], '>')) name = typeArgumentsStart(name) - 1;
+  const nameToken = tokens[name];
+  const typeToken = tokens[name - 1];
+  if (!nameToken || nameToken.type !== 'name' || nameToken.member || nameToken.newlineBefore) return false;
+  if (isName(typeToken, 'import') && !typeToken.member) return true;
+  if (!isName(typeToken, 'type') || typeToken.member) return false;
+  const before = tokens[name - 2];
+  return startsStatement(before, typeToken) || (before?.type === 'name' && !before.member
+    && ['export', 'declare', 'import'].includes(before.value));
 }
 
 const isLiteral = (token) => token && (token.type === 'string' || token.type === 'template');
@@ -344,8 +671,8 @@ const CLAUSE_PUNCT = new Set(['{', '}', ',', '*']);
  * substitutions contribute their static head only. A tagged template also carries `raw` when its
  * raw quasi differs (for `String.raw`); an escape without a cooked value falls back to the raw text.
  */
-export function extractPathLiterals(text) {
-  const tokens = tokenize(text);
+export function extractPathLiterals(text, options = {}) {
+  const tokens = tokenize(text, options);
   // Reported lines count LF, CRLF and lone CR, as editors do; U+2028/U+2029 end comments but not lines.
   const lineStarts = [0];
   for (let i = 0; i < text.length; i++) {
@@ -429,9 +756,12 @@ function listSourceFiles(directory, fs) {
  *    `--module m` would test a stale or missing sibling build.
  * 3. A lower module referencing the composition root must be an exact baseline edge
  *    (`<file> -> <target>`); a baseline edge no longer present in the source is reported stale.
+ * `.ts`/`.tsx`/`.mts`/`.cts` sources are lexed with TypeScript expression syntax (see tokenize).
  * Limits: paths assembled at run time (path.join of single segments, substitutions) are not seen.
  * JSX is not lexed (no package tsconfig sets `jsx`, so a .tsx source cannot contain it), and Annex B
- * HTML-like comments (`<!--`) are read as code, which can only add findings, never hide one.
+ * HTML-like comments (`<!--`) are read as code, which can only add findings, never hide one. The
+ * lexer is a reduced model of TypeScript's parser: scripts/test_module_graph.mjs pins it to
+ * `createSourceFile` on the reviewed counterexamples, not on every possible program.
  */
 export function scanModuleDependencies(repositoryRoot, options = {}) {
   const fs = options.fs ?? { readdirSync, readFileSync };
@@ -446,7 +776,8 @@ export function scanModuleDependencies(repositoryRoot, options = {}) {
     for (const file of listSourceFiles(moduleRoot, fs)) {
       const rel = relative(repositoryRoot, file).split(sep).join('/');
       const production = rel.startsWith(`src/${moduleName}/src/`);
-      for (const literal of extractPathLiterals(fs.readFileSync(file, 'utf8'))) {
+      const typescript = /\.(?:[cm]?ts|tsx)$/.test(file);
+      for (const literal of extractPathLiterals(fs.readFileSync(file, 'utf8'), { typescript })) {
         const targets = new Set([literal.value, literal.raw].filter((value) => typeof value === 'string')
           .map((value) => resolveRelativeLiteral(rel, value)).filter(Boolean));
         for (const target of targets) {

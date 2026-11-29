@@ -5,7 +5,7 @@ import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import {
   BUILD_ORDER, MODULES, MODULE_DEPENDENCIES, REVERSE_TEST_DEPENDENCY_BASELINE, buildClosure, edgeTarget,
-  extractPathLiterals, resolveRelativeLiteral, scanModuleDependencies,
+  extractPathLiterals, resolveRelativeLiteral, scanModuleDependencies, tokenize,
 } from './lib/module_graph.mjs';
 
 const repositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -139,8 +139,8 @@ const divisionAndRegexCases = [
   [`class A {}\n/'/.test(s);\nconst t = ${ref};`, ['../../c/dist']],
   [`outer: { break outer; }\n/'/.test(s);\nconst t = ${ref};`, ['../../c/dist']],
   [`switch (x) { case 1: { a(); }\n/'/.test(s); }\nconst t = ${ref};`, ['../../c/dist']],
-  [`const r = c ? a : {n: 1}.n / Number(${ref}.n) / 2;`, ['../../c/dist']],
-  [`const o = { a: {n: 1}.n / Number(${ref}.n) / 2 };`, ['../../c/dist']],
+  [`const r = c ? a : {n: 1} / Number(${ref}.n) / 2;`, ['../../c/dist']],
+  [`const o = { a: {n: 1} / Number(${ref}.n) / 2 };`, ['../../c/dist']],
   [`const s = \`a\${\`b\${ {x: 1}.x / Number(${ref}.n) }c\`}d\`;`, ['a', 'b', '../../c/dist']],
   // Every ECMAScript line terminator ends a line comment; U+2028 stays inside a string literal.
   [`// note${LS}const t = ${ref};`, ['../../c/dist']],
@@ -157,6 +157,86 @@ const divisionAndRegexCases = [
 for (const [source, values] of divisionAndRegexCases) {
   assert.deepEqual(extractPathLiterals(source).map(({ value }) => value), values, source);
 }
+// The `}` of an object literal nested in an object literal or a ternary continues the expression.
+for (const source of ['const o = { a: {n: 1} / 2 };', 'const r = c ?\n  a\n  : {n: 1} / 2;']) {
+  const closers = tokenize(source).filter(({ value }) => value === '}');
+  assert.equal(closers[0].blockEnd, false, source);
+}
+
+// Third-round review: nesting context of `{` and `:`, contextual keywords, private names and
+// statements that end without a semicolon. Expected values are TypeScript createSourceFile's.
+const reRef = "/'..\\/..\\/c\\/dist'/.test(s);"; // a regex whose body looks like a path: no literal
+const reThen = `/'/.test(s); const t = ${ref};`; // a regex containing a quote, then a real reference
+const object = `{ valueOf: () => 1 } / Number(${ref}.n) / 2`;
+const thirdRoundCases = [
+  // P2-1: object literals inside object literals, line-broken ternaries and `case` ternaries divide.
+  [`const o = {\n  a: ${object}\n};`, ['../../c/dist']],
+  [`const r = c ?\n  a\n  : ${object};`, ['../../c/dist']],
+  [`switch (x) { case a ? b : ${object}: break; }`, ['../../c/dist']],
+  [`const o = { a: b ? { c: 1 } : ${object} };`, ['../../c/dist']],
+  // P2-1: a label after `else`/`do`/`)`/a clause opens a block; a regex starts after its `}`.
+  [`if (a) b(); else outer: { break outer; }\n${reThen}`, ['../../c/dist']],
+  [`if (a) b(); else outer: { break outer; }\n${reRef}`, []],
+  [`if (a) outer: { break outer; }\n${reRef}`, []],
+  [`do outer: { break outer; } while (0)\n${reRef}`, []],
+  [`switch (x) { case 1: outer: { break outer; } }\n${reRef}`, []],
+  // P2-2: `of`, `await` and `yield` are identifiers outside a for head, an async function and a generator.
+  [`const of = 10;\nconst r = of / 2; const s = ${ref}.n / 2;`, ['../../c/dist']],
+  [`for (const of of of) {}\nconst t = ${ref};`, ['../../c/dist']],
+  [`for (const x of /'/.exec(s)) {}\nconst t = ${ref};`, ['../../c/dist']],
+  [`function f(await) { return await / Number(${ref}.n) / 2; }`, ['../../c/dist']],
+  [`var await = 1; await / Number(${ref}.n) / 2;`, ['../../c/dist']],
+  [`function f(yield) { return yield / Number(${ref}.n) / 2; }`, ['../../c/dist']],
+  [`function* g() { function h() { yield / Number(${ref}.n) / 2; } }`, ['../../c/dist']],
+  [`async function g() { const f = () => await / Number(${ref}.n) / 2; }`, ['../../c/dist']],
+  [`async function g() { class B { x = await / Number(${ref}.n) / 2; } }`, ['../../c/dist']],
+  [`const f = async (x) => await ${reThen}`, ['../../c/dist']],
+  [`const f = async x => await ${reThen}`, ['../../c/dist']],
+  [`const f = async (x): Promise<void> => await ${reThen}`, ['../../c/dist']],
+  [`class A { async [k]() { await ${reThen} } }`, ['../../c/dist']],
+  [`const o = { async *g() { yield /'/.source; await ${reThen} } };`, ['../../c/dist']],
+  // Top-level `await` is a keyword only in a module (import/export/import.meta), as TypeScript reparses it.
+  [`await / Number(${ref}.n) / 2;`, ['../../c/dist']],
+  [`export {};\nawait ${reThen}`, ['../../c/dist']],
+  // P2-2: private names are never keywords; `.for` is a property, so `await (` is a call.
+  [`class A { #return = 1; m() { return this.#return / Number(${ref}.n) / 2; } }`, ['../../c/dist']],
+  [`o.for\nawait (x) / Number(${ref}.n) / 2;`, ['../../c/dist']],
+  // P2-2: declarations and jump statements end at a line break; the next line's `/` starts a regex.
+  ...[
+    "import './local'", "import x from './local'", "export * from './local'", "export { a } from './local'",
+    'import x = N.y', "import x = require('./local')", 'type T = { a: number }', 'type T = A', 'type T<X> = X[]',
+    'type F = (a: number) => void', 'interface I { a: number }', 'declare const x: number', 'let x: number',
+    'let x: Map<string, number>', 'function f(): number', 'function f(): number[] {}', 'export default function () {}',
+    'for (;;) { break', 'for (;;) { continue', 'debugger', 'a: for (;;) { break a', 'a: for (;;) { continue a',
+  ].flatMap((statement) => {
+    const close = statement.includes('{ break') || statement.includes('{ continue') ? ' }' : '';
+    const local = statement.includes("'./local'") ? ['./local'] : [];
+    return [[`${statement}\n${reThen}${close}`, [...local, '../../c/dist']], [`${statement}\n${reRef}${close}`, local]];
+  }),
+  // A type annotation ends at `=`, `,`, `=>` or a body; a function or class expression's `}` divides.
+  [`let x: Map<string, number> = a / Number(${ref}.n) / 2;`, ['../../c/dist']],
+  [`const f = (x): number => x / Number(${ref}.n) / 2;`, ['../../c/dist']],
+  [`let x = y as { a: number } / Number(${ref}.n) / 2;`, ['../../c/dist']],
+  [`const f = function () {}\n/ Number(${ref}.n) / 2;`, ['../../c/dist']],
+  [`const A = class {}\n/ Number(${ref}.n) / 2;`, ['../../c/dist']],
+  [`const { a: b } = o\n/ Number(${ref}.n) / 2;`, ['../../c/dist']],
+];
+for (const [source, values] of thirdRoundCases) {
+  assert.deepEqual(extractPathLiterals(source).map(({ value }) => value), values, source);
+}
+// TypeScript type arguments in an expression (`f<T>`, `x as A<B>`) end an operand, so `/` divides;
+// JavaScript has no `f<T>` and compares. scanModuleDependencies picks the mode from the file suffix.
+const typeArgumentCases = [
+  [`const r = f<number> / Number(${ref}.n) / 2;`, true, ['../../c/dist']],
+  [`const r = x as Map<A, B<C>> / Number(${ref}.n) / 2;`, false, ['../../c/dist']],
+  [`const r = a < b > ${reThen}`, false, ['../../c/dist']],
+  [`const r = a < b && c > ${reThen}`, true, ['../../c/dist']],
+  [`if (a < b) c > ${reThen}`, true, ['../../c/dist']],
+  [`let\nx: number\n${reRef}`, true, []],
+];
+for (const [source, typescript, values] of typeArgumentCases) {
+  assert.deepEqual(extractPathLiterals(source, { typescript }).map(({ value }) => value), values, source);
+}
 // Tagged templates keep the raw quasi (String.raw), so a backslash path is still checked.
 assert.deepEqual(extractPathLiterals('const p = String.raw`..\\..\\c\\dist`;'),
   [{ value: '....cdist', raw: '..\\..\\c\\dist', line: 1, kind: 'path' }]);
@@ -165,13 +245,15 @@ assert.equal(resolveRelativeLiteral('src/a/tests/x.test.ts', '..\\..\\c\\dist'),
 assert.deepEqual(extractPathLiterals(`a;\r\nb;\rc;\n${ref}`).map(({ line }) => line), [4]);
 // Never throws: deterministic fuzz over the characters that switch lexer state.
 let seed = 7;
-const alphabet = ['/', '\\', '`', '${', '}', '{', '(', ')', "'", '"', '!', '++', 'x', 'if', '\n', '\r', LS, '*', 'u{', '1', ' '];
+const alphabet = ['/', '\\', '`', '${', '}', '{', '(', ')', "'", '"', '!', '++', 'x', 'if', '\n', '\r', LS, '*', 'u{', '1', ' ',
+  '?', ':', '=>', '=', ',', ';', '[', ']', '<', '>', '#x', '.', 'async ', 'function ', 'class ', 'type ', 'case ', 'of ', 'for ', 'await ', 'yield ', 'export '];
 for (let round = 0; round < 3000; round++) {
   let text = '';
   for (let length = 0; length < 24; length++) { seed = (seed * 1103515245 + 12345) % 2147483648; text += alphabet[seed % alphabet.length]; }
   assert.doesNotThrow(() => extractPathLiterals(text), JSON.stringify(text));
 }
 console.log('PASS: lexer separates regex from division after postfix ++/--, non-null !, statement heads, keywords and blocks; all line terminators; tagged template escapes never throw');
+console.log('PASS: lexer follows object/ternary/case/label nesting, contextual of/await/yield, private names and semicolon-free declarations and jumps like TypeScript');
 
 // Fixture tree: a -> b; c unrelated; shell is the composition root.
 const fixture = mkdtempSync(join(tmpdir(), 'module-graph-'));
