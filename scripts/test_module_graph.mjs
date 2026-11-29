@@ -309,6 +309,106 @@ const fourthRoundCases = [
 for (const [source, typescript, values] of fourthRoundCases) {
   assert.deepEqual(extractPathLiterals(source, { typescript }).map(({ value }) => value), values, source);
 }
+// Fifth-round review (Gemini 4 Hydrogen xhigh): `as`/`satisfies` types after a line break, stale
+// async parameter lists, arrows inside `<...>`, remaining type syntax and class static blocks.
+// `[source, typescript, values]`; values are TypeScript createSourceFile's (no syntax errors).
+const reDiv = "/'..\\/..\\/c\\/dist'/ 2;"; // a division whose middle operand is a path string
+const fifthRoundCases = [
+  // P2-1: after a line break `||`, `&&`, `??`, `==`, `!=`, an unpaired `?`/`:` end the `as` type; `?`/`:` of its conditional type continue it.
+  [`const z = x as number\n|| (${div});`, true, ['../../c/dist']],
+  [`const z = x as number\n&& (${div});`, true, ['../../c/dist']],
+  [`const z = x as number\n?? (${div});`, true, ['../../c/dist']],
+  [`const z = x as number\n== (${div});`, true, ['../../c/dist']],
+  [`const z = x as number\n=== (${div});`, true, ['../../c/dist']],
+  [`const z = x as number\n!= (${div});`, true, ['../../c/dist']],
+  [`const z = x as number\n!== (${div});`, true, ['../../c/dist']],
+  [`const z = x as number\n? (${div}) : 0;`, true, ['../../c/dist']],
+  [`const z = cond ? x as number\n: (${div});`, true, ['../../c/dist']],
+  [`const z = cond ? x as A extends B\n  ? C\n  : D : (${div});`, true, ['../../c/dist']],
+  [`const z = cond ? x as A extends B\n  ? C\n  : D : [${div}];`, true, ['../../c/dist']],
+  [`const z = x satisfies number\n|| (${div});`, true, ['../../c/dist']],
+  [`const z = x satisfies number\n&& (${div});`, true, ['../../c/dist']],
+  [`const z = x satisfies number\n?? (${div});`, true, ['../../c/dist']],
+  [`const z = x satisfies number\n== (${div});`, true, ['../../c/dist']],
+  [`const z = x satisfies number\n=== (${div});`, true, ['../../c/dist']],
+  [`const z = x satisfies number\n!= (${div});`, true, ['../../c/dist']],
+  [`const z = x satisfies number\n!== (${div});`, true, ['../../c/dist']],
+  [`const z = x satisfies number\n? (${div}) : 0;`, true, ['../../c/dist']],
+  [`const z = cond ? x satisfies number\n: (${div});`, true, ['../../c/dist']],
+  [`const z = cond ? x satisfies A extends B\n  ? C\n  : D : (${div});`, true, ['../../c/dist']],
+  [`const z = cond ? x satisfies A extends B\n  ? C\n  : D : [${div}];`, true, ['../../c/dist']],
+  [`const z = x as A extends B\n  ? C\n  : D\n${D};`, true, ['../../c/dist']],
+  [`const z = x as number\n| string ${D};`, true, ['../../c/dist']],
+  [`const z = x as A\n.B ${D};`, true, ['../../c/dist']],
+  [`const z = x as A\n<B>\n${reRef}`, true, []],
+  // P2-2: an arrow after an earlier `async (...)` (another statement or a ternary) is not async.
+  [`const f = async (x: any): Promise<void> => {};\nconst g = y => await ${D};`, true, ['../../c/dist']],
+  [`const f = async (x: any): Promise<void> => {};\nconst g = y => await ${reDiv}`, true, ['../../c/dist']],
+  [`const f = cond ? async(x) : 1;\nconst g = y => await ${D};`, true, ['../../c/dist']],
+  [`const f = cond ? async(x) : 1;\nconst g = y => await ${D};`, false, ['../../c/dist']],
+  [`const f = cond ? async(x) : 1;\nconst g = y => await ${reDiv}`, true, ['../../c/dist']],
+  [`const f = cond ? async(x) : 1;\nconst g = y => await ${reDiv}`, false, ['../../c/dist']],
+  [`const f = async (x): void => 1, g = y => await ${D};`, true, ['../../c/dist']],
+  [`async(x)\nconst g = y => await ${D};`, false, ['../../c/dist']],
+  [`const f = async (x: any): Promise<void> => {}\nconst g = y => await ${D};`, true, ['../../c/dist']],
+  [`const f = async (x): T => await ${reThen}`, true, ['../../c/dist']],
+  [`const f = async (x): () => void => await ${reThen}`, true, ['../../c/dist']],
+  // P2-3: a line break after `async <T>` keeps the async arrow; `=>` inside `<...>` or a ternary branch does not leak its body.
+  [`const f = async <T>\n() => { await ${reRef} };`, true, []],
+  [`const f = async <T>\n() => { await ${reThen} };`, true, ['../../c/dist']],
+  [`async function g() { f<() => void>(await /'..\\/..\\/c\\/dist'/.test(s)); }`, true, []],
+  [`async function g() { f<() => void>(await /'/.test(s), ${ref}); }`, true, ['../../c/dist']],
+  [`async function g() { class C<T = () => void> {} await ${reRef} }`, true, []],
+  [`async function g() { class C<T = () => void> {} await ${reThen} }`, true, ['../../c/dist']],
+  [`async function g() { class C<T = () => void> {} await ${reThen} }`, false, ['../../c/dist']],
+  [`const f = async <T = () => void>\n() => { await ${reRef} };`, true, []],
+  [`async function g() { class C<T> extends B<() => void> {} await ${reRef} }`, true, []],
+  [`async function g() { function h<T extends () => void>() {} await ${reRef} }`, true, []],
+  [`async function g() { function h<T extends () => void>() {} await ${reThen} }`, false, ['../../c/dist']],
+  [`async function* g<T>() { await ${reThen} yield ${reThen} }`, true, ['../../c/dist', '../../c/dist']],
+  [`async function g() { const h = c ? () => 1 : await ${reRef} }`, true, []],
+  [`async function g() { const h = c ? () => 1 : await ${reRef} }`, false, []],
+  [`const f = async <T,>(x) => await ${reThen}`, false, ['../../c/dist']],
+  [`const f = async <T extends U>(x) => await ${reThen}`, false, ['../../c/dist']],
+  // P2-4: `abstract new`, generic function types, rest, template literal, negative literal and mapped-modifier type arguments; comparisons stay comparisons.
+  [`x as abstract new () => { a: number } ${D};`, true, ['../../c/dist']],
+  [`x as abstract new <T>() => { a: number } ${D};`, true, ['../../c/dist']],
+  [`x as <T>() => { a: number } ${D};`, true, ['../../c/dist']],
+  [`x as new <T>() => { a: number } ${D};`, true, ['../../c/dist']],
+  [`x satisfies abstract new () => { a: number } ${D};`, true, ['../../c/dist']],
+  [`x satisfies abstract new <T>() => { a: number } ${D};`, true, ['../../c/dist']],
+  [`x satisfies <T>() => { a: number } ${D};`, true, ['../../c/dist']],
+  [`x satisfies new <T>() => { a: number } ${D};`, true, ['../../c/dist']],
+  [`x as readonly string[] ${D};`, true, ['../../c/dist']],
+  [`x as unique symbol ${D};`, true, ['../../c/dist']],
+  [`x as typeof import('./x') ${D};`, true, ['./x', '../../c/dist']],
+  [`f<[number, ...string[]]> ${D};`, true, ['../../c/dist']],
+  [`f<\`a\${string}b\`> ${D};`, true, ['a', '../../c/dist']],
+  [`f<{ [K in keyof T]-?: T[K] }> ${D};`, true, ['../../c/dist']],
+  [`f<{ +readonly [K in keyof T]: T[K] }> ${D};`, true, ['../../c/dist']],
+  [`f<{ -readonly [K in keyof T]+?: T[K] }> ${D};`, true, ['../../c/dist']],
+  [`f<1 | -1> ${D};`, true, ['../../c/dist']],
+  [`f<typeof Foo> ${D};`, true, ['../../c/dist']],
+  [`f<import('./x').T> ${D};`, true, ['./x', '../../c/dist']],
+  [`f<<T>() => T> ${D};`, true, ['../../c/dist']],
+  [`const r = a < b - c > ${reThen}`, true, ['../../c/dist']],
+  [`const r = a < b - c > ${reThen}`, false, ['../../c/dist']],
+  [`const r = a < b - 1 > ${reThen}`, true, ['../../c/dist']],
+  [`const r = a < \`x\` > ${reThen}`, false, ['x', '../../c/dist']],
+  [`class C { static { await ${reRef} } }`, true, []],
+  // Class `static { ... }` blocks reserve `await` (ES2022, TypeScript); nested functions and field initializers do not.
+  [`class C { static { await ${reRef} } }`, false, []],
+  [`class C { static { await ${reThen} } }`, false, ['../../c/dist']],
+  [`class C { static\n{ await ${reRef} } }`, false, []],
+  [`class C { static { function h() { await ${D}; } } }`, false, ['../../c/dist']],
+  [`class C { static { class D { x = await ${D}; } } }`, false, ['../../c/dist']],
+  [`class C { static x = await ${D}; }`, true, ['../../c/dist']],
+  [`class C { static m() { return await ${D}; } }`, false, ['../../c/dist']],
+  [`async function g() { class C { static { await ${reRef} } } }`, true, []],
+];
+for (const [source, typescript, values] of fifthRoundCases) {
+  assert.deepEqual(extractPathLiterals(source, { typescript }).map(({ value }) => value), values, source);
+}
 // Tagged templates keep the raw quasi (String.raw), so a backslash path is still checked.
 assert.deepEqual(extractPathLiterals('const p = String.raw`..\\..\\c\\dist`;'),
   [{ value: '....cdist', raw: '..\\..\\c\\dist', line: 1, kind: 'path' }]);
@@ -319,7 +419,7 @@ assert.deepEqual(extractPathLiterals(`a;\r\nb;\rc;\n${ref}`).map(({ line }) => l
 let seed = 7;
 const alphabet = ['/', '\\', '`', '${', '}', '{', '(', ')', "'", '"', '!', '++', 'x', 'if', '\n', '\r', LS, '*', 'u{', '1', ' ',
   '?', ':', '=>', '=', ',', ';', '[', ']', '<', '>', '#x', '.', 'async ', 'function ', 'class ', 'type ', 'case ', 'of ', 'for ', 'await ', 'yield ', 'export ',
-  'as ', 'satisfies ', 'extends ', 'implements ', 'declare ', 'void ', 'let x: '];
+  'as ', 'satisfies ', 'extends ', 'implements ', 'declare ', 'void ', 'let x: ', 'static ', 'abstract ', '-', '...', '||', '\n?', '\n:'];
 for (let round = 0; round < 3000; round++) {
   let text = '';
   for (let length = 0; length < 24; length++) { seed = (seed * 1103515245 + 12345) % 2147483648; text += alphabet[seed % alphabet.length]; }
@@ -328,6 +428,7 @@ for (let round = 0; round < 3000; round++) {
 console.log('PASS: lexer separates regex from division after postfix ++/--, non-null !, statement heads, keywords and blocks; all line terminators; tagged template escapes never throw');
 console.log('PASS: lexer follows object/ternary/case/label nesting, contextual of/await/yield, private names and semicolon-free declarations and jumps like TypeScript');
 console.log('PASS: lexer follows type ASI, class heritage bodies, async generic/optional/parenthesized-return contexts, concise-body ASI, bodyless signatures, as/satisfies types and conditional type arguments like TypeScript (fourth-round counterexamples)');
+console.log('PASS: lexer follows multi-line as/satisfies types, per-arrow async parameter lists, arrows inside type parameters and ternaries, abstract/generic function types, rest/template/negative/mapped type arguments and class static blocks like TypeScript (fifth-round counterexamples)');
 
 // Fixture tree: a -> b; c unrelated; shell is the composition root.
 const fixture = mkdtempSync(join(tmpdir(), 'module-graph-'));

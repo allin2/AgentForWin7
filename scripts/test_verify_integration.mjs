@@ -278,6 +278,49 @@ try {
     `declare function g()\n${pathLikeRegex}\nexport {};\n`,
     `declare const a: number, b: number, c: number, d: number;\nconst r = a < b ? c : d > ${pathLikeRegex}\nexport {};\n`,
   ];
+  // Fifth-round review (P2-1..P2-4, class static blocks): multi-line `as`/`satisfies` types, stale async
+  // parameter lists, arrows inside `<...>`, remaining type syntax and `static {}` blocks.
+  const pathLikeRegexEmpty = "/'..\\/..\\/state\\/dist'/.test('')";
+  const fifthRoundBlocked = [
+    ...['as', 'satisfies'].flatMap((op) => [
+      ...['||', '&&', '??', '==', '===', '!=', '!=='].map((bin) => [`const z = x ${op} number\n${bin} ${grouped};\n`, 2]),
+      [`const z = x ${op} number\n? ${grouped} : 0;\n`, 2],
+      [`const z = cond ? x ${op} number\n: ${grouped};\n`, 2],
+      [`const z = cond ? x ${op} A extends B\n  ? C\n  : D : ${grouped};\n`, 3],
+      [`x ${op} abstract new () => { a: number } ${division};\n`, 1],
+      [`x ${op} <T>() => { a: number } ${division};\n`, 1],
+      [`x ${op} new <T>() => { a: number } ${division};\n`, 1],
+    ]),
+    [`const z = cond ? x as A extends B\n  ? C\n  : D : [1 ${division}];\n`, 3],
+    [`const f = async (x: any): Promise<void> => {};\nconst g = y => await ${division};\n`, 2],
+    [`const f = async (x: any): Promise<void> => {};\nconst g = y => await ${pathLikeRegex}\n`, 2],
+    [`const f = cond ? async(x) : 1;\nconst g = y => await ${division};\n`, 2],
+    [`const f = cond ? async(x) : 1;\nconst g = y => await ${pathLikeRegex}\n`, 2],
+    [`const f = async <T>\n() => { await ${regexThenRef} };\n`, 2],
+    [`async function g() { f<() => void>(await /'/.test(''), ${stateRef}); }\n`, 1],
+    [`async function g() { class C<T = () => void> {} await ${regexThenRef} }\n`, 1],
+    [`f<[number, ...string[]]> ${division};\n`, 1],
+    [`f<\`a\${string}b\`> ${division};\n`, 1],
+    [`f<{ [K in keyof T]-?: T[K] }> ${division};\n`, 1],
+    [`f<{ +readonly [K in keyof T]: T[K] }> ${division};\n`, 1],
+    [`f<1 | -1> ${division};\n`, 1],
+    [`class C { static { await ${regexThenRef} } }\n`, 1],
+  ];
+  const fifthRoundBuilt = [
+    `const f = async <T>\n() => { await ${pathLikeRegexEmpty}; };\nexport {};\n`,
+    `async function g() { f<() => void>(await ${pathLikeRegexEmpty}); }\nexport {};\n`,
+    `async function g() { class C<T = () => void> {} await ${pathLikeRegexEmpty}; }\nexport {};\n`,
+    `async function g() { class C<T> extends B<() => void> {} await ${pathLikeRegexEmpty}; }\nexport {};\n`,
+    `class C { static { await ${pathLikeRegex} } }\nexport {};\n`,
+    `declare const a: number, b: number, c: number;\nconst r = a < b - c > ${pathLikeRegex}\nexport {};\n`,
+  ];
+  // The same lexer runs on JavaScript tests (`.js` lexes `f<T>` as a comparison).
+  const fifthRoundBlockedJs = [
+    [`const f = cond ? async(x) : 1;\nconst g = y => await ${division};\n`, 2],
+    [`const f = cond ? async(x) : 1;\nconst g = y => await ${pathLikeRegex}\n`, 2],
+    [`class C { static { await ${regexThenRef} } }\n`, 1],
+  ];
+  const fifthRoundBuiltJs = [`class C { static { await ${pathLikeRegex} } }\n`];
 
   const commentOnly = verify("// const old = require('../../state/dist');\n/* import { x } from '../../state/dist'; */\nexport {};\n");
   assert.equal(commentOnly.status, 0, commentOnly.stderr);
@@ -299,6 +342,8 @@ try {
     ...thirdRoundBlocked,
     // Fourth-round review: the same failure through type ASI, class heritage, async and `as` contexts.
     ...fourthRoundBlocked,
+    // Fifth-round review: multi-line `as` types, stale async parameter lists, `<...>` arrows, type syntax, static blocks.
+    ...fifthRoundBlocked,
   ]) {
     const blocked = verify(source);
     assert.equal(blocked.status, 1, source);
@@ -311,13 +356,26 @@ try {
   for (const source of ["if (process.env.X) /'..\\/..\\/state\\/dist'/.test('');\nexport {};\n",
     "while (Date.now() < 0) /'..\\/..\\/state\\/dist'/.test('');\nexport {};\n",
     'const tag = (s: TemplateStringsArray) => s.raw;\nexport const t = [tag`\\unicode`, tag`\\x1`, tag`\\u{110000}`];\n',
-    ...thirdRoundBuilt, ...fourthRoundBuilt]) {
+    ...thirdRoundBuilt, ...fourthRoundBuilt, ...fifthRoundBuilt]) {
     const built = verify(source);
     assert.equal(built.status, 0, `${source}\n${built.stderr}`);
     assert.equal(built.built, true);
   }
   // .cts/.mts sources compile (to .cjs/.mjs) under runner's tsconfig, so they are production code.
   writeFileSync(join(fixture, 'src/runner/tests/x.test.ts'), 'export {};\n');
+  const jsTest = 'src/runner/tests/y.test.js';
+  for (const [source, line] of fifthRoundBlockedJs) {
+    const blocked = verify(source, jsTest);
+    assert.equal(blocked.status, 1, source);
+    assert.equal(blocked.built, false, `build ran before the guard failed: ${source}`);
+    assert.ok(blocked.stderr.includes(`build-closure ${jsTest}:${line} -> src/state/dist`), blocked.stderr);
+  }
+  for (const source of fifthRoundBuiltJs) {
+    const built = verify(source, jsTest);
+    assert.equal(built.status, 0, `${source}\n${built.stderr}`);
+    assert.equal(built.built, true);
+  }
+  rmSync(join(fixture, jsTest));
   for (const file of ['src/runner/src/x.cts', 'src/runner/src/x.mts']) {
     const blocked = verify("const s = require('../../state/dist');\n", file);
     assert.equal(blocked.status, 1, file);
@@ -339,3 +397,4 @@ try {
 console.log('PASS: real scanner blocks ./, \\, .., import(), export-from, postfix/non-null division, U+2028-comment and .cts/.mts references before the build; comment-only, statement-head regex and tagged-template sources build');
 console.log('PASS: real scanner follows object/ternary/case/label nesting, contextual of/await/yield, private names and semicolon-free declarations/jumps (third-round counterexamples)');
 console.log('PASS: real scanner follows type ASI, class heritage, async generic/optional/parenthesized-return contexts, concise-body ASI, bodyless signatures, as/satisfies and conditional type arguments (fourth-round counterexamples)');
+console.log('PASS: real scanner follows multi-line as/satisfies types, per-arrow async parameter lists, arrows inside type parameters, abstract/generic function types, rest/template/negative/mapped type arguments and class static blocks in .ts and .js (fifth-round counterexamples)');

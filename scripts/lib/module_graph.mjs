@@ -58,8 +58,8 @@ export function buildClosure(selected, dependencies = MODULE_DEPENDENCIES) {
 // when it stands where only a type can continue (a type is never continued by `/`). The flags
 // come from a nesting stack that knows, per `{`/`(`/`[`/`${`, whether it is a block, an object
 // literal, a class body, a type literal, a statement head or a parameter list; whether the code
-// is inside an async function or a generator; and which `:` is a label, a `case` clause, a
-// ternary branch, an object property or a type annotation. A line break ends a complete type
+// is inside an async function, a generator or a class `static {}` block; and which `:` is a label,
+// a `case` clause, a ternary branch, an object property or a type annotation. A line break ends a complete type
 // annotation, a bodyless signature or a concise arrow body when the next token cannot continue it
 // (automatic semicolon insertion); `x as T` / `x satisfies T` lex `T` as a type that ends at the
 // first token that cannot continue it. The reference is TypeScript's `createSourceFile`;
@@ -83,7 +83,7 @@ const BLOCK_AFTER_KEYWORD = new Set(['do', 'else', 'break', 'continue', 'debugge
 const DECLARATION_KEYWORD = new Set(['let', 'const', 'var']);
 // Inside a type, a `{` after these opens a type literal; after anything else it opens a body.
 const TYPE_PREFIX_PUNCT = new Set([':', '|', '&', '=', '<', ',', '(', '[', '=>', '?', '{']);
-const TYPE_PREFIX_NAME = new Set(['keyof', 'typeof', 'readonly', 'extends', 'is', 'infer', 'unique', 'new']);
+const TYPE_PREFIX_NAME = new Set(['keyof', 'typeof', 'readonly', 'extends', 'is', 'infer', 'unique', 'new', 'abstract']);
 // A line that starts with one of these continues the type of the previous line; any other line
 // break after a complete type ends it (automatic semicolon insertion, as in TypeScript).
 const TYPE_CONTINUATION = /^(?:[|&.?:=,;{}\])>]|(?:extends|is)(?![\w$\u0080-\uffff]))/;
@@ -93,12 +93,17 @@ const EXPRESSION_CONTINUATION_NAME = /^(?:in|instanceof|as|satisfies)(?![\w$\u00
 // assignment operators, `.`/`?.`, a call, an index, a tagged template. Anything else (`{`, prefix
 // `!`, `++`/`--`, a literal, a name) is a new statement by automatic semicolon insertion.
 const EXPRESSION_CONTINUATION_PUNCT = /^(?:\+(?!\+)|-(?!-)|[*/%=<>&|^?:,([`]|\.(?![0-9])|!=)/;
-// After a complete type in `x as T` / `x satisfies T`, these continue the type on the same line:
-// a qualified name, an array or indexed type, type arguments, a single `|`/`&`, a function type
-// arrow and a conditional type. Any other token (a binary operator, `?`, `:`, `,`, `)`) ends it.
-const AS_TYPE_CONTINUATION = /^(?:\.(?![.0-9])|\[|<|=>|[|&](?![|&=])|extends(?![\w$\u0080-\uffff]))/;
+// After a complete type in `x as T` / `x satisfies T`, these continue the type: a qualified name, a
+// single `|`/`&` and a function type arrow on any line; an array or indexed type, type arguments
+// and `extends` only on the same line (as in TypeScript); the `?`/`:` of a conditional type are
+// paired with its `extends` separately. Any other token (`||`, `&&`, `??`, `==`, an unpaired `?`
+// or `:`, `,`, `)`) ends the type.
+const AS_TYPE_CONTINUATION = /^(?:\.(?![.0-9])|=>|[|&](?![|&=]))/;
+const AS_TYPE_SAME_LINE_CONTINUATION = /^(?:\[|<|extends(?![\w$\u0080-\uffff]))/;
 // Function context of class bodies (field initializers are outside async/generator context).
 const PLAIN_FUNCTION = Object.freeze({ await: false, yield: false });
+// A class `static { ... }` block: `await` is reserved there (ES2022), `yield` is not.
+const STATIC_BLOCK = Object.freeze({ await: true, yield: false });
 const OBJECT_METHOD_MODIFIER = new Set(['async', 'get', 'set']);
 
 /**
@@ -302,9 +307,8 @@ function lex(text, topLevelAwait, typescript) {
       // A line break after a complete type ends it unless the next line continues the type. An
       // annotation (`let x: T`, `type A = T`, a return type) then ends its declaration; `x as T`
       // only ends the type and the expression goes on (`x as T\n/ 2` divides).
-      if (entry.typeMode && endsType(previous) && !TYPE_CONTINUATION.test(rest)) {
-        if (entry.typeMode !== 'as') statementEnded = true;
-        else asTypeEnded = true;
+      if (entry.typeMode && entry.typeMode !== 'as' && endsType(previous) && !TYPE_CONTINUATION.test(rest)) {
+        statementEnded = true;
         if (entry.typeMode === 'return') entry.pendingBody = null;
         entry.typeMode = null;
       }
@@ -319,13 +323,19 @@ function lex(text, topLevelAwait, typescript) {
       if (entry.concise && previous.endsExpr && !'})]'.includes(ch)
         && !EXPRESSION_CONTINUATION_PUNCT.test(rest) && !EXPRESSION_CONTINUATION_NAME.test(rest)) entry.concise = null;
     }
-    // `x as T` ends its type at the first token on the line that cannot continue a type.
-    if (entry.typeMode === 'as' && previous && !newlineBefore && !entry.typeAngles && !previous.typeOperator
-      && endsType(previous)) {
+    // `x as T` ends its type at the first token that cannot continue a type, on the same line or
+    // after a line break. A conditional type's `?` needs an open `extends`, its `:` an open `?`.
+    if (entry.typeMode === 'as' && previous && !entry.typeAngles && !previous.typeOperator && endsType(previous)) {
       const rest = text.slice(index, index + 8);
-      if (/^extends(?![\w$\u0080-\uffff])/.test(rest)) entry.asExtends = (entry.asExtends ?? 0) + 1;
-      else if (entry.asExtends && (ch === '?' || ch === ':')) { if (ch === ':') entry.asExtends -= 1; }
-      else if (!AS_TYPE_CONTINUATION.test(rest)) { entry.typeMode = null; entry.asExtends = 0; asTypeEnded = true; }
+      const sameLine = !newlineBefore;
+      if (sameLine && /^extends(?![\w$\u0080-\uffff])/.test(rest)) entry.asExtends += 1;
+      else if (ch === '?' && next !== '.' && next !== '?' && entry.asExtends > 0) { entry.asExtends -= 1; entry.asQuestions += 1; }
+      else if (ch === ':' && entry.asQuestions > 0) entry.asQuestions -= 1;
+      else if (!AS_TYPE_CONTINUATION.test(rest) && !(sameLine && AS_TYPE_SAME_LINE_CONTINUATION.test(rest))
+        && !(sameLine && ch === '(' && typeParametersEnd(tokens, typeArgumentsStart))) {
+        entry.typeMode = null;
+        asTypeEnded = true;
+      }
     }
     // Annotation types are never continued by `/`, so a `/` in them starts a regex; an `as` type
     // ends before an operator, so a `/` after it divides.
@@ -415,7 +425,7 @@ function lex(text, topLevelAwait, typescript) {
         } else if ((value === 'as' || value === 'satisfies') && endsExpression(previous) && !newlineBefore) {
           token.endsExpr = false;
           token.typeOperator = true;
-          if (!entry.typeMode) { entry.typeMode = 'as'; entry.typeAngles = 0; entry.asExtends = 0; }
+          if (!entry.typeMode) { entry.typeMode = 'as'; entry.typeAngles = 0; entry.asExtends = 0; entry.asQuestions = 0; }
         } else if ((isName(previous, 'break') || isName(previous, 'continue')) && !previous.member && !newlineBefore) {
           // `break label` / `continue label` end the statement like a bare `break`.
           token.endsExpr = false;
@@ -455,14 +465,23 @@ function lex(text, topLevelAwait, typescript) {
         paren.fnInfo = methodInfo(entry);
         if (paren.fnInfo?.optional) entry.ternary = Math.max(0, entry.ternary - 1);
       }
-      // `async (` and, in TypeScript, `async <T>(` start the parameters of an async arrow.
+      // `async (` and, with type parameters, `async <T>(` start the parameters of an async arrow.
+      // Only a line break between `async` and what follows it (`(` or `<`) cancels the async arrow.
+      // JavaScript files read `<T>` as JSX, so there only `<T,`, `<T =` and `<T extends U` are type
+      // parameters (TypeScript's JSX disambiguation).
       let asyncAt = tokens.length - 1;
-      if (typescript && isPunct(previous, '>') && !newlineBefore) {
+      let afterAsync = newlineBefore;
+      if (isPunct(previous, '>')) {
         const angle = typeArgumentsStart(asyncAt);
-        asyncAt = angle > 0 && !tokens[angle].newlineBefore ? angle - 1 : -1;
+        const name = tokens[angle + 1];
+        const after = tokens[angle + 2];
+        const typeParameters = angle > 0 && (typescript || (name?.type === 'name' && (isPunct(after, ',') || isPunct(after, '=')
+          || (isName(after, 'extends') && !['=', '>', '/'].includes(tokens[angle + 3]?.value)))));
+        asyncAt = typeParameters ? angle - 1 : -1;
+        afterAsync = typeParameters && tokens[angle].newlineBefore;
       }
       const asyncToken = tokens[asyncAt];
-      paren.asyncPrefix = isName(asyncToken, 'async') && !asyncToken.member && !newlineBefore;
+      paren.asyncPrefix = isName(asyncToken, 'async') && !asyncToken.member && !afterAsync;
       if (typeContext) paren.typeChild = true;
       paren.openAt = tokens.length;
       open(keyword ? 'statementHead' : 'paren', fnOf(entry), paren);
@@ -513,6 +532,8 @@ function lex(text, topLevelAwait, typescript) {
         fn = PLAIN_FUNCTION;
         expressionBody = entry.pendingClass.expression;
         entry.pendingClass = null;
+      } else if (kind === 'block' && entry.kind === 'class' && isName(previous, 'static') && !previous.member) {
+        fn = STATIC_BLOCK;
       }
       open(kind, fn, { expressionBody });
       index += 1;
@@ -546,7 +567,7 @@ function lex(text, topLevelAwait, typescript) {
       // Ends the clause at this level: ternaries, type annotations and concise arrow bodies. A `,`
       // between type arguments (`Map<K, V>`) stays inside the type.
       entry.ternary = 0;
-      if (ch === ';' || !entry.typeAngles) entry.typeMode = null;
+      if (ch === ';' || !entry.typeAngles) { entry.typeMode = null; entry.lastClose = null; }
       entry.concise = null;
       if (ch === ';') { entry.pendingFunction = null; entry.pendingBody = null; entry.pendingClass = null; }
       index += 1;
@@ -558,7 +579,12 @@ function lex(text, topLevelAwait, typescript) {
       // Classify the colon: ternary branch, `case`/`default` clause or label, object property, or
       // type annotation (declarations, parameters, return types, class fields, type members).
       let colon;
-      if (entry.ternary > 0) { entry.ternary -= 1; colon = 'ternary'; }
+      if (entry.ternary > 0) {
+        entry.ternary -= 1;
+        colon = 'ternary';
+        // The `:` of a ternary that encloses a concise arrow body ends that body (`c ? () => a : b`).
+        if (entry.concise && entry.ternary < entry.concise.ternary) entry.concise = null;
+      }
       else if (entry.kind === 'block' || entry.kind === 'top') {
         if (entry.caseOpen) { entry.caseOpen = false; colon = 'statement'; }
         else if (previous?.type === 'name' && !previous.member && startsStatement(back(2), previous)
@@ -580,14 +606,17 @@ function lex(text, topLevelAwait, typescript) {
       if (multi === '=>') {
         // An arrow ends a return type annotation, unless it is the arrow of a function type in that
         // return type (`m(): () => void {`); its body is lexed in the arrow's function context.
-        if (entry.typeMode === 'return' && !(isPunct(previous, ')') && previous.functionTypeParams)) entry.typeMode = null;
+        const endsReturnType = entry.typeMode === 'return' && !(isPunct(previous, ')') && previous.functionTypeParams);
+        if (endsReturnType) entry.typeMode = null;
         if (!inType(entry)) {
           const params = entry.lastClose;
+          // `async (x) =>`, `async x =>`, or `async (x): T =>` when this arrow ends that return type.
           const isAsync = (isPunct(previous, ')') && params?.at === tokens.length - 1 && params.asyncPrefix)
             || (previous?.type === 'name' && !previous.member && isName(back(2), 'async') && !back(2).member && !previous.newlineBefore)
-            || (params?.asyncPrefix === true && isPunct(tokens[params.at + 1], ':'));
+            || (endsReturnType && params?.asyncPrefix === true && isPunct(tokens[params.at + 1], ':'));
+          entry.lastClose = null;
           // As in TypeScript, an arrow keeps the enclosing generator context for `yield`.
-          entry.pendingArrow = { await: isAsync, yield: fnOf(entry).yield };
+          entry.pendingArrow = { await: isAsync, yield: fnOf(entry).yield, at: tokens.length, ternary: entry.ternary };
         }
       }
       index += multi.length;
@@ -611,7 +640,7 @@ function lex(text, topLevelAwait, typescript) {
     if (ch === '=') {
       // An initializer ends a type annotation; `type Name<...> =` starts a type, and so does
       // `import Name =` (an entity name or `require('...')` that a line break ends).
-      if (!entry.typeAngles) entry.typeMode = null;
+      if (!entry.typeAngles) { entry.typeMode = null; entry.lastClose = null; }
       if (typeAliasAhead(tokens, startsStatement, typeArgumentsStart)) { entry.typeMode = 'alias'; entry.typeAngles = 0; }
       index += 1;
       push({ type: 'punct', value: '=', start, endsExpr: false });
@@ -622,7 +651,12 @@ function lex(text, topLevelAwait, typescript) {
     // Type argument depth inside a type annotation (`Map<K, V>`).
     if (entry.typeMode && (ch === '<' || ch === '>')) entry.typeAngles = Math.max(0, (entry.typeAngles ?? 0) + (ch === '<' ? 1 : -1));
     index += 1;
-    push({ type: 'punct', value: ch, start, endsExpr: false });
+    // A `<` right after an ended `x as T` type (`x as A\n<B>`) compares; it opens no type arguments.
+    push({ type: 'punct', value: ch, start, endsExpr: false, afterAsType: asTypeEnded });
+    // A `>` that closes type parameters or arguments around `(...) =>` (`f<() => void>(`,
+    // `class C<T = () => void> {`) shows the arrow was a function type: its concise body ends.
+    if (ch === '>' && entry.concise && isPunct(tokens[entry.concise.at - 1], ')')
+      && angleOpensBefore(tokens, entry.concise.at)) entry.concise = null;
   }
   // TypeScript reparses top-level `await` as a keyword when the file is a module.
   let module = false;
@@ -639,14 +673,15 @@ function lex(text, topLevelAwait, typescript) {
 
 /**
  * Whether the `>` that ends `tokens` closes type arguments of an expression (`f<T>`, `x as A<B>`):
- * an operand before the `<`, and only type syntax between (names, literals, `.`, `,`, balanced
- * brackets with `:`/`?` inside them, single `|`/`&`, `=>`, nested `<...>`, conditional types
- * `A extends B ? C : D`). TypeScript then reads a following `/` as division.
+ * an operand before the `<`, and only type syntax between (names, literals, template literal
+ * types, `.`, `,`, balanced brackets with `:`/`?` inside them, single `|`/`&`, `=>`, nested `<...>`,
+ * conditional types `A extends B ? C : D`, rest elements `...T`, negative literals `-1` and mapped
+ * type modifiers `-?`/`+readonly`). TypeScript then reads a following `/` as division.
  */
 function closesTypeArguments(tokens, typeArgumentsStart, typescript) {
   const close = tokens.length - 1;
   const open = typeArgumentsStart(close);
-  if (open < 1 || open === close - 1 || !endsExpression(tokens[open - 1])) return false;
+  if (open < 1 || open === close - 1 || !endsExpression(tokens[open - 1]) || tokens[open].afterAsType) return false;
   // JavaScript has no type arguments in expressions, except after a (TypeScript-only) `as`/`satisfies`.
   if (!typescript && !tokens[open - 2]?.typeOperator) return false;
   let depth = 0;
@@ -657,17 +692,52 @@ function closesTypeArguments(tokens, typeArgumentsStart, typescript) {
   for (let i = open + 1; i < close; i++) {
     const token = tokens[i];
     if (token.type === 'name') { if (depth === 0 && token.value === 'extends' && !token.member) openExtends += 1; continue; }
-    if (token.type === 'string' || token.type === 'number') continue;
+    if (token.type === 'string' || token.type === 'number' || token.type === 'template' || token.type === 'templateTail') continue;
     if (token.type !== 'punct') return false;
+    if (token.value === '-' || token.value === '+') {
+      // `-1` where a type starts; `-?`, `+?`, `-readonly`, `+readonly` in a mapped type.
+      const following = tokens[i + 1];
+      const before = tokens[i - 1];
+      const literal = token.value === '-' && following?.type === 'number' && i + 1 < close
+        && (before.type === 'punct' ? !')]}>'.includes(before.value) : isName(before, 'extends') && !before.member);
+      const modifier = depth > 0 && (isPunct(following, '?') || (isName(following, 'readonly') && !following.member));
+      if (!literal && !modifier) return false;
+      continue;
+    }
     if ('([{'.includes(token.value)) depth += 1;
     else if (')]}'.includes(token.value)) { if (--depth < 0) return false; }
     else if (token.value === ';') { if (depth === 0) return false; }
     else if (token.value === '?' && depth === 0) { if (openExtends === 0) return false; openExtends -= 1; openQuestions += 1; }
     else if (token.value === ':' && depth === 0) { if (openQuestions === 0) return false; openQuestions -= 1; }
-    else if (!['.', ',', '|', '&', '<', '>', '=>', '?', ':'].includes(token.value)) return false;
+    else if (!['.', ',', '|', '&', '<', '>', '=>', '?', ':', '...'].includes(token.value)) return false;
     if ((token.value === '|' || token.value === '&') && isPunct(tokens[i - 1], token.value)) return false;
   }
   return depth === 0 && openQuestions === 0;
+}
+
+/** Whether the `>` that ends `tokens` closes a `<` at the same bracket depth before `tokens[at]`. */
+function angleOpensBefore(tokens, at) {
+  let brackets = 0;
+  let angles = 0;
+  for (let i = tokens.length - 1; i >= 0 && tokens.length - i < 256; i--) {
+    const token = tokens[i];
+    if (token.type !== 'punct') continue;
+    if (')]}'.includes(token.value)) brackets += 1;
+    else if ('([{'.includes(token.value)) { if (--brackets < 0) return false; }
+    else if (brackets === 0 && token.value === '>') angles += 1;
+    else if (brackets === 0 && token.value === '<' && --angles === 0) return i < at;
+    else if (brackets === 0 && token.value === ';') return false;
+  }
+  return false;
+}
+
+/** Whether `tokens` ends with the `>` of type parameters that start a function type (`as <T>(`). */
+function typeParametersEnd(tokens, typeArgumentsStart) {
+  const close = tokens.length - 1;
+  if (!isPunct(tokens[close], '>')) return false;
+  const open = typeArgumentsStart(close);
+  const before = tokens[open - 1];
+  return open > 0 && (before.typeOperator === true || !endsType(before));
 }
 
 /**
