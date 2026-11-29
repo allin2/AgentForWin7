@@ -1,0 +1,81 @@
+# 架构治理统一台账（R1）
+
+状态：`DRAFT_READY_FOR_REVIEW`。本台账记录治理批次与候选任务，不构成新的实现授权。
+授权登记见[任务索引](../tasks/README.md#当前工作与待批准任务)中的“架构治理 R1”段落。
+基线提交 `0dea4bbc4501e8a740e5af184359d8193c7b9fb2`（`main`），工作分支 `gov/arch-governance-r1`。
+全部结论的证据层级为开发机（Linux，Node 20.17.0）。Win10、Win7 实机验证为 `NOT_PERFORMED`。
+独立复审为 `NOT_PERFORMED（待 GPT-6.2 Sol Max 独立复审）`；复审前各批次不合入 `main`。
+
+## 1. 轻量全局架构概览
+
+以下“事实”由当前源码与 `scripts/verify_integration.mjs` 核对；“推断”与“待核实”单独标注。
+
+| 维度 | 已确认事实 | 证据位置 |
+|---|---|---|
+| 模块 | 7 个 TS 包：core、gateway、git-adapter、runner、shell、state、workspace；各包 `rootDir: ./src`，独立 `dist` | `src/*/tsconfig.json`、根 `package.json` |
+| 组合根 | `src/shell/product/*.js`（Electron main 进程 JS）按 `X/dist` 字符串延迟加载 6 个兄弟包；包内产品源码之间无直接 import | `src/shell/product/main.js:254`、`desktop-host.js:20`、`a9-agent-runtime.js:38` |
+| 依赖方向 | 构建闭包由 `verify_integration.mjs` 手工声明；兄弟包导入只出现在测试与组合根 | `scripts/verify_integration.mjs:39` |
+| 打包 | 发布构建整体复制 `src/shell/product` 和各包 `dist`；各历史版本的完整性清单逐个列出 product 文件名 | `scripts/release/build-a9-product-v3.mjs:690`、`release/win7-product-v3/a9-package-integrity*.cjs` |
+| 状态所有权 | SQLite Schema 4 由 state 包 `A9PersistenceManager` 拥有；主进程维护唯一活动对话；Renderer 无 fs/进程/凭据能力 | `docs/ARCHITECTURE.md` §10–§11 |
+| 外部契约 | Schema IPC 9、SQLite Schema 4、Provider OpenAI-compatible SSE、Office 工具错误码（模型与 UI 可见） | `docs/ARCHITECTURE.md`、`src/shell/src/ipc/schema.ts` |
+| 验证入口 | `npm run build`、`npm run test:local`（日常 7 模块）、`npm test`、`npm run docs:check`、`npm run verify:tools` | `scripts/README.md` |
+
+推断：Office 六个宿主模块（archive、batch、mail、report、skills、template）由同一模板复制生成，因此共享规则漂移风险高。
+待核实：仓库外是否存在直接 require `workspace/dist/a9-office-*.js` 内部函数的调用方。当前仓库内无此类引用。
+
+## 2. 统一任务台账
+
+状态取值：`DONE`、`IN_PROGRESS`、`BLOCKED_DECISION`、`DEFERRED`。
+
+| ID | 问题与证据 | 影响范围 | 预期收益 | 成本与风险 | 验收条件 | 状态 | 阻塞或说明 |
+|---|---|---|---|---|---|---|---|
+| G-01 | Office 宿主内核六处复制：身份形状规则、canonical JSON、深冻结、五字段文件身份、常规文件/目标缺失检查、描述符复核哈希。证据：`src/workspace/src/a9-office-{archive,batch,mail,report,skills,template}.ts` 各自的 `validateIdentity`/`identityKey`/`fileStat`/`absent`/`canonicalJson`/`freeze`，以及 archive/batch 两份 `hashFile` | workspace 包 6 个 Office 服务；经 `A9WorkspaceService` 被 core 工具与 shell 组合根调用 | 每条规则只有一个实现；身份规则或 TOCTOU 哈希序列只改一处 | 低：纯内部函数，错误码保持各模块字面量；计划哈希依赖 canonical JSON 字节，实现逐字保留 | 6 模块错误码不变；canonical JSON 字节不变；内核契约测试含变异反例；workspace 与 shell 回归通过 | `IN_PROGRESS` | 批次 B2 |
+| G-02 | Office 相对路径规则分歧：保留内部临时前缀集合不一致。archive 输出拒绝 `archive/batch/transfer/tpl/rep/mail/skl`；mail 拒绝前 6 项；report 拒绝前 5 项；template 拒绝前 4 项；batch 只按 `excluded()` 拒绝 `.git`/`.agent_recovery`/`~$`/隔离区。证据：各文件 `relativeName`/`relativeDir` | Office 工具的输出路径校验（模型可见拒绝码） | 一处维护保留前缀与 Windows 保留名规则 | 统一会让当前允许的路径被拒绝，属于行为变更 | 负责人裁定统一的保留前缀集合后再实施 | `BLOCKED_DECISION` | 见 §4 P-01 与疑似缺陷 D-01 |
+| G-03 | 模块依赖图无自动约束：构建闭包手工声明，测试新增兄弟 `dist` 导入时 `--module X` 定向运行会加载未重建的旧产物；包内产品源码新增兄弟导入也无检查 | `scripts/verify_integration.mjs`、7 个包的测试与源码 | 依赖方向可执行；定向测试不再静默使用旧 `dist` | 低：只读扫描，当前违规 0；存量反向测试依赖建立基线 | 新守卫进入每次 build/test；反例测试证明能拦截新增违规 | `IN_PROGRESS` | 批次 B3 |
+| G-04 | 组合根的兄弟模块定位逻辑三处复制（`../../X`、`../X` 两级候选），错误文本各异。证据：`src/shell/product/main.js:254`、`desktop-host.js:20`、`a9-agent-runtime.js:38` | Shell 主进程启动、A8 宿主、A9 运行时 | 打包布局知识一处维护 | 低；新增 product 文件会波及历史完整性清单，因此只能复用现有文件 | 三处加载路径与错误文本不变；Shell 回归通过 | `IN_PROGRESS` | 批次 B4 评估 |
+| G-05 | 活动对话读取规则两处复制。证据：`src/shell/product/a9-product-ipc.js:91`、`a9-workspace-registry.js:10` | IPC 范围校验、工作区注册表 | 活动对话判定一处维护 | 低 | IPC 与注册表回归通过 | `IN_PROGRESS` | 批次 B4 评估 |
+| G-06 | 凭据脱敏实现分散：gateway `security/index.ts`、runner `trusted-shell-runner.ts:1081`、state `audit.ts`、workspace `review-staging.ts:1079`、shell `a9-agent-runtime.js:851` 等 | 安全边界：日志、审计、持久化前扫描 | 脱敏规则单一来源 | 高：属于安全语义；各处输入类型与覆盖范围不同 | 负责人与安全文档确认统一口径后另立任务 | `BLOCKED_DECISION` | 见 §4 P-02；本轮不改 |
+| G-07 | `canonicalJson` 另有 6 种语义不同的实现（core approval-binding/context-manager、state store/a8-persistence、workspace review-staging、shell desktop-host） | 审批绑定、Review 暂存、持久化哈希 | 统一可减少哈希口径歧义 | 中高：`undefined`、数组和数值处理不同，合并会改变已持久化哈希 | 先逐一建立字节级对照，再决定是否合并 | `DEFERRED` | 语义不同，不属于无理由重复 |
+| G-08 | `diceSimilarity` 两份（`readonly.ts:516`、`replace.ts:128`） | 文件名纠错建议、替换锚点提示 | — | — | — | `DEFERRED` | `bigrams` 归一化不同（replace 做 trim+小写），属于不同策略，保留 |
+| G-09 | 下层测试反向依赖组合根：state 测试 4 个文件 require `shell/product`，gateway 测试 1 个文件 require `shell/product/a9-agent-runtime` | state、gateway 测试与 shell 组合根 | 下层包可独立验证 | 中：需把纯函数（历史检索、持久化上下文）下沉到 state | B3 以基线冻结存量并阻止新增；下沉另立批次 | `DEFERRED` | 存量基线见 `scripts/lib/module_graph.mjs` |
+| G-10 | 发布完整性清单逐版本列出 product 文件名（约 20 份 `a9-package-integrity-w*.cjs`） | 打包与历史候选复核 | 新增 product 文件无需改历史清单 | 高：历史候选合同不得改写 | 负责人决定新版本清单的生成方式 | `DEFERRED` | 历史合同冻结；本轮避免新增 product 文件 |
+| G-11 | 巨型文件：`a9-workbench.js` 7643 行、`a9-agent-runtime.js` 5120 行、`a9-persistence.ts` 4943 行 | Renderer、A9 运行时、State | 降低理解与并行修改冲突 | 高：Phase C C1 拆分进行中，多分支并行修改 | 与 Phase C 所有者协调后按职责拆分 | `DEFERRED` | 共享区域，需指定所有者 |
+| G-12 | 模块清单在多处重复：`verify_integration.mjs`、`build-a9-product-v3.mjs:33` 与 `:692`、`context_project.mjs:112` | 构建、打包、上下文投影 | 模块增删一处维护 | 打包工具改动需 `verify:release` 与发布合同复核 | B3 先让 verify 入口与守卫共用一份图；打包工具另行处理 | `DEFERRED` | 打包工具属发布路径 |
+| G-13 | core 内 4 份相同的 `sha256(string)`（`context-compactor.ts`、`context-manager.ts`、`tool-observation.ts`、`working-memory.ts`） | core | 很小 | 低 | — | `DEFERRED` | 收益不足以单独成批 |
+| G-14 | `a9-office-template.ts` 中 `SAFE_TAG_RE`、`EMPTY_SHA256` 未使用；标签校验实际在 Worker `office-template-core.js:24` 执行 | workspace | 删除死代码 | 低 | `tsc --noUnusedLocals` 无该两项 | `DEFERRED` | 与 B2 目标无关，留作后续小清理 |
+
+## 3. 批次记录
+
+批次结果按“完成内容、迁移与删除、验证、防回归约束、提交、剩余事项”记录。
+提交 SHA 在下一次台账更新时补录；最终 SHA 见交付报告。
+
+### B1 台账与范围登记
+
+- 完成：建立本台账与全局概览，在任务索引登记治理范围。
+- 迁移与删除：无代码变更。
+- 验证：`npm run docs:check`。
+- 剩余：无。
+
+## 4. 待决策提案与疑似缺陷
+
+### P-01 统一 Office 输出路径保留前缀（对应 G-02）
+
+- 现状比较：保持现状时，各模块各自维护前缀，新增模块易漏项。统一为全集时，template/report/mail/batch 会拒绝 `.a9-mail-` 等此前允许的输出目录名。
+- 建议：以 archive 的 7 项全集为准，抽取到 `a9-office-kernel.ts`，各模块显式调用。需负责人确认这是可接受的拒绝范围扩大。
+
+### P-02 凭据脱敏口径统一（对应 G-06）
+
+- 现状比较：保持现状时，各边界独立维护脱敏模式。统一时，需要定义共享模式表和各边界的输入形态。
+- 建议：先产出一张逐边界对照表（模式、输入类型、截断、测试），再决定是否建立 state 或 core 拥有的共享模式表。本轮不改实现。
+
+### D-01 疑似缺陷：Office 输出可落入其他模块的内部临时前缀
+
+- 现象：template 路径可使用 `.a9-rep-x/`、`.a9-mail-x/`、`.a9-skl-x/` 段；report 可使用 `.a9-mail-x/`、`.a9-skl-x/` 段；mail 可使用 `.a9-skl-x/` 段。
+- 影响：这些目录名与其他 Office 模块的临时文件前缀相同，可能被后续清理或扫描逻辑误认。实际影响 `UNKNOWN`，未构造端到端反例。
+- 处置：不在本轮修改；随 P-01 裁定。
+
+## 5. 验证限制
+
+- 证据层级只有开发机。Win10、Win7 实机均为 `NOT_PERFORMED`。
+- 日常集合按 `scripts/README.md` 移出两项慢检查，并在 Linux 区分大小写文件系统上移出 1 项，运行时打印 `NOT_PERFORMED`。
+- 独立复审为 `NOT_PERFORMED（待 GPT-6.2 Sol Max 独立复审）`。
