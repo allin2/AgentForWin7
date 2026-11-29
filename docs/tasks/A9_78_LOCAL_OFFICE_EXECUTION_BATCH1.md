@@ -236,3 +236,10 @@ Win7-Validation: NOT_PERFORMED
 - Win7 收到 129,586,122 字节的 dev.3 ZIP，SHA-256 与 `6e5c92e3…` 一致。通过 4,860 件归档文件解包校验后，运行 `e86b6bc8-d905-4c04-9c50-295b7b7355d7` 在隔离副本上以普通 `agent`、Session 1、Medium 权限逐项验证 4,859 个清单文件。Windows 产品在 Electron 22.3.27 / Node 16.17.1 启动、渲染并正常退出。回收报告的 9 个启动文件摘要均和包内原件一致。
 - `DEV_CHANNEL PASS`。2026-11-29 10:49:12～10:49:26 UTC，真实 D-013 `ac59572e…` 与 PDFium `c31290ce…` 完成 5 次调用。覆盖中文路径、多页文字和表格、数字差异、SQLite FTS 检索与扫描件拒绝，且每次都有 Job containment 和清理确认。真实 ABI 110 SQLite、便携 Python、BusyBox、XLS 和 Excel 对账撤销均通过，办公消费者完成 7 个作业。办公夹具报告仍使用原模式名 `Win10 packaged D-013 and SQLite`，实际平台由本轮桌面身份与产品启动报告绑定。外部模型请求为零。
 - 12 件返回证据全部逐项复算字节数和 SHA-256。最晚回收于 10:49:53 UTC 完成。实机回读确认本轮临时任务、进程及测试目录均为零，锁闲置，原 Alpha.10 的 4 个 PID 与预检相同。原件与 `verified-target-evidence.json` 位于 `outputs/a9-78/win7-dev3-530e8063/`。同一 dev.3 的 Win10 整包运行、正式门 A/B、[性能预算 #1～#12](../PERFORMANCE_BUDGET.md) 和发布仍为 `NOT_PERFORMED`。
+
+### Win10 dev.3 同包开发验证
+
+- 负责人要求继续执行 Win10 整包冒烟。原 dev.3 ZIP SHA-256 为 `6e5c92e32a6afafae8a48018f031237bda15aafa1ea352cb07bfaf9807b1287a`，绑定 `530e8063c4c493c8861596c646d631d7e47590f8` 和原清单 `f32c56b6…`。12 件输入上传后逐项复算 SHA-256，两件派发脚本通过真实 PowerShell 5.1 语法检查。测试输入清单 SHA-256 为 `1f24e9b10ee3f80841f51ff1658bfce188c9fda93cfb920f52255810d6aa49da`。
+- `DEV_CHANNEL PASS`。2026-11-29 10:53:16～10:53:40 UTC，Win10 build 19045 `WIN-2JQ66JE4HTQ` 的 `a9builder` 普通桌面 Session 2、Medium 权限实际运行。产品开窗、渲染并正常退出，9 个启动文件摘要与 ZIP 中的原字节一致。包内真实新版 D-013 与 PDFium 完成 5 次调用，覆盖 PDF 文字和表格、数值差异、FTS 检索与缓存命中、扫描件拒绝，每次均确认 Job 回收。Python、BusyBox、SQLite、XLS 和 Excel 对账撤销完成 7 个办公作业。三个阶段的 stderr 均为空。
+- 第一次生成本地证据回收器时，引号错误被 Python 语法检查拒绝，未发起传输。修正后回收 10 件原始文件，均匹配 Win10 SHA-256。收尾回读确认一次性任务已禁用、实例为零、解包目录不存在，Session 2 无相关进程。原始记录和 `evidence/verification.json` 位于 `outputs/a9-78/win10-product-smoke-pdf-530e8063-r1/`。
+- dev.3 的 Win10 和 Win7 整包开发验证均已完成，证据绑定同一 ZIP。正式候选仍需独立身份和输入锁，核对开发实测中可继承的组件及需复验的启动和执行路径，并补齐适用验收覆盖矩阵。当前已登记 `release/a9-alpha11` 的 `0.3.0-alpha.11` / `WIN7-65`，A9-78 的正式版本号及候选号尚未分配。正式门 A/B、[性能预算 #1～#12](../PERFORMANCE_BUDGET.md) 和发布为 `NOT_PERFORMED`。

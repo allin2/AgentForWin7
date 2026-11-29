@@ -12,7 +12,7 @@
 
 ## 当前交付、进行中的工作与授权
 
-- [A9-78 纯内网办公与执行第 1 批](tasks/A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md#win7-dev3-整包开发验证) 的开发包 `0.3.0-a9.78.dev.3` 在 Win7 SP1 x64 普通桌面取得 `DEV_CHANNEL PASS`。源码 `530e8063…`，ZIP `6e5c92e3…`，运行 `e86b6bc8…`。覆盖产品启动、新 D-013/PDFium 提取与检索、便携 Python/BusyBox、XLS 和 Excel 对账撤销。任务、进程和临时目录均为零。dev.3 的 Win10 整包运行、性能实测、正式门 A/B 与发布为 `NOT_PERFORMED`。dev.2 的 Win10 和 Win7 记录保留在任务书。
+- [A9-78 纯内网办公与执行第 1 批](tasks/A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md#win10-dev3-同包开发验证) 的同一开发包 `0.3.0-a9.78.dev.3` 在 Win10 和 Win7 SP1 x64 普通桌面均取得 `DEV_CHANNEL PASS`。源码 `530e8063…`，ZIP `6e5c92e3…`，Win7 运行 `e86b6bc8…`。覆盖产品启动、新 D-013/PDFium 提取与检索、便携 Python/BusyBox、XLS 和 Excel 对账撤销。两轮任务均已收尾，相关进程和临时目录均为零。性能实测、正式门 A/B 与发布为 `NOT_PERFORMED`。dev.2 的 Win10 和 Win7 记录保留在任务书。
 
 - [Staging State 与 Shell 修复合入](tasks/README.md#当前工作与待批准任务) 基于私有主线 `9c7d1ad3…`，移植 `95055739…` 的 State/Shell 修复与对应测试。内容涵盖损坏元数据、Provider 入场、目录改名和锁续期诊断。Linux 开发机的同源码组合通过 State 定向回归 331 项、Shell 定向回归 87 项。Windows 夹具沿用主线 `76d8327a…`。本组合的 Win7 实机验证为 `NOT_PERFORMED`，PID 复用导致的锁接管仍为 `BLOCKED`。见 [ADR-0364](DECISIONS.md#adr-0364-staging-state-与-shell-修复合入)。
 
