@@ -221,3 +221,12 @@ Win7-Validation: NOT_PERFORMED
 
 - AGY Gemini 4 Neon High 独立复核为 `PASS`，P0、P1、P2 均为零。复核绑定 `595576b6…`、冻结 Kit `387bcc19…`、两份实际 Win10 回包、同字节 helper `ac59572e…`、候选 PDFium `c31290ce…` 及 18 件通知清单 `466411c8…`。新旧双回包核验通过，九项真实回包语义篡改均被拒绝。保留 `outputs/a9-78/win10-d013-pdf-r2/agy-review-receipt.json`。
 - 独立正式候选准备继续使用 D-017 已复核的新输入。先用 `0.3.0-a9.78.dev.3` 做开发级整包装配，覆盖新原生输入一起进入安装包后的路径、加载和闭包。新 [开发输入锁](../../release/win7-product-v3/a9-78-pdf-r2-dev-input-lock.json) 绑定双回包、PDFium、两份来源锁和 18 件通知。dev.2 保持原版本、锁和证据。dev.3 的开发验证与正式门 A/B 独立记录。
+
+### dev.3 整包开发机验证
+
+- `Win7CodingAgent-0.3.0-a9.78.dev.3-win7-x64.zip` 由干净提交 `530e8063c4c493c8861596c646d631d7e47590f8` 生成。ZIP SHA-256 为 `6e5c92e32a6afafae8a48018f031237bda15aafa1ea352cb07bfaf9807b1287a`，清单为 `f32c56b6dcaf476f17fcb7b92bc0d21b28cbfe31ef56141b005548ec2323c5d3`，输入锁为 `f0733825481a613d461593e5b3718a2f282fad75d0fe51dffef026adbc30e075`。开发机验证 4,859 个清单文件、随包说明、原生输入和 SBOM。原 dev.2 ZIP 仍通过原锁复验。用原锁验证 dev.3 时因身份不符被拒绝。
+- 从实际 ZIP 解包，在开发机用 Electron `22.3.27`、Node `16.17.1` 和 ABI `110` 加载包内 Runtime、Runner、办公服务和工作区。PDF 提取、数字差异、检索及缓存命中、扫描件拒绝与清理通过。Excel/XLS 消费者完成 7 个作业，覆盖对账与撤销。运行使用同源 macOS PDFium、ABI 110 SQLite 和开发机 Python 加载包内 wheel。真实包内 Windows 可执行文件与模块的运行留待桌面验证。对补充来源锁做等长字节改动后，包内 Runtime 准确拒绝。Shell 打包运行时定向回归 63 项通过。
+- 包和证明材料位于 `outputs/a9-78/developer-package-pdf-530e8063/`。本地开发通道 ZIP 校验器接受 4,860 个归档文件，所需办公与 PDF 夹具共 8 件已绑定摘要。同版 Electron 的 `original-fs` 读取器通过控制器的 4,859 项物理文件校验，拒绝等长修改的 `default_app.asar`。控制器与验证材料位于 `win7-dev-material/`。
+- `dev2-dev3-file-delta.json` 记录两份包的完整文件摘要差异。两包有 4,845 个文件摘要相同，包括 Electron、SQLite、便携 Python 与 BusyBox。新一轮实机仍需直接执行新版 helper、PDFium 和包内入口。
+- 开发机 `npm run verify:release` 为 `PASS`，418 项通过、0 项失败。16 项历史归档、历史候选或 Windows PowerShell 5.1 检查记录为 `NOT_PERFORMED`。原始日志为 `outputs/a9-78/dev3-verify-release.log`，文档与 Git 差异检查通过。
+- 下一次 Win7 开发级验证待负责人开窗。只在 `DCCS-CHAIZL-PC` 的普通 `agent` 桌面运行同一 ZIP，覆盖启动、真实 D-013/PDFium 和便携办公工具，运行后回收证据并核对清理。预检复查主机身份、控制台、闲置锁及容量。历史 dev.2 的时限、容量例外和锁交接按原授权保留。dev.3 的 Windows 整包运行、[性能预算 #1～#12](../PERFORMANCE_BUDGET.md)、正式门 A/B 和发布为 `NOT_PERFORMED`。
