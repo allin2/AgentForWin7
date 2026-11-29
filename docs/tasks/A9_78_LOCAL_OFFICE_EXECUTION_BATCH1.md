@@ -100,4 +100,11 @@ Win7-Validation: NOT_PERFORMED
 ### Win10 整包冒烟准备
 
 - 通过既有 SSH 主机密钥只读确认 `WIN-2JQ66JE4HTQ` 的 `a9builder` 已在 console Session 2 登录。系统临时目录和既有构建根均无重解析点。计划运行使用独立的 `product-smoke-547dc7d1-r1`，避免混入 helper 双构建历史。
-- [启动脚本](../../scripts/release/validation/win10/start-a9-78-product-smoke.ps1) 校验固定 ZIP、输入及普通用户身份。被测产品走包自带的启动测试入口，表格消费者走包内 D-013 和 SQLite。Python、BusyBox、XLS 索引和 Excel 对账撤销用离线夹具执行，日志留在独立运行目录。开发机已从同一 ZIP 解包复跑表格消费者，7 个作业通过。Win10 PowerShell 5.1 解析启动脚本与派发脚本均无语法错误。Win10 整包执行等待运行授权，现为 `NOT_PERFORMED`。
+- [启动脚本](../../scripts/release/validation/win10/start-a9-78-product-smoke.ps1) 校验固定 ZIP、输入及普通用户身份。被测产品走包自带的启动测试入口，表格消费者走包内 D-013 和 SQLite。Python、BusyBox、XLS 索引和 Excel 对账撤销用离线夹具执行，日志留在独立运行目录。开发机已从同一 ZIP 解包复跑表格消费者，7 个作业通过。Win10 PowerShell 5.1 解析启动脚本与派发脚本均无语法错误。
+
+### Win10 整包冒烟结果
+
+- 负责人授权运行一次整包验证。`product-smoke-547dc7d1-r1` 于 2026-11-29 05:46:40～05:47:02 UTC 在 Win10 x64 build 19045 的 `a9builder` 普通桌面 Session 2、Medium 完整性完成，结论为 `DEV_CHANNEL PASS`。开发 ZIP 来自 `547dc7d1…`，SHA-256 为 `d8b31e369c61b38c55b3edcd93e1211b20d6d0927ec98013bfcda0121c814091`。测试脚本绑定本地提交 `6dccf2e9…`。9 件上传输入的摘要与本地一致。首次摘要回读超出 Windows 命令行长度，改用循环回读后通过，保留首次日志。
+- 产品自带启动测试在 Electron 22.3.27 / Node 16.17.1 加载真实 Renderer，诊断请求返回，运行错误为零，进程退出码为 0。启动报告中的 Main、Preload、Renderer HTML 和 Runner 入口摘要与 ZIP 原始字节相同。
+- 通过包内 D-013 执行便携 Python 3.8.10 和 BusyBox，两项均确认 Job Object 进程回收。使用包内 SQLite 及锁定 wheel 验证 XLS 提取、增量索引、三方精确对账、跨 Turn 审批和来源漂移拒绝、生成副本及保存点撤销，共 7 个办公作业通过。
+- 原始证据 8 件已按远端哈希回收至 `outputs/a9-78/win10-product-smoke-547dc7d1-r1/evidence/`。两阶段 stderr 均为空。复查临时解包目录已清除，Session 2 中没有这次运行的 Electron、helper、Python 或 BusyBox 进程。一次性计划任务已禁用，实例数为零。Win7 实机、正式门 A/B 和性能项 [#1～#12](../PERFORMANCE_BUDGET.md) 仍为 `NOT_PERFORMED`，PDFium 待独立准入。
