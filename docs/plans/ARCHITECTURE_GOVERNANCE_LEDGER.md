@@ -4,11 +4,14 @@
 授权登记见[任务索引](../tasks/README.md#当前工作与待批准任务)中的“架构治理 R1”段落。
 基线提交 `0dea4bbc4501e8a740e5af184359d8193c7b9fb2`（`main`）。
 R1 四批位于 `gov/arch-governance-r1`（`db530d72…`）。第一轮复审修复位于 `gov/arch-governance-r1-fix1`（`ce7f8a90…`，自 `db530d72…` 派生）。
-当前工作分支为 `gov/arch-governance-r1-fix2`，自 `ce7f8a90…` 派生，记录见 §3 R1-fix2。
+第二轮复审修复位于 `gov/arch-governance-r1-fix2`（`bea0a7ba…`，自 `ce7f8a90…` 派生）。
+当前工作分支为 `gov/arch-governance-r1-fix3`，自 `bea0a7ba…` 派生，记录见 §3 R1-fix3。
 全部结论的证据层级为开发机（Linux，Node 20.17.0）。Win10、Win7 实机验证为 `NOT_PERFORMED`。
 独立复审：第一轮 GPT-6.2 Sol Max 复审 `db530d72…` 结论为 `FAIL`（P0=0、P1=1、P2=4），5 项已在 fix1 修复。
 第二轮 GPT-6.2 Sol Max 复审 `ce7f8a90…` 结论为 `FAIL`（P0=0、P1=1、P2=3），4 项已在 fix2 修复。
-第三轮独立复审（Antigravity · Gemini 4 Hydrogen，`xhigh`）为 `NOT_PERFORMED（待派送）`；通过前各批次不合入 `main`。
+第三轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）复审 `bea0a7ba…` 结论为 `FAIL`（P0=0、P1=0、P2=3）。
+该轮确认第二轮 S2、S3 为 `CLOSED`；S1（词法器）与 S4（台账口径）剩余的 3 项 P2 已在 fix3 修复。
+第四轮独立复审为 `NOT_PERFORMED（待 Antigravity · Gemini 4 Hydrogen xhigh 复核）`；通过前各批次不合入 `main`。
 
 行号约定：§1、§2、§4 中 `文件:行` 若未另注，均指基线 `0dea4bbc` 的位置，即问题发现时的证据。
 当前分支已改动的位置另注“当前”。各批次改动后的现状以 §3 为准。
@@ -36,13 +39,13 @@ R1 四批位于 `gov/arch-governance-r1`（`db530d72…`）。第一轮复审修
 
 | ID | 问题与证据 | 影响范围 | 预期收益 | 成本与风险 | 验收条件 | 状态 | 阻塞或说明 |
 |---|---|---|---|---|---|---|---|
-| G-01 | Office 宿主内核六处复制：身份形状规则、canonical JSON、深冻结、五字段文件身份、常规文件/目标缺失检查、描述符复核哈希。证据：`src/workspace/src/a9-office-{archive,batch,mail,report,skills,template}.ts` 各自的 `validateIdentity`/`identityKey`/`fileStat`/`absent`/`canonicalJson`/`freeze`，以及 archive/batch 两份 `hashFile` | workspace 包 6 个 Office 服务；经 `A9WorkspaceService` 被 core 工具与 shell 组合根调用 | 每条规则只有一个实现；身份规则或 TOCTOU 哈希序列只改一处 | 低：纯内部函数，错误码保持各模块字面量；计划哈希依赖 canonical JSON 字节，实现逐字保留 | 6 模块错误码不变；canonical JSON 字节不变；内核契约测试含变异反例；workspace 与 shell 回归通过 | `DONE` | 批次 B2；第一轮复审 F3、F4 已于 fix1 修复；第二轮复审无本批发现；第三轮复审 `NOT_PERFORMED` |
+| G-01 | Office 宿主内核六处复制：身份形状规则、canonical JSON、深冻结、五字段文件身份、常规文件/目标缺失检查、描述符复核哈希。证据：`src/workspace/src/a9-office-{archive,batch,mail,report,skills,template}.ts` 各自的 `validateIdentity`/`identityKey`/`fileStat`/`absent`/`canonicalJson`/`freeze`，以及 archive/batch 两份 `hashFile` | workspace 包 6 个 Office 服务；经 `A9WorkspaceService` 被 core 工具与 shell 组合根调用 | 每条规则只有一个实现；身份规则或 TOCTOU 哈希序列只改一处 | 低：纯内部函数，错误码保持各模块字面量；计划哈希依赖 canonical JSON 字节，实现逐字保留 | 6 模块错误码不变；canonical JSON 字节不变；内核契约测试含变异反例；workspace 与 shell 回归通过 | `DONE` | 批次 B2；第一轮复审 F3、F4 已于 fix1 修复；第二、三轮复审无本批发现；第四轮复审 `NOT_PERFORMED` |
 | G-02 | Office 相对路径规则分歧：保留内部临时前缀集合不一致。archive 输出拒绝 `archive/batch/transfer/tpl/rep/mail/skl`；mail 拒绝前 6 项；report 拒绝前 5 项；template 拒绝前 4 项；batch 只按 `excluded()` 拒绝 `.git`/`.agent_recovery`/`~$`/隔离区；skills 不接受调用方路径。证据：各文件 `relativeName`/`relativeDir`，逐模块行号见 §4 P-01 表 | Office 工具的输出路径校验（模型可见拒绝码） | 一处维护保留前缀与 Windows 保留名规则 | 统一会让当前允许的路径被拒绝，属于行为变更 | 负责人裁定统一的保留前缀集合后再实施 | `BLOCKED_DECISION` | 见 §4 P-01 与疑似缺陷 D-01 |
-| G-03 | 模块依赖图无自动约束：构建闭包手工声明，测试新增兄弟 `dist` 导入时 `--module X` 定向运行会加载未重建的旧产物；包内产品源码新增兄弟导入也无检查 | `scripts/verify_integration.mjs`、7 个包的测试与源码 | 依赖方向可执行；定向测试不再静默使用旧 `dist` | 低：只读扫描，当前违规 0；存量反向测试依赖建立基线 | 新守卫进入每次 build/test；反例测试证明能拦截新增违规 | `DONE` | 批次 B3；第一轮复审 F1、F2 已于 fix1 修复；第二轮复审 S1（P1）、S2、S3（P2）已于 fix2 修复；第三轮复审 `NOT_PERFORMED` |
-| G-04 | 组合根的兄弟模块定位逻辑三处复制（`../../X`、`../X` 两级候选），错误文本各异。证据：`src/shell/product/main.js:254`、`desktop-host.js:20`、`a9-agent-runtime.js:38` | Shell 主进程启动、A8 宿主、A9 运行时 | 打包布局知识一处维护 | 低；新增 product 文件会波及历史完整性清单，因此只能复用现有文件 | 三处加载路径与错误文本不变；Shell 回归通过 | `DONE` | 批次 B4；第一、二轮复审无本批发现；第三轮复审 `NOT_PERFORMED` |
-| G-05 | 活动对话读取规则两处复制。证据：`src/shell/product/a9-product-ipc.js:91`、`a9-workspace-registry.js:10` | IPC 范围校验、工作区注册表 | 活动对话判定一处维护 | 低 | IPC 与注册表回归通过 | `DONE` | 批次 B4；第一、二轮复审无本批发现；第三轮复审 `NOT_PERFORMED` |
+| G-03 | 模块依赖图无自动约束：构建闭包手工声明，测试新增兄弟 `dist` 导入时 `--module X` 定向运行会加载未重建的旧产物；包内产品源码新增兄弟导入也无检查 | `scripts/verify_integration.mjs`、7 个包的测试与源码 | 依赖方向可执行；定向测试不再静默使用旧 `dist` | 低：只读扫描，当前违规 0；存量反向测试依赖建立基线 | 新守卫进入每次 build/test；反例测试证明能拦截新增违规 | `DONE` | 批次 B3；第一轮复审 F1、F2 已于 fix1 修复；第二轮复审 S1（P1）、S2、S3（P2）已于 fix2 修复；第三轮复审 T1、T2（P2，S1 残留）已于 fix3 修复；第四轮复审 `NOT_PERFORMED` |
+| G-04 | 组合根的兄弟模块定位逻辑三处复制（`../../X`、`../X` 两级候选），错误文本各异。证据：`src/shell/product/main.js:254`、`desktop-host.js:20`、`a9-agent-runtime.js:38` | Shell 主进程启动、A8 宿主、A9 运行时 | 打包布局知识一处维护 | 低；新增 product 文件会波及历史完整性清单，因此只能复用现有文件 | 三处加载路径与错误文本不变；Shell 回归通过 | `DONE` | 批次 B4；第一至三轮复审无本批发现；第四轮复审 `NOT_PERFORMED` |
+| G-05 | 活动对话读取规则两处复制。证据：`src/shell/product/a9-product-ipc.js:91`、`a9-workspace-registry.js:10` | IPC 范围校验、工作区注册表 | 活动对话判定一处维护 | 低 | IPC 与注册表回归通过 | `DONE` | 批次 B4；第一至三轮复审无本批发现；第四轮复审 `NOT_PERFORMED` |
 | G-06 | 凭据脱敏实现分散：gateway `security/index.ts`、runner `trusted-shell-runner.ts:1081`、state `audit.ts`、workspace `review-staging.ts:1079`、shell `a9-agent-runtime.js:851` 等 | 安全边界：日志、审计、持久化前扫描 | 脱敏规则单一来源 | 高：属于安全语义；各处输入类型与覆盖范围不同 | 负责人与安全文档确认统一口径后另立任务 | `BLOCKED_DECISION` | 见 §4 P-02；本轮不改 |
-| G-07 | 产品源码（`src/<包>/src/**` 与 `src/shell/product/**`，含 renderer）中，除 Office 内核外另有 11 份排序键 JSON 实现。行号在基线 `0dea4bbc` 与当前分支一致，另注者除外。同名 `canonicalJson` 7 份：core `approval-binding.ts:34`、`context-manager.ts:220`；state `store.ts:293`、`a8-persistence.ts:1041`（键排序在同文件 `sortJson`，`:1045`）；workspace `review-staging.ts:228`；runner `approval.ts:176`；shell `desktop-host.js` 基线 `:1840`、当前 `:1837`（B4 在其上方净删 3 行）。不同名 4 份：core `a9-agent-loop.ts:411` `canonicalizeArgsJson`；core `loop-control.ts:119` `canonicalize`（序列化入口 `stableSerialize`，`:115`）；workspace `trusted-write.ts:475` `stableJson`；renderer `conversation-projector.js:198` `stableJson`。Office 宿主在基线另有 4 份 `canonicalJson`（mail `:59`、report `:50`、skills `:108`、template `:57`），B2 已合并为 `a9-office-kernel.ts:20` `officeCanonicalJson`，属 G-01。核对方法：对两个提交的全部 `.ts/.tsx/.mts/.cts/.js/.cjs/.mjs` 文件（排除 `node_modules`、`dist`）做 TypeScript AST 扫描。扫描找出 30 行以内、同时含 `Object.keys/entries(…)…sort(` 键排序与 `JSON.stringify` 或自递归的函数，再逐项人工确认，并以同名与同义函数名 grep 复核。产品源码命中数：基线 15、当前 12。不纳入的命中数（基线与当前相同）：测试 `src/*/tests/**` 3；工具与发布脚本 `scripts/**` 17，含 `scripts/mvp_acceptance/win7_coordinator/{core,lease}.mjs`；历史候选发布物 `release/**` 26，其中逐版本报告 `a9-win7-*-report.cjs` 23；历史证据 `docs/reports/**` 2；原型 `spikes/**` 2。这些命中含只做键集合比较的校验函数，未逐项定性。`a9-agent-runtime.js:1730` 对句柄数组排序后序列化，不是键排序，不计入 | 审批绑定、工具参数绑定摘要、Runner 审批、Review 暂存、持久化与事件哈希、循环控制、可信写入、Renderer 投影 | 统一可减少哈希口径歧义 | 中高：`undefined`、数组、非有限数值与键排序（`localeCompare` 与默认排序）处理不同，合并会改变已持久化哈希 | 先逐一建立字节级对照，再决定是否合并 | `DEFERRED` | 语义不同，不属于无理由重复；第二轮复审 S4 指出漏列与行号，已于 fix2 订正 |
+| G-07 | 产品源码（`src/<包>/src/**` 与 `src/shell/product/**`，含 renderer）中，除 Office 内核外另有 11 份排序键 JSON 实现。行号在基线 `0dea4bbc` 与当前分支一致，另注者除外。同名 `canonicalJson` 7 份：core `approval-binding.ts:34`、`context-manager.ts:220`；state `store.ts:293`、`a8-persistence.ts:1041`（键排序在同文件 `sortJson`，`:1045`）；workspace `review-staging.ts:228`；runner `approval.ts:176`；shell `desktop-host.js` 基线 `:1840`、当前 `:1837`（B4 在其上方净删 3 行）。不同名 4 份：core `a9-agent-loop.ts:411` `canonicalizeArgsJson`；core `loop-control.ts:119` `canonicalize`（序列化入口 `stableSerialize`，`:115`）；workspace `trusted-write.ts:475` `stableJson`；renderer `conversation-projector.js:198` `stableJson`。Office 宿主在基线另有 4 份 `canonicalJson`（mail `:59`、report `:50`、skills `:108`、template `:57`），B2 已合并为 `a9-office-kernel.ts:20` `officeCanonicalJson`，属 G-01。核对方法：对两个提交的全部 `.ts/.tsx/.mts/.cts/.js/.cjs/.mjs` 文件（排除 `node_modules`、`dist`）做 TypeScript AST 扫描。扫描找出 30 行以内（含匿名函数与回调）、同时含 `Object.keys/entries(…)…sort(` 键排序与 `JSON.stringify` 或自递归的函数，再逐项人工确认，并以同名与同义函数名 grep 复核。产品源码命中数：基线 15、当前 12。不纳入的命中数（基线与当前相同，fix3 在 `0dea4bbc` 与 `f0963edc` 上用同一扫描复核）：测试 `src/*/tests/**` 4，即具名 `canonical`（`src/shell/tests/product/a9-06-driver-entry.cjs:120`）与 3 个匿名测试回调（fix2 记为 3，有误）；工具与发布脚本 `scripts/**` 17，含 `scripts/mvp_acceptance/win7_coordinator/{core,lease}.mjs`；历史候选发布物 `release/**` 26，其中逐版本报告 `a9-win7-*-report.cjs` 23；历史证据 `docs/reports/**` 2；原型 `spikes/**` 1，即 `spikes/02-terminal-containment/acceptance/runner/runner-win7-harness.js:25-31` `sortValue`，同文件 `:33` 的 `canonicalJson` 是不含 `Object.keys` 的 1 行包装，不单独计数（fix2 记为 2，有误）。这些命中含只做键集合比较的校验函数，未逐项定性。`a9-agent-runtime.js:1730` 对句柄数组排序后序列化，不是键排序，不计入 | 审批绑定、工具参数绑定摘要、Runner 审批、Review 暂存、持久化与事件哈希、循环控制、可信写入、Renderer 投影 | 统一可减少哈希口径歧义 | 中高：`undefined`、数组、非有限数值与键排序（`localeCompare` 与默认排序）处理不同，合并会改变已持久化哈希 | 先逐一建立字节级对照，再决定是否合并 | `DEFERRED` | 语义不同，不属于无理由重复；第二轮复审 S4 指出漏列与行号，已于 fix2 订正；第三轮复审 T3 指出 `spikes/**` 口径，已于 fix3 订正 |
 | G-08 | `diceSimilarity` 两份（`readonly.ts:516`、`replace.ts:128`） | 文件名纠错建议、替换锚点提示 | — | — | — | `DEFERRED` | `bigrams` 归一化不同（replace 做 trim+小写），属于不同策略，保留 |
 | G-09 | 下层测试反向依赖组合根：state 测试 4 个文件 require `shell/product`，gateway 测试 1 个文件 require `shell/product/a9-agent-runtime` | state、gateway 测试与 shell 组合根 | 下层包可独立验证 | 中：需把纯函数（历史检索、持久化上下文）下沉到 state | B3 以基线冻结存量并阻止新增；下沉另立批次 | `DEFERRED` | 存量基线见 `scripts/lib/module_graph.mjs`，fix1 起精确到 5 条（源文件, 目标）边 |
 | G-10 | 发布完整性清单逐版本列出 product 文件名（约 20 份 `a9-package-integrity-w*.cjs`） | 打包与历史候选复核 | 新增 product 文件无需改历史清单 | 高：历史候选合同不得改写 | 负责人决定新版本清单的生成方式 | `DEFERRED` | 历史合同冻结；本轮避免新增 product 文件 |
@@ -193,7 +196,8 @@ fix1 顺序验证（开发机 Linux，Node 20.17.0，`TMPDIR` 位于 `/data` 下
     其中 22 个在 `ce7f8a90` 上失败。另有 3000 个确定性随机片段，断言词法器不抛异常。
   - 入口级：`scripts/test_verify_integration.mjs` 经真实 `verify_integration.mjs --quick --module runner` 断言以下行为。
     `n++`、`n--`、`n!` 除法与 U+2028 注释在构建前退出 1。`if`/`while` 正则与三种带标签模板转义构建退出 0。
-  - 全仓对照：TypeScript 解析器与新词法器在 `src/`、`scripts/`、`release/` 的 747 个文件上逐字面量一致（140028 个）。
+  - 全仓对照：TypeScript 解析器与新词法器在 `src/`、`scripts/`、`release/` 的 747 个文件上逐字面量一致，不一致 0。
+    字面量总数原写 140028，有误。第三轮复审实测 `bea0a7ba` 为 140247；fix3 用同一方法复现，`a5acfc5f` 与 `bea0a7ba` 均为 140247。
 - S2（P2，守卫遗漏可编译的 `.cts`）：7 个包的 `tsconfig.json` 均为 `include: ["src/**/*"]`、未开 `allowJs`，tsc 编译 `.ts`、`.tsx`、`.mts`、`.cts` 及其 `.d.*`。
   - 修复：`SOURCE_FILE` 扩为 `.ts/.tsx/.mts/.cts/.js/.jsx/.cjs/.mjs`（含 `.d.*`）。`edgeTarget` 同步去除 `.tsx`/`.jsx` 后缀，`.cts/.mts/.cjs/.mjs/.d.*` 原已覆盖，新增断言。
     未开 `jsx` 选项，`.tsx` 源码无法包含 JSX，词法器不处理 JSX。
@@ -209,6 +213,7 @@ fix1 顺序验证（开发机 Linux，Node 20.17.0，`TMPDIR` 位于 `/data` 下
   - 行为：在无 `node_modules`、无 `.git` 的工作树副本中运行 `npm run verify:tools`，退出 0。
     在本分支临时加入 `a9-history-search.test.ts -> a9-workspace-registry` 源码边与同名基线条目，`npm run build -- --module state` 退出 0。
     同一状态下 `test_module_graph.mjs` 与 `npm run verify:tools` 均退出 1，探针已还原。
+- 第三轮复审确认 S2、S3 为 `CLOSED`；S1、S4 的剩余问题见 R1-fix3 的 T1～T3。
 - S4（P2，G-07 清单与行号）：G-07 漏列 core `a9-agent-loop.ts:411` `canonicalizeArgsJson`。`desktop-host.js` 的 `canonicalJson` 只写当前行 `:1837`，并误称基线与当前一致，基线实为 `:1840`。
   - 修复：G-07 按两个提交的 AST 扫描重新清点，列出 7 份同名与 4 份不同名实现及各自基线与当前行号，并写明测试、脚本、历史发布物、证据与原型的排除口径和命中数。
 
@@ -229,7 +234,96 @@ fix2 顺序验证（开发机 Linux，Node 20.17.0，`TMPDIR` 位于 `/data` 下
 - 与 fix1 相比只改脚本、CI 与文档，产品源码与测试未改，各模块用例数不变。
 - 首次顺序运行把 `TMPDIR` 设在约 130 字符的路径下，`test:local` 中 workspace 2 项、shell 3 项因路径过长失败（`SKILLS_PATH_TOO_LONG`、环境事实截断），其余步骤未受影响。
   该失败与本轮改动无关。改用 22 字符的 `TMPDIR` 后整组按顺序复跑，结果如上表。
-- `NOT_PERFORMED`：第三轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审、Win10/Win7 实机、Electron 22 真实启动、正式门 A/B。GitHub 托管 CI 未实际运行，本分支未推送。
+- `NOT_PERFORMED`：第三轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审（其后已执行，结论见 R1-fix3）、Win10/Win7 实机、Electron 22 真实启动、正式门 A/B。GitHub 托管 CI 未实际运行，本分支未推送。
+
+### R1-fix3 第三轮独立复审修复
+
+第三轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）只读复审了 `bea0a7ba…`，结论 `FAIL`（P0=0、P1=0、P2=3）。
+复审确认第二轮 S2、S3 为 `CLOSED`。剩余 3 项属于 S1 与 S4，编号记为 T1～T3。分支 `gov/arch-governance-r1-fix3` 自 `bea0a7ba…` 派生，逐项闭环如下。
+
+- T1（P2，S1 残留，`:` 与 `{` 的语境）：`bea0a7ba` 的 `statementColon` 从 `:` 向后扫描。`isStatementBoundary` 把任意换行和任意 `{` 都当作标签前的语句边界。
+  因此三类写法中的 `{…}` 被当成语句块：对象属性值里的嵌套对象、换行的三元、`case` 里的三元。其后的 `/` 被读成正则，`require('../../state/dist')` 被吞掉，真实入口退出 0。
+  `else outer: { … }` 则被当成对象字面量，下一行的正则被读成除法。结果是 `/'/.test(s); require(…)` 漏报，`/'..\/..\/state\/dist'/` 误报。
+  原单测 `{n: 1}.n` 的 `.n` 掩盖了内层 `}` 被标为 `blockEnd: true` 的缺陷。
+  - 修复：`scripts/lib/module_graph.mjs` 删除 `statementColon` 与 `isStatementBoundary`，改为前向维护嵌套栈。
+    每层记录种类（块、对象字面量、类体、类型字面量、语句头、参数表、方括号、模板替换）和本层子句状态。`:` 在读入时分类，依次判断：
+    1. 本层有未配对的三元 `?`，则为三元分支。`?` 按层计数，`a?: T` 等可选标记不计。
+    2. 在块或顶层，`case`/`default` 之后为子句冒号；位于语句起点的名称之后为标签。
+    3. 在对象字面量内为属性。
+    4. 其余为类型注解。
+  - 语句起点只认以下位置：`;`、语句块的 `{`/`}`、语句头 `)`、子句或标签的 `:`、`else`/`do`，以及完整表达式之后换行（自动分号插入）。
+    这对应复审要求中的几点：对象层内 `:` 不是标签；只有块的 `{` 是边界；`else`/`do` 纳入边界。
+    复审要求取消“任意换行即边界”，此处保留“完整表达式之后换行”一种，因为 TypeScript 把 `x = 1\nlabel: …` 解析为标签语句。
+    复审要求 `case` 回扫遇三元 `?` 即停；按层计数三元后，`case a ? b : {…} / …:` 的第一个 `:` 归三元，第二个归 `case`，效果相同。
+  - 单测：`test_module_graph.mjs` 第二轮用例去掉 `.n` 掩护，并直接断言嵌套对象与换行三元中内层 `}` 的 `blockEnd === false`。
+- T2（P2，S1 残留，上下文关键字、私有名与无分号语句）：
+  `bea0a7ba` 始终把 `of`/`await`/`yield` 当作关键字，把 `this.#return` 的 `return` 当作关键字，把 `o.for\nawait (` 当作 `for await` 语句头。
+  它也不识别以下语句在换行处结束：`import '…'`、`export * from '…'`、`type`/`interface`/`declare` 声明、`break`/`continue`/`debugger`。
+  - 修复：`of` 只在 `for (…)` 头内、绑定之后是关键字。`await` 只在 async 函数内是关键字。
+    顶层 `await` 仅当文件是模块（含顶层 `import`/`export` 或 `import.meta`）时是关键字，此时整份文件按关键字重新扫描一次，与 TypeScript 的重新解析一致。
+    `yield` 只在生成器内是关键字。简洁体箭头沿用外层的 `yield` 语境，块体箭头不是生成器，与 TypeScript 相同。
+    函数、方法（含 `async`、`*`、计算键、私有键、类型参数）、箭头函数和类体分别建立上下文。类字段初始化器在 async/生成器上下文之外。
+  - `#name` 整体读作私有名，不是关键字。`for await (` 要求前一记号是非成员的 `for`。
+  - 以下位置在换行处结束：`break`、`continue`、`debugger` 及其标签；`import '…'`、`… from '…'` 的说明符；`import x = …`（实体名或 `require()`）；`type X = …`；类型注解（`declare const x: T`、`let x: T`、返回类型、类字段）。
+    类型不能被 `/` 延续，所以类型内的 `/` 读作正则。类型注解在 `=`、`;`、`,`（类型实参内除外）、箭头返回类型后的 `=>`、函数体 `{` 处结束，或在换行后遇到非延续记号时结束。
+  - 副作用排查另修 3 处，均以 TypeScript 为准：
+    1. 函数表达式、类表达式体的 `}` 之后是除法；声明体、箭头函数体的 `}` 之后是正则。
+    2. `.ts`/`.tsx`/`.mts`/`.cts` 文件中，`f<T>`、`x as A<B>` 的类型实参 `>` 之后，`/` 是除法。JS 文件只在 `as`/`satisfies` 之后如此。`scanModuleDependencies` 按文件后缀选择语法。
+    3. `let\nx: T` 是声明，不是标签。
+- T3（P2，S4 残留，台账口径）：
+  - R1-fix2 的全仓字面量总数写成 140028，实测为 140247，已在 R1-fix2 订正。fix3 的计数绑定代码提交，见下文。
+  - G-07 的 `spikes/**` 写成 2。按同一 AST 口径实测为 1：`runner-win7-harness.js:25-31` `sortValue`。同文件 `:33` 的 `canonicalJson` 是不含 `Object.keys` 的 1 行包装，不单独计数。
+    复核同一扫描时另发现测试命中实为 4，原写 3。两处均已在 G-07 订正，其余分类计数（产品 15/12、`scripts/**` 17、`release/**` 26、`docs/reports/**` 2）复核一致。
+  - `docs/STATUS.md` 顶部日期更新为 `2026-11-29 UTC`。
+
+防回归与证据（开发机 Linux，Node 20.17.0；对照用 TypeScript 5.3.3 `createSourceFile`）：
+
+- `scripts/test_module_graph.mjs`：新增 77 个第三轮片段，以及 6 个类型实参与声明换行片段。原 54 个第二轮片段与新增片段的期望值均已与 `createSourceFile` 逐项比对，全部一致。
+  77 个第三轮片段中，54 个在 `bea0a7ba` 的词法器上失败。确定性随机片段仍为 3000 个，字符表新增 22 个状态切换记号，断言词法器不抛异常。
+- `scripts/test_verify_integration.mjs`：经真实 `verify_integration.mjs --quick --module runner` 断言 22 个新增源码在构建前退出 1 并报告 `build-closure 文件:行`，13 个新增源码构建退出 0。
+- 真实入口红绿对照（临时夹具仓库，守卫文件取自对应提交，`TMPDIR` 位于 `/data` 下）：
+
+| 反例 | `bea0a7ba` | `f0963edc` |
+|---|---|---|
+| T1：对象嵌套对象除法、换行三元、`case` 三元、`else outer: {…}` 后接正则与引用（4 项，期望退出 1） | 4 项均退出 0 并执行构建（漏报） | 4 项均在构建前退出 1，报告 `build-closure` |
+| T2 与副作用排查：`of`、`await`/`yield` 参数、`this.#return`、`o.for\nawait (`、`f<number>` 除法（6 项，期望退出 1） | 6 项均退出 0 并执行构建（漏报） | 6 项均在构建前退出 1 |
+| T2：12 种无分号语句后接 `/'/.test(s); require(…)`（期望退出 1） | 11 项退出 0（漏报）；`interface I {…}` 已正确 | 12 项均在构建前退出 1 |
+| T1/T2：`else outer: {…}` 与 12 种无分号语句后接 `/'..\/..\/state\/dist'/`（13 项，期望退出 0） | 12 项退出 1（误报）；`interface` 已正确 | 13 项均退出 0 并执行构建 |
+| 合计 | 拦截 1/22，构建 1/13 | 拦截 22/22，构建 13/13 |
+
+- TypeScript 差分对照（开发机脚本，不入库）。各项第一列为 fix3 不一致数，第二列为 `bea0a7ba` 不一致数：
+  - 复审反例与相关写法 39 个：0；31。
+  - 上下文关键字、类型与类成员写法各 109 个，按 `.ts`/`.js`/`.mts` 共 327 个：0；123。
+  - 类型实参写法 56 个合法片段：0；22。
+  - 组合生成（前缀语句 × 分隔符 × 探针 × 9 种外层语境），取 TypeScript 无语法错误的 6746 个，按 TS 与 JS 各一遍：均为 0；均为 658。
+  - 向全仓 747 个文件随机行尾注入探针，取 TypeScript 语法错误数不变的样本（种子 999，每文件 30 次）：fix3 17366 个，不一致 0；`bea0a7ba` 17367 个，不一致 43。
+- 全仓对照：绑定代码提交 `f0963edcb9842b47175498210474d5eba6003dac`，用 `git archive` 导出。
+  `src/`、`scripts/`、`release/` 共 747 个文件，共 140612 个字面量，与 TypeScript 逐字面量一致，不一致 0。
+  口径：`createSourceFile(ScriptTarget.Latest)`，ScriptKind 按后缀确定；取 `StringLiteral`、`NoSubstitutionTemplateLiteral`、`TemplateHead`，按源码顺序比较；含非法转义的模板取 `rawText`。
+  词法器侧调用 `extractPathLiterals(text, { typescript })`，`typescript` 按后缀确定，与 `scanModuleDependencies` 一致。同一方法下 `bea0a7ba` 为 140247，不一致 0。
+- 扫描耗时：全仓 `scanModuleDependencies` 约 1.1 秒，`bea0a7ba` 约 0.8 秒。
+- 限制：词法器仍是 TypeScript 解析器的简化模型。单测只把它固定在已复审的反例和上述差分样本上，不保证覆盖所有程序。JSX 与 Annex B HTML 注释的限制同前。
+
+fix3 顺序验证（开发机 Linux，Node 20.17.0，`TMPDIR=/data/workspace/.f3tmp`，命令逐个顺序执行）：
+
+| 命令 | 退出码 | 结果 |
+|---|---|---|
+| `npm run docs:check` | 0 | 434 文件、100 任务书 |
+| `npm run verify:tools` | 0 | 4 条命令 PASS：check_docs 29/29；module_graph 6 组（含第三轮反例）；verify_integration 8 组（含真实入口第三轮反例）；verify_project 2 组 |
+| `npm run build` | 0 | 8 项 design-guards 通过，7 模块编译/静态通过 |
+| `node src/shell/scripts/check-product-js.js` | 0 | 63 个 product JS 文件语法检查通过 |
+| `npm run test:local` | 0 | 套件/用例：gateway 24/364、workspace 43/730（2 跳过）、state 37/713、core 43/996、runner 13/299、git-adapter 6/106、shell 105/2306（12 项按日常集合移出）；全部通过，与 fix2 相同，首轮无 D-02 |
+| `npm run verify:release` | 0 | 439 项：423 通过、0 失败、16 跳过（均为 `NOT_PERFORMED`：历史候选包 2、Windows PowerShell 5.1 3、历史归档回放 11） |
+| `git diff --check 0dea4bbc…..HEAD` | 0 | 无输出 |
+| 变更文件编码 | 0 | `0dea4bbc…..HEAD` 新增或修改的 27 个文件均为 UTF-8、无 BOM、LF，末尾有换行 |
+
+- 上表在内容与文档提交相同的工作树上测得，提交后在文档提交上按同一顺序复跑，结果见交付报告。
+- 首次顺序运行漏建 `src/shell/office-lite/node_modules` 依赖链接，`test:local` 中 gateway 1 项、shell 887 项因 `Cannot find module '../office-lite/node_modules/emailjs-mime-parser'` 失败。
+  该失败属于环境问题，与本轮改动无关。补齐链接后整组按顺序复跑，结果如上表。
+
+- 提交：代码与测试 `f0963edcb9842b47175498210474d5eba6003dac`。本台账、STATUS、任务索引与 `scripts/README.md` 为其后的文档提交，SHA 见交付报告。
+- 与 fix2 相比只改 `scripts/` 与文档。产品源码与产品测试未改，各模块用例数不变。
+- `NOT_PERFORMED`：第四轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审、Win10/Win7 实机、Electron 22 真实启动、正式门 A/B。GitHub 托管 CI 未实际运行，本分支未推送。
 
 ## 4. 待决策提案与疑似缺陷
 
@@ -274,7 +368,8 @@ fix2 顺序验证（开发机 Linux，Node 20.17.0，`TMPDIR` 位于 `/data` 下
 - 证据层级只有开发机。Win10、Win7 实机均为 `NOT_PERFORMED`。
 - 日常集合按 `scripts/README.md` 移出两项慢检查，并在 Linux 区分大小写文件系统上移出 1 项，运行时打印 `NOT_PERFORMED`。
 - 第一轮独立复审 `FAIL` 的 5 项已在 fix1 修复。第二轮独立复审 `FAIL` 的 4 项已在 fix2 修复。
-  第三轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审为 `NOT_PERFORMED（待派送）`。
+  第三轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审 `FAIL` 的 3 项 P2 已在 fix3 修复。
+  第四轮独立复审为 `NOT_PERFORMED（待 Antigravity · Gemini 4 Hydrogen xhigh 复核）`。
 
 ## 6. 收尾状态
 
@@ -284,10 +379,10 @@ fix2 顺序验证（开发机 Linux，Node 20.17.0，`TMPDIR` 位于 `/data` 下
 | 类别 | 事项 |
 |---|---|
 | 已完成（开发机） | B1 台账与范围登记；B2 Office 宿主内核（G-01）；B3 模块依赖守卫（G-03）；B4 组合根共享规则（G-04、G-05） |
-| 待验证 | 第三轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审 `NOT_PERFORMED（待派送）`；Win10/Win7 实机与 Electron 22 真实启动为 `NOT_PERFORMED`；D-02 不稳定用例的时序根因 `UNKNOWN` |
+| 待验证 | 第四轮独立复审 `NOT_PERFORMED（待 Antigravity · Gemini 4 Hydrogen xhigh 复核）`；Win10/Win7 实机与 Electron 22 真实启动为 `NOT_PERFORMED`；D-02 不稳定用例的时序根因 `UNKNOWN` |
 | 待决策 | P-01 Office 输出路径保留前缀统一（含 D-01）；P-02 凭据脱敏口径统一；G-10 新版本完整性清单生成方式 |
 | 后续建议 | G-09 将 `a9-history` 与持久化上下文纯函数下沉到 state，删除反向测试基线；G-14 删除 template 宿主中未使用的两个常量；G-12 让打包工具复用 `module_graph.mjs`（需 `verify:release`） |
 
 继续工作的上下文：R1 四批在 `gov/arch-governance-r1`（`db530d72…`）。第一轮复审修复在 `gov/arch-governance-r1-fix1`（`ce7f8a90…`）。
-第二轮复审修复在 `gov/arch-governance-r1-fix2`，该分支位于本台账最后一次提交。
+第二轮复审修复在 `gov/arch-governance-r1-fix2`（`bea0a7ba…`）。第三轮复审修复在 `gov/arch-governance-r1-fix3`，该分支位于本台账最后一次提交。
 B3 守卫的反向依赖基线位于 `scripts/lib/module_graph.mjs`，按边登记。G-09 每完成一个下沉，就删除对应的边。

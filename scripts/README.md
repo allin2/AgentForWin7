@@ -44,7 +44,9 @@ node scripts/test_audit_tool_tokens.mjs
 `test:local` 复用 verify_integration，不添加安装、传输、浏览器或正式冻结。
 模块清单、`dist` 依赖与构建顺序只在 `scripts/lib/module_graph.mjs` 维护。每次 build/test 前的 design-guards 静态扫描兄弟模块引用。
 扫描覆盖 tsc 在 `src/**` 下编译的全部后缀（`.ts`/`.tsx`/`.mts`/`.cts` 及 `.d.*`）和 `.js`/`.jsx`/`.cjs`/`.mjs`。
-扫描按词法跳过注释，读取解码后的字符串与模板静态头。`/` 按前一记号判断正则或除法：后缀 `++`/`--`、TS 非空断言 `!` 之后是除法；`if`/`while`/`for`/`with` 条件括号、语句块结尾和表达式关键字之后是正则。
+扫描按词法跳过注释，读取解码后的字符串与模板静态头。`/` 按语境判断正则或除法，参照 TypeScript `createSourceFile`，逐例对照见 `test_module_graph.mjs`。
+嵌套栈区分语句块、对象字面量、类体、类型字面量、语句头与参数表；`:` 区分三元、`case`/标签、属性与类型注解。`of`、`await`、`yield` 只在 `for` 头、async 函数、生成器内是关键字，`#x` 是私有名。
+后缀 `++`/`--`、非空断言 `!`、对象字面量与函数/类表达式结尾之后是除法。条件括号、语句块与声明体结尾、表达式关键字之后是正则；`break`/`continue`/`debugger`、`import`/`export … from` 说明符、`type`/`import x =` 与类型注解在换行处结束，下一行的 `/` 也是正则。`.ts` 系文件按 TS 语法读取 `f<T>` 类型实参。
 `//` 注释在 `\n`、`\r`、U+2028、U+2029 处结束。带标签模板的非法转义不报错，`String.raw` 等标签另按原始文本检查。模块语法（`import`/`export … from`/`import()`/`require()`/`require.resolve()`）的说明符记为 `module`，其他相对路径字面量记为 `path`，两类都检查。
 `\` 视为分隔符，`./`、`..` 按 POSIX 折叠后，判断是否落入兄弟 `src/<模块>/`。
 扫描执行三条规则。各包 `src/` 不引用兄弟模块。引用兄弟 `dist` 时，被引用模块必须在当前模块的构建闭包内。下层模块测试引用 `src/shell/product` 时，`<源文件> -> <目标>` 这条边必须列于冻结基线，目标不含扩展名。
