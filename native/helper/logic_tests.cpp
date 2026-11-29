@@ -438,12 +438,14 @@ static void TestWhitelist() {
         L"busybox", office, busyboxPin) == TrustedShellDecision::RejectArgv);
 
     const std::wstring pdf = office + L"\\pdf\\a9_pdf_text.exe";
-    const std::wstring pdfPin = L"2cedac87c936c5790f53a474f13d3282ca1e6014858cff71d6a8b85faf23a3be";
+    const std::wstring pdfPin = L"c31290ce1d80108568809635c9b1005f77b09fd702ab09d4996afa032ae169d5";
     const std::vector<std::wstring> pdfArgs{L"--text-v1"};
     CHECK(CheckPackagedOfficeHost(pdf, pdfArgs, L"--text-v1", L"pdf", office, pdfPin) == TrustedShellDecision::Allow);
     CHECK(CheckPackagedOfficeHost(pdf, {L"--text-v1", L"other.pdf"}, L"--text-v1", L"pdf", office, pdfPin) == TrustedShellDecision::RejectArgv);
     CHECK(CheckPackagedOfficeHost(pdf, pdfArgs, L"other.pdf", L"pdf", office, pdfPin) == TrustedShellDecision::RejectArgv);
     CHECK(CheckPackagedOfficeHost(pdf, pdfArgs, L"--text-v1", L"pdf", office, pythonPin) == TrustedShellDecision::RejectBinding);
+    CHECK(CheckPackagedOfficeHost(pdf, pdfArgs, L"--text-v1", L"pdf", office,
+        L"2cedac87c936c5790f53a474f13d3282ca1e6014858cff71d6a8b85faf23a3be") == TrustedShellDecision::RejectBinding);
     CHECK(CheckPackagedOfficeHost(python, pdfArgs, L"--text-v1", L"pdf", office, pdfPin) == TrustedShellDecision::RejectExecutable);
 }
 

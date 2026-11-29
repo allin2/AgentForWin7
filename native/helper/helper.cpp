@@ -2219,7 +2219,7 @@ int wmain(int argc, wchar_t* argv[]) {
     if (argc >= 2) {
         const std::wstring flag = argv[1];
         if (flag == L"--version" || flag == L"-v") {
-            std::printf("win7-agent-helper 1.4.3-d013-a9-78-office-pdf win7-x64 profiles=v1-low-risk,v2-current-user,v3-streaming,v3-managed-release,v3-package-office,v3-package-office-pdf\n");
+            std::printf("win7-agent-helper 1.4.4-d013-a9-78-office-pdf win7-x64 profiles=v1-low-risk,v2-current-user,v3-streaming,v3-managed-release,v3-package-office,v3-package-office-pdf\n");
             return 0;
         }
         if (flag == L"--help" || flag == L"-h") {

@@ -227,12 +227,12 @@ TrustedShellDecision CheckPackagedOfficeHost(
     const std::wstring& officeRoot, const std::wstring& identity) {
     if (ClassifyPathShape(officeRoot) != PathShape::Absolute) return TrustedShellDecision::RejectBinding;
 
-    // PDF is the A9-78 r7 artifact, reproduced byte-for-byte in r8.
+    // PDF is pinned to the A9-78 candidate Win10 dual-build artifact.
     if (kind == L"pdf") {
         if (!PathsEqualIgnoreCase(executable, officeRoot + L"\\pdf\\a9_pdf_text.exe")) {
             return TrustedShellDecision::RejectExecutable;
         }
-        if (!PathsEqualIgnoreCase(identity, L"2cedac87c936c5790f53a474f13d3282ca1e6014858cff71d6a8b85faf23a3be")) {
+        if (!PathsEqualIgnoreCase(identity, L"c31290ce1d80108568809635c9b1005f77b09fd702ab09d4996afa032ae169d5")) {
             return TrustedShellDecision::RejectBinding;
         }
         return command == L"--text-v1" && argv == std::vector<std::wstring>{L"--text-v1"}

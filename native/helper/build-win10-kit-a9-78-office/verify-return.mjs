@@ -29,6 +29,7 @@ const rejected = {
   'pdf-bad-argv': ['SHELL_HOST_REJECTED', 'packaged PDF argv does not match its fixed template'],
   'pdf-wrong-path': ['SHELL_HOST_REJECTED', 'packaged executable is outside its fixed package path'],
   'pdf-wrong-hash': ['SHELL_IDENTITY_REJECTED', 'packaged executable does not match the declared SHA-256'],
+  'pdf-replaced-image': ['SHELL_IDENTITY_REJECTED', 'packaged PDF does not match its built-in SHA-256 pin'],
 };
 const frameIdentity = ['schemaVersion', 'requestId', 'type', 'profileId'];
 const countKeys = ['rawBytesRead', 'emittedBytes', 'omittedBytes'];
@@ -229,7 +230,7 @@ function checkOffice(read, build, helperSha, lockBytes, contract) {
     const schema = name === 'legacy-schema' ? 2 : 3;
     const python = ['python', 'cancel', 'python-bad-argv', 'python-replaced-image'].includes(name);
     const pdf = name === 'pdf' || name.startsWith('pdf-');
-    const replacementImage = name === 'replaced-image' || name === 'python-replaced-image';
+    const replacementImage = ['replaced-image', 'python-replaced-image', 'pdf-replaced-image'].includes(name);
     const relativeExe = pdf ? 'pdf\\a9_pdf_text.exe' : python ? 'python\\python.exe' : 'busybox\\busybox64.exe';
     const executable = name === 'pdf-wrong-path' ? win.join(work, 'a9_pdf_text.exe') :
       name === 'wrong-path' ? win.join(pkg, 'busybox64.exe') :
@@ -257,7 +258,8 @@ function checkOffice(read, build, helperSha, lockBytes, contract) {
     const pin = pdf ? contract.pdf_sha256 : python ? lock.python.pythonExeSha256 : lock.busybox.sha256;
     requireThat(expectedDigest(pin) &&
       (request.shellIdentity !== pin) === (name === 'wrong-declared-hash' || name === 'pdf-wrong-hash' || replacementImage) &&
-      (name !== 'pdf-wrong-hash' || request.shellIdentity === 'a'.repeat(64)),
+      (name !== 'pdf-wrong-hash' || request.shellIdentity === 'a'.repeat(64)) &&
+      (name !== 'pdf-replaced-image' || request.shellIdentity === lock.python.pythonExeSha256),
       'OFFICE_REQUEST_PIN:' + name);
     const frames = parseLines(read(stem + 'stdout.jsonl'), 'OFFICE_FRAME_CAPTURE:' + name);
     const result = checkOfficeFrames(frames, request, name);

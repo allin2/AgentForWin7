@@ -29,6 +29,7 @@ const officeRejections = {
   'pdf-bad-argv': ['SHELL_HOST_REJECTED', 'packaged PDF argv does not match its fixed template'],
   'pdf-wrong-path': ['SHELL_HOST_REJECTED', 'packaged executable is outside its fixed package path'],
   'pdf-wrong-hash': ['SHELL_IDENTITY_REJECTED', 'packaged executable does not match the declared SHA-256'],
+  'pdf-replaced-image': ['SHELL_IDENTITY_REJECTED', 'packaged PDF does not match its built-in SHA-256 pin'],
   'wrong-path': ['SHELL_HOST_REJECTED', 'packaged executable is outside its fixed package path'],
   'wrong-declared-hash': ['SHELL_IDENTITY_REJECTED', 'packaged executable does not match the declared SHA-256'],
   'replaced-image': ['SHELL_IDENTITY_REJECTED', 'packaged BusyBox does not match its built-in SHA-256 pin'],
@@ -216,7 +217,9 @@ function officeEvidence(evidence, { caseNames, fixtureRoot, runId, revision, sou
     const requestId = 'd013-a9-78-' + name;
     const profileId = 'a9-trusted-shell-current-user-v' + (schemaVersion - 1);
     const cwd = win.join(pkg, ['python', 'busybox', 'pdf'].includes(name) ? '中文 work' : isCancel ? 'cancel' : 'rejections');
-    const executable = pdf ? win.join(name === 'pdf-wrong-path' ? win.join(pkg, '中文 work') : win.join(native, 'office', 'pdf'), 'a9_pdf_text.exe')
+    const pdfDirectory = name === 'pdf-wrong-path' ? win.join(pkg, '中文 work') :
+      win.join(name === 'pdf-replaced-image' ? alternate : native, 'office', 'pdf');
+    const executable = pdf ? win.join(pdfDirectory, 'a9_pdf_text.exe')
       : isReplacement ? win.join(alternate, 'office', python ? 'python\\python.exe' : 'busybox\\busybox64.exe')
       : name === 'wrong-path' ? win.join(pkg, 'busybox64.exe') : python ? pythonExe : busyboxExe;
     const command = pdf ? '--text-v1' : python ? win.join(isCancel ? cwd : win.join(pkg, '中文 work'), 'a9-run.py') : boxCommand;
@@ -224,7 +227,8 @@ function officeEvidence(evidence, { caseNames, fixtureRoot, runId, revision, sou
       schemaVersion, profileId, requestId, executable, shellPath: executable, shellKind: pdf ? 'pdf' : python ? 'python' : 'busybox',
       shellSource: name === 'explicit-shell' ? 'workspace_explicit' : 'package_fixed',
       shellVersion: pdf ? 'text-v1' : python ? lock.python.version : lock.busybox.version,
-      shellIdentity: pdf ? (name === 'pdf-wrong-hash' ? 'a'.repeat(64) : pdfSha) :
+      shellIdentity: pdf ? (name === 'pdf-wrong-hash' ? 'a'.repeat(64) :
+        name === 'pdf-replaced-image' ? lock.python.pythonExeSha256 : pdfSha) :
         isReplacement || name === 'wrong-declared-hash' ? fakeHash('replacement-' + (python ? 'python' : 'busybox'))
         : python ? lock.python.pythonExeSha256 : lock.busybox.sha256,
       command, argv: pdf ? [command] : python ? ['-X', 'utf8', '-B', command] : ['ash', '-c', command], cwd,
