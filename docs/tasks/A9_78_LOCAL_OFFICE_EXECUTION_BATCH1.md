@@ -165,3 +165,9 @@ Win7-Validation: NOT_PERFORMED
 - [Win7 开发通道 r2](ENGINEERING_03_WIN7_DEV_CHANNEL.md#102-常设授权-r2-续期版签发2026-10-26-utc) 的写入窗口于 `2026-11-28T00:00:00Z` 到期。开发机使用禁用传输的本地检查确认上传入口返回 `AUTHORIZATION_EXPIRED`，传输调用为零。Win7 首次连接及远端动作等待本分支的有效单次窗口。
 - 待授权范围为 `DCCS-CHAIZL-PC` 的 Win7 SP1 x64 普通 `agent` 桌面、同一份 dev.2 ZIP、`C:\A9-DEV\` 下单独运行目录。先只读核验主机键、系统、活动会话、空间和锁。远端复验 ZIP 后依次检查包内入口开窗退出、便携 Python 实际加载、D-013/PDFium 提取与扫描件拒绝、检索和办公作业，再回读进程、任务、临时文件和锁。复用 Win10 已验证的办公与 PDF 夹具，桌面派发使用 Win7 开发通道的 PowerShell 2.0 入口。身份、包哈希、系统前置或进程收尾不符时停止。
 - 该窗口仅用于一次 `DEV_CHANNEL` 验证，使用独立测试目录和便携配置，外部模型请求为零。Win7 实机结果、性能预算 [#1～#12](../PERFORMANCE_BUDGET.md) 及正式门 A/B 仍为 `NOT_PERFORMED`。
+
+### Win7 开发窗口只读预检
+
+- 负责人于 2026-11-29 批准当前工作树的一次 30 分钟开发验证。2026-11-29 09:07～09:10 UTC 从局域网以既有主机键连接 `192.168.1.4`。Win7 `DCCS-CHAIZL-PC` 的 SP1 x64 build 7601、管理账户和普通 `agent` 活动控制台 Session 1 通过只读身份检查。管理端 PowerShell 为 5.1.14409.1018。系统目录可见 `ucrtbase.dll` 和 UCRT runtime API-set。包内 Python 实际加载仍为 `NOT_PERFORMED`。
+- `C:\A9-DEV\` 占用 33,298,788,191 字节，系统盘可用 848,061,919,232 字节。开发根超过默认 20 GB 上限。闲置锁仍归属 `a976-rehearsal`，时间戳为 `2026-11-28T13:47:02.7811530Z`。通道任务为零，无解包活动标记。既有 Alpha.10 包的四个 Electron 进程正常列出。原始状态及独立会话、锁回读位于 `outputs/win7-dev/actions/`。
+- 本次装配估算新增 1,076,946,543 字节，含原 ZIP、解包、隔离副本、桌面启动器及测试余量。待负责人批准本次 35 GB 限额和上述闲置锁交接。预检阶段在 Win7 仅读取状态。ZIP 上传、任务派发、实机冒烟和正式门 A/B 为 `NOT_PERFORMED`。
