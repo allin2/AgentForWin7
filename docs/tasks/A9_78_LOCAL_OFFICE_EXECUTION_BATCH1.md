@@ -186,3 +186,10 @@ Win7-Validation: NOT_PERFORMED
 - AGY Gemini 4 Hydrogen xhigh 独立只读复核为 `PASS`，P0、P1、P2 均为零。复核绑定基线 `0e19bf46…`、原 ZIP `33a2ff6b…` 和修复后控制器 `33f61c03…`。控制器改用 `original-fs` 读取普通文件，保留路径、文件类型、大小及 SHA-256 校验。复核确认 Win7 重试材料嵌入了相同的控制器字节。
 - 复核完成后，在开发机 Electron 22.3.27 / Node 16.17.1 上执行同一份 ZIP 的三组对照。旧控制器复现同位置断言失败，修复后控制器通过 4,857 项物理文件校验。将临时解包副本中的 `default_app.asar` 末字节翻转一位后，文件长度不变，SHA-256 校验准确拒绝。测试临时目录已清理。
 - 开发机复验上一窗口 Win7 运行 `5bdb5846…` 的 12 件回收文件、控制器及 ZIP 摘要绑定和收尾状态，全部通过。两份验证报告位于 `outputs/a9-78/win7-dev2-20261129/asar-review/`。复核后的新一轮 Win7 实机运行和正式门 A/B 为 `NOT_PERFORMED`。
+
+### 正式候选准备核对
+
+- 开发机在 `0b4b2bca…` 用产品发布校验器复核 dev.2 原 ZIP，4,857 项清单文件通过，绑定源码 `5677fd22…` 和 ZIP `33a2ff6b…`。包清单的 `external_acceptance_eligible` 为 `false`。将输入锁的 `development_only` 改为 `false` 的内存反例返回 `A9_78_DEVELOPER_LOCK_INVALID`。正式窗口需由独立发布身份、产品输入锁和候选验收材料共同绑定。
+- PDFium r7/r8 常规输出仍逐字节一致。开发机直接解析 `2cedac87…`，确认 PE 保存绝对 PDB 路径且无资源目录。附加诊断重链已留下退出码 1，未作为复编证据。正式跨路径复编须使用两个独立构建根，并对比较的同批产物运行 PE 与提取检查。若 PDFium EXE 字节产生变化，需更新 D-013 的内置 SHA-256，复编并重新锁定 helper。
+- 17 件通知均与现有通知清单匹配。正式依赖来源待将 Chromium、Skia 两件许可文本纳入源码锁并复核 zlib ARM 注记。现有 Win10 PDF 冒烟有声明哈希失配的实际证据。PDF 映像和声明哈希同步变化后触发内置 pin 的证据为原生逻辑单测，Win10 产品路径定向负例为 `NOT_PERFORMED`。
+- ADR-0376 保持 `Proposed`，dev.2 的 Win10 与 Win7 `DEV_CHANNEL` 证据只绑定原包。正式候选准备尚需负责人确定发布基线及 PDFium 工件处理范围，再设计目标机窗口。正式门 A/B、Win7 性能预算 [#1～#12](../PERFORMANCE_BUDGET.md) 及发布为 `NOT_PERFORMED`。
