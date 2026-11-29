@@ -1,6 +1,7 @@
 import assert from 'assert/strict';
 import { readFileSync } from 'fs';
 import vm from 'vm';
+import * as moduleGraph from './lib/module_graph.mjs';
 
 // Execute the real coordinator with controlled subprocess outcomes. No builds run.
 const source = readFileSync(new URL('./verify_integration.mjs', import.meta.url), 'utf8')
@@ -9,8 +10,10 @@ const source = readFileSync(new URL('./verify_integration.mjs', import.meta.url)
 const names = ['workspace', 'state', 'runner', 'git-adapter', 'gateway', 'core', 'shell'];
 const selectedOrder = ['gateway', 'workspace', 'state', 'core', 'runner', 'git-adapter', 'shell'];
 function run({ quick = false, failBuild = false, failTest = false, missingDependency = false, customLint = false, nativeBroken = false, args = [],
-  platform = 'linux', env = {}, execPath = '/usr/bin/node', caseInsensitiveFs = false } = {}) {
+  platform = 'linux', env = {}, execPath = '/usr/bin/node', caseInsensitiveFs = false,
+  dependencyScan = { violations: [], staleBaseline: [] } } = {}) {
   const calls = [];
+  const scans = [];
   const created = [];
   const removed = [];
   const errors = [];
@@ -20,6 +23,9 @@ function run({ quick = false, failBuild = false, failTest = false, missingDepend
   const exit = new Error('exit');
   try {
     vm.runInNewContext(source, {
+      ...moduleGraph,
+      // The real scanner is covered by test_module_graph.mjs; here only its verdict is controlled.
+      scanModuleDependencies: (root) => { scans.push(root); return dependencyScan; },
       process: { argv: ['node', 'verify', ...(quick ? ['--quick'] : []), ...args], platform, env, execPath,
         version: 'v22.0.0', versions: { modules: '127' },
         exit(code) { exitCode = code; throw exit; } },
@@ -55,7 +61,7 @@ function run({ quick = false, failBuild = false, failTest = false, missingDepend
       },
     });
   } catch (error) { if (error !== exit) throw error; }
-  return { calls, exitCode, created, removed, errors };
+  return { calls, exitCode, created, removed, errors, scans };
 }
 const full = run();
 assert.equal(full.exitCode, 0);
@@ -153,3 +159,18 @@ for (const env of [{}, { npm_execpath: 'C:/yarn/bin/yarn.js' }]) {
 assert.ok(run({ args: ['--daily', '--module', 'workspace'], caseInsensitiveFs: false }).calls.find(({ args }) => args[0] === 'test').args.includes('--testNamePattern'));
 assert.ok(!run({ args: ['--daily', '--module', 'workspace'], caseInsensitiveFs: true }).calls.find(({ args }) => args[0] === 'test').args.includes('--testNamePattern'));
 console.log('PASS: Windows runs npm-cli.js with the current Node and preserves case-sensitive skip behavior');
+
+assert.deepEqual(full.scans, ['/repo']);
+assert.deepEqual(quick.scans, ['/repo']);
+for (const dependencyScan of [
+  { violations: [{ rule: 'build-closure', where: 'src/runner/tests/x.test.ts:3', target: 'src/state/dist' }], staleBaseline: [] },
+  { violations: [], staleBaseline: ['src/state/tests/gone.test.ts'] },
+]) {
+  for (const quickMode of [false, true]) {
+    const guarded = run({ quick: quickMode, dependencyScan });
+    assert.equal(guarded.exitCode, 1);
+    assert.ok(guarded.calls.every(({ args }) => args[1] !== 'build' && args[0] !== 'test'));
+    assert.ok(guarded.errors.some((line) => line.includes('模块依赖方向') && (line.includes('src/runner/tests/x.test.ts:3') || line.includes('gone.test.ts'))));
+  }
+}
+console.log('PASS: dependency-direction guard runs before any build and fails on new violations or stale baseline entries');

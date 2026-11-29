@@ -4,6 +4,7 @@ import { createRequire } from 'module';
 import { tmpdir } from 'os';
 import { basename, dirname, join } from 'path';
 import { fileURLToPath } from 'url';
+import { BUILD_ORDER, MODULES, MODULE_DEPENDENCIES, buildClosure, scanModuleDependencies } from './lib/module_graph.mjs';
 
 const repositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const args = process.argv.slice(2);
@@ -24,22 +25,9 @@ const npmExecutable = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 // this Node instead; npm itself still runs package scripts through cmd.exe.
 const npmCommand = resolveNpmCommand();
 
-const allModules = [
-  'gateway',
-  'workspace',
-  'state',
-  'core',
-  'runner',
-  'git-adapter',
-  'shell',
-];
-
-// Sibling imports include compiled dist: build the selected consumer's dependency closure.
-const dependencies = {
-  gateway: ['core', 'workspace', 'runner'], workspace: [], state: [],
-  core: ['gateway', 'workspace', 'state', 'runner', 'git-adapter'],
-  runner: [], 'git-adapter': ['runner'], shell: ['core', 'gateway', 'workspace', 'state', 'runner', 'git-adapter'],
-};
+// Module list, dist dependency map and build order live in scripts/lib/module_graph.mjs; the
+// design guard below checks that sibling references stay inside that map.
+const allModules = MODULES;
 if (requested.some((name) => !allModules.includes(name)) || (testFiles.length && requested.length !== 1)
   || (quick && testFiles.length) || testFiles.some((name) => !/^tests\/[^\\]*\.test\.ts$/.test(name)
     || name.split('/').includes('..') || !existsSync(join(repositoryRoot, 'src', requested[0], name)))) {
@@ -58,15 +46,9 @@ const childEnv = {
   TEMP: verifyTempDir,
 };
 const selected = requested.length ? [...new Set(requested)] : allModules;
-const closure = new Set(selected);
-function includeDependencies(name) {
-  for (const dep of dependencies[name]) {
-    if (!closure.has(dep)) { closure.add(dep); includeDependencies(dep); }
-  }
-}
-selected.forEach(includeDependencies);
-// Runtime cycle core/gateway has no compile-time dist dependency; shared outputs before tests.
-const modules = ['workspace', 'state', 'runner', 'git-adapter', 'gateway', 'core', 'shell'].filter((name) => closure.has(name));
+// Sibling imports include compiled dist: build the selected consumer's dependency closure.
+const closure = buildClosure(selected, MODULE_DEPENDENCIES);
+const modules = BUILD_ORDER.filter((name) => closure.has(name));
 const started = Date.now();
 const timings = [];
 // Daily set omits checks that ordinary product changes cannot affect; npm test and --test-file runs keep them.
@@ -270,6 +252,16 @@ function runDesignGuards() {
       continue;
     }
     console.log(`[verify] design-guards 通过：${guard.name}`);
+  }
+
+  const dependencyGuard = '模块依赖方向与构建闭包（scripts/lib/module_graph.mjs）';
+  const { violations, staleBaseline } = scanModuleDependencies(repositoryRoot);
+  if (violations.length > 0 || staleBaseline.length > 0) {
+    const details = violations.slice(0, 10).map((item) => `${item.rule} ${item.where} -> ${item.target}`);
+    if (staleBaseline.length > 0) details.push(`基线已无对应引用，请删除：${staleBaseline.join(', ')}`);
+    reportFailure('design-guards', `${dependencyGuard}: ${details.join('；')}`);
+  } else {
+    console.log(`[verify] design-guards 通过：${dependencyGuard}`);
   }
 }
 

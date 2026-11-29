@@ -31,7 +31,7 @@
 |---|---|---|---|---|---|---|---|
 | G-01 | Office 宿主内核六处复制：身份形状规则、canonical JSON、深冻结、五字段文件身份、常规文件/目标缺失检查、描述符复核哈希。证据：`src/workspace/src/a9-office-{archive,batch,mail,report,skills,template}.ts` 各自的 `validateIdentity`/`identityKey`/`fileStat`/`absent`/`canonicalJson`/`freeze`，以及 archive/batch 两份 `hashFile` | workspace 包 6 个 Office 服务；经 `A9WorkspaceService` 被 core 工具与 shell 组合根调用 | 每条规则只有一个实现；身份规则或 TOCTOU 哈希序列只改一处 | 低：纯内部函数，错误码保持各模块字面量；计划哈希依赖 canonical JSON 字节，实现逐字保留 | 6 模块错误码不变；canonical JSON 字节不变；内核契约测试含变异反例；workspace 与 shell 回归通过 | `DONE` | 批次 B2；独立复审 `NOT_PERFORMED` |
 | G-02 | Office 相对路径规则分歧：保留内部临时前缀集合不一致。archive 输出拒绝 `archive/batch/transfer/tpl/rep/mail/skl`；mail 拒绝前 6 项；report 拒绝前 5 项；template 拒绝前 4 项；batch 只按 `excluded()` 拒绝 `.git`/`.agent_recovery`/`~$`/隔离区。证据：各文件 `relativeName`/`relativeDir` | Office 工具的输出路径校验（模型可见拒绝码） | 一处维护保留前缀与 Windows 保留名规则 | 统一会让当前允许的路径被拒绝，属于行为变更 | 负责人裁定统一的保留前缀集合后再实施 | `BLOCKED_DECISION` | 见 §4 P-01 与疑似缺陷 D-01 |
-| G-03 | 模块依赖图无自动约束：构建闭包手工声明，测试新增兄弟 `dist` 导入时 `--module X` 定向运行会加载未重建的旧产物；包内产品源码新增兄弟导入也无检查 | `scripts/verify_integration.mjs`、7 个包的测试与源码 | 依赖方向可执行；定向测试不再静默使用旧 `dist` | 低：只读扫描，当前违规 0；存量反向测试依赖建立基线 | 新守卫进入每次 build/test；反例测试证明能拦截新增违规 | `IN_PROGRESS` | 批次 B3 |
+| G-03 | 模块依赖图无自动约束：构建闭包手工声明，测试新增兄弟 `dist` 导入时 `--module X` 定向运行会加载未重建的旧产物；包内产品源码新增兄弟导入也无检查 | `scripts/verify_integration.mjs`、7 个包的测试与源码 | 依赖方向可执行；定向测试不再静默使用旧 `dist` | 低：只读扫描，当前违规 0；存量反向测试依赖建立基线 | 新守卫进入每次 build/test；反例测试证明能拦截新增违规 | `DONE` | 批次 B3；独立复审 `NOT_PERFORMED` |
 | G-04 | 组合根的兄弟模块定位逻辑三处复制（`../../X`、`../X` 两级候选），错误文本各异。证据：`src/shell/product/main.js:254`、`desktop-host.js:20`、`a9-agent-runtime.js:38` | Shell 主进程启动、A8 宿主、A9 运行时 | 打包布局知识一处维护 | 低；新增 product 文件会波及历史完整性清单，因此只能复用现有文件 | 三处加载路径与错误文本不变；Shell 回归通过 | `IN_PROGRESS` | 批次 B4 评估 |
 | G-05 | 活动对话读取规则两处复制。证据：`src/shell/product/a9-product-ipc.js:91`、`a9-workspace-registry.js:10` | IPC 范围校验、工作区注册表 | 活动对话判定一处维护 | 低 | IPC 与注册表回归通过 | `IN_PROGRESS` | 批次 B4 评估 |
 | G-06 | 凭据脱敏实现分散：gateway `security/index.ts`、runner `trusted-shell-runner.ts:1081`、state `audit.ts`、workspace `review-staging.ts:1079`、shell `a9-agent-runtime.js:851` 等 | 安全边界：日志、审计、持久化前扫描 | 脱敏规则单一来源 | 高：属于安全语义；各处输入类型与覆盖范围不同 | 负责人与安全文档确认统一口径后另立任务 | `BLOCKED_DECISION` | 见 §4 P-02；本轮不改 |
@@ -53,7 +53,8 @@
 
 - 完成：建立本台账与全局概览，在任务索引登记治理范围。
 - 迁移与删除：无代码变更。
-- 验证：`npm run docs:check`。
+- 验证：`npm run docs:check` 通过（434 文件、100 任务书）。
+- 提交：`334aa9f1e40c15445c4bc16788d810e0b6b3d407`。
 - 剩余：无。
 
 ### B2 Office 宿主内核单一实现（G-01）
@@ -73,7 +74,27 @@
 - 防回归：`src/workspace/tests/unit/a9-office-kernel.test.ts`，14 项。
   内容包括内核契约，以及 archive、batch、skills、mail 经 `A9WorkspaceService` 返回本模块 `*_IDENTITY_INVALID`/`*_TARGET_EXISTS` 的公开行为。
   变异验证：身份上限改为 127、`absent` 吞掉全部 lstat 错误、删除读后路径复核，三处变异均使测试失败；恢复后 14 项通过。
+- 验证：`npm run test:local`（7 模块，Node 20.17.0）。gateway 364、workspace 726（新增 14 项，另 2 项跳过）、state 713、core 996、git-adapter 106、shell 2299（12 项按日常集合移出）通过。
+  runner 首轮 299 项中 1 项失败（`trusted-shell-runner-contract.test.ts` 截断预览用例），runner 源码与基线无差异。隔离复跑 5 次均为 45/45，`--module runner` 复跑 299/299 通过，见 D-02。
+  基线（`0dea4bbc…`）同一入口：gateway 364、workspace 712、state 713、core 996、runner 299、git-adapter 106、shell 2299，全部通过。
+- 提交：`b3f2554ee37627c6c0d9f6f898ecc7044f46c5ed`。
 - 验证限制：report、template 的 `*_IDENTITY_INVALID` 未经公开入口单独断言（计划需要 Worker 夹具），由同一包装形态与既有模块测试覆盖。
+
+### B3 模块依赖方向守卫（G-03，部分 G-12）
+
+- 完成：新增 `scripts/lib/module_graph.mjs`，作为模块清单、`dist` 依赖、构建顺序与依赖规则的唯一来源。
+  `scripts/verify_integration.mjs` 改为引用该文件，并在 design-guards 中执行静态扫描。
+- 规则：各包 `src/` 不引用兄弟模块。引用兄弟 `dist` 时，被引用模块必须在构建闭包内。下层测试引用 `src/shell/product` 时必须列于冻结基线。
+- 迁移与删除：删除 `verify_integration.mjs` 内联的模块数组、依赖表、递归闭包函数与构建顺序数组。
+- 收益证据：现有检查抓不到两类失败。第一类是测试新增兄弟 `dist` 引用但未声明依赖，`--module X` 会加载旧构建。第二类是包内源码新增跨包引用，绕过组合根。
+  `npm test` 全量构建会掩盖第一类问题，只有定向运行受影响。
+- 存量基线：5 个下层测试文件引用组合根（G-09），已冻结；新增即失败，引用消失后须删除条目。
+- 防回归：`scripts/test_module_graph.mjs` 使用夹具树验证三条规则、文件行号、跳过 `node_modules`/`dist` 和陈旧基线，并断言当前仓库零违规。
+  `scripts/test_verify_integration.mjs` 断言守卫在任何构建前执行，违规或陈旧基线均返回非零退出码。新测试纳入 `npm run verify:tools`。
+- 限制：运行期按单段拼接的路径（`path.join(__dirname, '..', 'x')`）不在扫描范围内。
+- 验证：`npm run verify:tools` 4 组 PASS。`npm run build` 7 模块 PASS，守卫输出“通过”。`npm run test:local -- --module runner` 299/299 通过。
+  真实入口反例：临时加入 `src/core/src/` 跨包引用与 runner 测试的 `state/dist` 引用后，`npm run build` 在任何构建前失败，并报告两处 `文件:行`。删除后复跑 PASS。
+  闭包与构建顺序未变：`test_verify_integration.mjs` 原有的模块顺序与闭包断言全部通过。
 
 ## 4. 待决策提案与疑似缺陷
 
@@ -92,6 +113,12 @@
 - 现象：template 路径可使用 `.a9-rep-x/`、`.a9-mail-x/`、`.a9-skl-x/` 段；report 可使用 `.a9-mail-x/`、`.a9-skl-x/` 段；mail 可使用 `.a9-skl-x/` 段。
 - 影响：这些目录名与其他 Office 模块的临时文件前缀相同，可能被后续清理或扫描逻辑误认。实际影响 `UNKNOWN`，未构造端到端反例。
 - 处置：不在本轮修改；随 P-01 裁定。
+
+### D-02 既有不稳定用例：TrustedShell 截断预览
+
+- 现象：`src/runner/tests/trusted-shell-runner-contract.test.ts` 的 “writes bounded raw logs and preserves exit code despite preview truncation” 在并发负载下返回只有首行的预览，且不含 `[Output truncated` 标记。
+- 证据：B2 日常回归中失败 1 次；无负载隔离复跑 5/5 通过；runner 源码在本分支未改。
+- 处置：不在本轮修改。建议另立任务检查预览截断与流结束的时序，不放宽断言。
 
 ## 5. 验证限制
 

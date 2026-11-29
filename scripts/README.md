@@ -42,6 +42,9 @@ node scripts/test_audit_tool_tokens.mjs
 汇总保留真实 `pass`、`skipped` 计数及逐项 `not_performed` 明细。开发机入口 PASS 不代表这些未执行项通过，也不代表 Win7 验收。
 
 `test:local` 复用 verify_integration，不添加安装、传输、浏览器或正式冻结。
+模块清单、`dist` 依赖与构建顺序只在 `scripts/lib/module_graph.mjs` 维护。每次 build/test 前的 design-guards 静态扫描兄弟模块引用。
+扫描执行三条规则。各包 `src/` 不引用兄弟模块。引用兄弟 `dist` 时，被引用模块必须在当前模块的构建闭包内。下层模块测试引用 `src/shell/product` 时，必须列于冻结基线。
+新增依赖先改 `MODULE_DEPENDENCIES`。基线只减不增，引用消失后须删除对应条目。运行期拼接的路径不在扫描范围内。
 每次从源码构建所选消费者的依赖闭包；拒绝未知模块、缺失测试文件和编译失败，Jest 无测试仍非零退出。
 每步输出真实命令、退出码和耗时；`[verify-timing]` 区分构建与测试。无需为小改动运行全部模块。
 现有各包 `lint` 为 `tsc --noEmit`，构建已执行同类类型检查，因此不重复编译；Shell lint 还检查 JS 入口，保留。
