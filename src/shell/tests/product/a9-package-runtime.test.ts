@@ -144,8 +144,31 @@ describe('A9-78 packaged Office binding', () => {
       const load = () => loadA9PackageRuntime({ productRoot: env.productRoot, argv: [], env: {}, platform: 'test' });
       expect(load().packagedOffice.python).toEqual({ path: fs.realpathSync(path.join(office, 'python/python.exe')),
         sha256: digest('python'), version: '3.8.10' });
+      expect(load().packagedOffice.pdf).toBeUndefined();
       write(office, 'python/python38._pth', 'changed');
       expect(load).toThrow('A9_PACKAGE_OFFICE_PYTHON_PATHS_SHA256_MISMATCH');
+      write(office, 'python/python38._pth', 'paths');
+      const pdfExe = write(office, 'pdf/a9_pdf_text.exe', 'pdf');
+      const notices = write(office, 'pdf/notices-manifest.json', 'notices');
+      write(env.releaseRoot, 'a9-78-pdfium-source-lock.json', 'source');
+      release.required_native.office_pdf = {
+        version: 'text-v1', bytes: 3, sha256: digest('pdf'),
+        notices_manifest_sha256: digest('notices'), source_lock_sha256: digest('source'),
+      };
+      fs.writeFileSync(releasePath, JSON.stringify(release));
+      expect(load).toThrow('A9_PACKAGE_PDF_PROFILE_MISMATCH');
+      Object.assign(descriptor, { lock_id: 'A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF', version: '0.3.0-a9.78.dev.2',
+        runner_helper_profile: 'D-013-a9-78-office-pdf-a9-trusted-shell-current-user' });
+      Object.assign(release, { lock_id: descriptor.lock_id, version: descriptor.version });
+      release.required_native.runner_helper_profile = descriptor.runner_helper_profile;
+      fs.writeFileSync(descriptorPath, JSON.stringify(descriptor));
+      fs.writeFileSync(releasePath, JSON.stringify(release));
+      expect(load().packagedOffice.pdf).toEqual({ path: fs.realpathSync(pdfExe), sha256: digest('pdf'), version: 'text-v1' });
+      fs.writeFileSync(pdfExe, 'bad');
+      expect(load).toThrow('A9_PACKAGE_PDF_SHA256_MISMATCH');
+      fs.writeFileSync(pdfExe, 'pdf');
+      fs.writeFileSync(notices, 'changed');
+      expect(load).toThrow('A9_PACKAGE_PDF_NOTICES_SHA256_MISMATCH');
       delete descriptor.lock_id;
       fs.writeFileSync(descriptorPath, JSON.stringify(descriptor));
       expect(load).toThrow('A9_PACKAGE_RUNTIME_CONFIG_INVALID');
