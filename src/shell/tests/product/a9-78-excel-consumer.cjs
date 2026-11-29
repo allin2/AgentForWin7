@@ -1,6 +1,6 @@
 'use strict';
 // Run with Electron 22 in Node mode and PYTHONPATH pointing at the locked wheel closure.
-// Arguments: Python executable, Electron ABI 110 SQLite root.
+// Arguments: Python executable, Electron ABI 110 SQLite root, optional extracted app root.
 // The macOS Python subprocess is a development surrogate for the Windows Runner.
 const assert = require('assert/strict');
 const { execFile: rawExecFile } = require('child_process');
@@ -10,21 +10,31 @@ const os = require('os');
 const path = require('path');
 const { promisify } = require('util');
 const execFile = promisify(rawExecFile);
-const workspace = require('../../../workspace/dist');
-const { createOfficeService } = require('../../product/a9-office-service');
-const { createOfficeWorkflow, createOfficeApprovalAuthority } = require('../../product/a9-office-workflow');
-
 async function verify() {
   assert.equal(process.versions.electron, '22.3.27');
   assert.equal(process.versions.modules, '110');
   const python = process.argv[2] || 'python3';
   const sqliteRoot = process.argv[3];
   assert.ok(sqliteRoot, 'Provide the Electron ABI 110 SQLite directory');
+  const packagedApp = process.argv[4] && path.resolve(process.argv[4]);
+  const product = path.join(packagedApp || path.resolve(__dirname, '../..'), 'product');
+  const workspace = packagedApp ? require(path.join(packagedApp, 'workspace/dist')) : require('../../../workspace/dist');
+  const { createOfficeService } = require(path.join(product, 'a9-office-service'));
+  const { createOfficeWorkflow, createOfficeApprovalAuthority } = require(path.join(product, 'a9-office-workflow'));
+  if (packagedApp) {
+    const runtime = require(path.join(product, 'a9-package-runtime')).loadA9PackageRuntime({ argv: ['--portable'], env: {} });
+    assert.equal(runtime.releaseId, 'WIN7-CODING-AGENT-A9-78-DEV');
+    assert.equal(runtime.runnerHelperProtocol, 3);
+    assert.equal(runtime.packagedOffice.python.version, '3.8.10');
+    assert.ok(runtime.packagedOffice.busybox.path.endsWith(path.join('office', 'busybox', 'busybox64.exe')));
+  }
   const temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'win7-agent-a9-78-excel-')));
   const root = path.join(temporary, '工作 区');
   const indexId = createHash('sha256').update(root).digest('hex');
   const source = path.resolve(__dirname, '../../office-runtime/python');
-  const env = { ...process.env, PYTHONPATH: [source, process.env.PYTHONPATH || ''].join(path.delimiter), PYTHONDONTWRITEBYTECODE: '1' };
+  const pythonPaths = packagedApp ? [path.join(packagedApp, 'office-runtime/python'), source] : [source];
+  const env = { ...process.env, PYTHONPATH: [...pythonPaths, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
+    PYTHONDONTWRITEBYTECODE: '1' };
   const jobs = [];
   let office;
   try {
@@ -113,7 +123,7 @@ async function verify() {
     await assert.rejects(fs.stat(outputPath), { code: 'ENOENT' });
     for (const directory of jobs) await assert.rejects(fs.stat(directory), { code: 'ENOENT' });
     console.log(JSON.stringify({ status: 'PASS', evidence: 'macOS Python surrogate', electron: process.versions.electron,
-      node: process.versions.node, jobs: jobs.length }));
+      node: process.versions.node, jobs: jobs.length, ...(packagedApp ? { packagedApp } : {}) }));
   } finally {
     try { await office?.close(); }
     finally { await fs.rm(temporary, { force: true, recursive: true }); }

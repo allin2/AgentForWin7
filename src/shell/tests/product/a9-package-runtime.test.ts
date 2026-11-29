@@ -110,6 +110,49 @@ describe('A9 v3 package runtime', () => {
   });
 });
 
+describe('A9-78 packaged Office binding', () => {
+  it('loads the pinned Office profile and rejects changed offline paths or an unbound profile', () => {
+    const env = fixture();
+    try {
+      const app = path.dirname(env.productRoot);
+      const descriptorPath = path.join(app, 'a9-runtime.json');
+      const releasePath = path.join(env.releaseRoot, 'release-manifest.json');
+      const descriptor = JSON.parse(fs.readFileSync(descriptorPath, 'utf8'));
+      const release = JSON.parse(fs.readFileSync(releasePath, 'utf8'));
+      const write = (root: string, name: string, value: string) => {
+        const target = path.join(root, name);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, value);
+        return target;
+      };
+      const office = path.join(env.releaseRoot, 'resources/native/office');
+      const files = { 'python/python.exe': 'python', 'busybox/busybox64.exe': 'busybox', 'python/python38._pth': 'paths' };
+      for (const [name, value] of Object.entries(files)) write(office, name, value);
+      const inventory = JSON.stringify({ schemaVersion: 1, profileId: 'A9-78-WIN7-LOCAL-OFFICE-INPUTS', status: 'PRE_ADMISSION',
+        files: Object.entries(files).map(([name, value]) => ({ path: name, sha256: digest(value) })) });
+      write(office, 'a9-office-inputs-manifest.json', inventory);
+      write(app, 'office-runtime/python/a9_excel_reconcile.py', 'excel');
+      Object.assign(descriptor, { lock_id: 'A9-78-DEVELOPER-INPUTS-D013-OFFICE', release_id: 'WIN7-CODING-AGENT-A9-78-DEV',
+        version: '0.3.0-a9.78.dev.1', runner_helper_profile: 'D-013-a9-78-office-a9-trusted-shell-current-user', runner_helper_protocol: 3 });
+      Object.assign(release, { lock_id: descriptor.lock_id, release_id: descriptor.release_id, version: descriptor.version,
+        status: 'A9_78_DEVELOPER_CHECK_NOT_WIN7_CANDIDATE', external_acceptance_eligible: false });
+      Object.assign(release.required_native, { runner_helper_profile: descriptor.runner_helper_profile, runner_helper_protocol: 3,
+        office_manifest: digest(inventory), office_excel_script: digest('excel'),
+        office_python: { sha256: digest('python'), version: '3.8.10' }, office_busybox: { sha256: digest('busybox'), version: 'locked' } });
+      fs.writeFileSync(descriptorPath, JSON.stringify(descriptor));
+      fs.writeFileSync(releasePath, JSON.stringify(release));
+      const load = () => loadA9PackageRuntime({ productRoot: env.productRoot, argv: [], env: {}, platform: 'test' });
+      expect(load().packagedOffice.python).toEqual({ path: fs.realpathSync(path.join(office, 'python/python.exe')),
+        sha256: digest('python'), version: '3.8.10' });
+      write(office, 'python/python38._pth', 'changed');
+      expect(load).toThrow('A9_PACKAGE_OFFICE_PYTHON_PATHS_SHA256_MISMATCH');
+      delete descriptor.lock_id;
+      fs.writeFileSync(descriptorPath, JSON.stringify(descriptor));
+      expect(load).toThrow('A9_PACKAGE_RUNTIME_CONFIG_INVALID');
+    } finally { env.cleanup(); }
+  });
+});
+
 
 describe('A9-30 v26 package binding', () => {
   function v26() {

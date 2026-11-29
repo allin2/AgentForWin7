@@ -5,7 +5,8 @@ import argparse
 from hashlib import sha256
 from io import BytesIO
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
+import os
 import re
 import shutil
 import stat
@@ -52,7 +53,7 @@ def unzip_into(raw, target):
                 shutil.copyfileobj(source, destination)
 
 
-def stage(artifacts, output):
+def stage(artifacts, output, windows_layout=False):
     lock_bytes = LOCK_PATH.read_bytes()
     lock = json.loads(lock_bytes)
     if lock.get("schemaVersion") != 1 or lock.get("status") != "PRE_ADMISSION":
@@ -91,17 +92,19 @@ def stage(artifacts, output):
         (shell_root / "LICENSE").write_bytes(license_bytes)
         source_entry = busybox["correspondingSource"]
         (shell_root / source_entry["filename"]).write_bytes(shell_source)
-        (shell_root / "SOURCE.txt").write_text(
+        source_notice = (
             f"BusyBox-w32 {busybox['version']}\n"
             f"Corresponding source {source_entry['filename']}\n"
             f"SHA-256 {source_entry['sha256']}\n"
-            f"Upstream {source_entry['source']}\n",
-            encoding="utf-8",
+            f"Upstream {source_entry['source']}\n"
         )
+        newline = "\r\n" if windows_layout else os.linesep
+        (shell_root / "SOURCE.txt").write_bytes(source_notice.replace("\n", newline).encode("utf-8"))
 
         manifest = {"schemaVersion": 1, "profileId": lock["profileId"], "status": "PRE_ADMISSION",
                     "inputLockSha256": sha256(lock_bytes).hexdigest(), "files": []}
-        for file in sorted(output.rglob("*")):
+        sort_key = (lambda file: PureWindowsPath(file.relative_to(output))) if windows_layout else None
+        for file in sorted(output.rglob("*"), key=sort_key):
             if file.is_file():
                 contents = file.read_bytes()
                 manifest["files"].append({"path": file.relative_to(output).as_posix(),
@@ -118,9 +121,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifacts", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--windows-layout", action="store_true",
+                        help="Reproduce the ordering and source notice bytes of the reviewed Win10 stage")
     args = parser.parse_args()
     try:
-        result = stage(args.artifacts, args.output)
+        result = stage(args.artifacts, args.output, args.windows_layout)
         print(json.dumps({"status": result["status"], "files": len(result["files"]), "inputLockSha256": result["inputLockSha256"]}))
     except (OSError, ValueError) as error:
         parser.exit(1, str(error) + "\n")

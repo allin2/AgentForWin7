@@ -87,3 +87,7 @@ Win7-Validation: NOT_PERFORMED
 - Win10 `retry-04` 于 `2026-11-29T02:34:36Z` 完成双构建。Run ID 为 `8fee46af-3676-4bf7-8a19-d4f9d3771f3d` 和 `eb36b27c-0a9e-4b1f-8da2-aa366de1b181`。两个回包与各自 sidecar 已回收并匹配远端摘要。两份 `helper.exe` 的 SHA-256 均为 `8d9bdec9d0a5e641acfc4799c833f930cfbc05135958089ffad5c42e694199e2`。回读确认派发任务已禁用、实例数为 0、最后退出码为 0。
 - 旧回包核验器将 `bad-argv` 负例按三个参数比对，Win10 PowerShell 5.1 实际由数组相加生成四个参数。两个原回包均记录 helper 返回准确的 `SHELL_HOST_REJECTED` 和 argv 拒绝说明。核验器改为匹配该冻结生产者的精确四参数形状，并新增回归拒绝旧合成的三参数形状。原回包回放由 `A9_78_RETURN_OFFICE_REQUEST:bad-argv` 转为 `READY_FOR_INDEPENDENT_RETURN_REVIEW`，证据保存在 `outputs/a9-78/win10-r2-retry-04-evidence/`。已派 AGY 复核真实回包和核验器修正。产品装配、Win7 和门 A/B 为 `NOT_PERFORMED`。
 - AGY Gemini 4 Neon High 对 Win10 双构建回包和开发机核验器修正给出独立 `PASS`，无阻断项。绑定源码 `628c61c9decbd674b23015a58ded50da1a767ea8`、冻结 r2 ZIP `d718d84b…`、原 Build A ZIP `74b9e85a…`、原 Build B ZIP `69810f7d…` 和本地核验器 `e1be39b3…`。两份 `helper.exe` 均为 369,664 字节且逐字节一致。Office 冒烟、Job 整树取消及兼容性回归的原始证据通过核对。开发机定向回归为 179 项通过、2 项跳过，历史 r1 健康合成回放也通过。Win10 构建与回包阶段收口，产品输入登记与装配、Win7 实机和正式门 A/B 为 `NOT_PERFORMED`。
+
+### 开发包装配
+
+从干净的 `140fb684…` 接续。在独立开发包 Profile 中锁定已复核 helper、办公清单与产品 Python 脚本，复用历史锁定 Electron 和 SQLite 工件。验证不变量是实际包内加载器接受准确生产者输出，文件失配即拒绝，旧包继续使用其原启动合同。Win7 实机与正式门 A/B 保持 `NOT_PERFORMED`。
