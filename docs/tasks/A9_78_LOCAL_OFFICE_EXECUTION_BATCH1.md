@@ -199,4 +199,12 @@ Win7-Validation: NOT_PERFORMED
 - 本轮按 A9-78 独立候选准备，以 `fa1b4dbc` 为本地基线。继续使用 Chromium 108 对应的 PDFium 源码和既有 Windows 工具链。构建输入增加 Win7 `asInvoker` 兼容清单和相对 PDB 路径。普通链接与诊断重链各有自己的 EXE 和 PDB。双构建使用两个独立的系统临时根。补充来源锁登记 Chromium 和 Skia 的许可证原件，并记录 zlib 的原始署名。最终通知闭包待按 Win10 新构建的实际链接对象复核。
 - 开发机已两次生成字节一致的 `outputs/a9-78/pdfium-candidate-local-r2/kit.zip` 和 `build.py`。Kit SHA-256 为 `c3144bcf50e0811e890bc1c164437cb2b5eb4c3e6ab14f4008e8db0496e3e961`，29 件载荷的清单 SHA-256 为 `2cdc6299bdc52e27dbd22a098b399e9570a92452b4468dde21014bf3269f64bd`。构建驱动 SHA-256 为 `597c9d811c69fa203012b7a298eb3dc2adcf24c9fdc98e5ba65de67dec222da3`。离线装配通过，通知字节被修改的反例被拒绝。
 - 开发机使用锁定 Chromium manifest 与 COFF 链接探针在两个临时根产出同字节的测试 EXE。验证通过嵌入资源与仅含文件名的 PDB 记录，拒绝绝对 PDB 路径。真实探针 EXE 配合合成回包通过核验器健康对照。核验器拒绝交换两件暂存工具摘要、冒烟指向别的 EXE 和上游提交不符。证据见同目录的 `local-preflight.json`、`local-coff-probe.json` 和 `local-return-contract-probe.json`。
-- 下一验证窗口需在 `WIN-2JQ66JE4HTQ` 的普通 `a9builder` 桌面串行完成上述同一 Kit 的两次 Win10 构建，回收并核对 EXE、PE 导入、静态 CRT、诊断链接、提取与拒绝测试、通知来源和清理。Win10 候选双构建、D-013 新摘要绑定及同步替换拒绝测试、新产品包和新包 Win7 运行仍为 `NOT_PERFORMED`。
+- 下一窗口在 `WIN-2JQ66JE4HTQ` 的普通 `a9builder` 桌面串行完成同一 Kit 的两次 Win10 构建，回收并核对 EXE、PE 导入、静态 CRT、诊断链接、提取与拒绝测试、通知来源和清理。
+
+### 独立候选的 PDFium Win10 双构建
+
+- 负责人授权本轮 Win10 构建和取证。`a9pc1a` 与 `a9pc1b` 均绑定源码 `3ded6e718192b465194212878802c5889494a7ce` 和上述 Kit、驱动摘要。2026-11-29 10:01:14～10:03:31 UTC 和 10:03:40～10:06:00 UTC 串行执行。环境为 `WIN-2JQ66JE4HTQ` 的 Win10 x64 19045，`a9builder` Session 2，Medium，非提升，MSVC `14.29.30133` 和 SDK `10.0.19041.0`。SSH 的 CIM 预检被拒绝，改用 CPython 和 DriveInfo 回读。首次加载派发脚本遇默认执行策略拒绝。随后使用进程级 `RemoteSigned` 加载同一脚本并启动。
+- 两次独立临时目录的普通链接产物均为 3,360,768 字节，逐字节一致，SHA-256 为 `c31290ce1d80108568809635c9b1005f77b09fd702ab09d4996afa032ae169d5`。两次诊断链接均生成单独的 EXE 和 PDB。两轮各通过 1 项正常提取及 6 项拒绝测试。Win10 `dumpbin` 和开发机直接解析均确认 PE32+ x64、子系统 `5.02`、仅从 `KERNEL32.dll` 与 `GDI32.dll` 导入 101 项 API、无延迟导入及动态 CRT。实际 PE 内含 Win7 `asInvoker` 兼容清单，PDB 记录为 `a9_pdf_text.exe.pdb`。每轮 950 条 C/C++ 编译命令均使用 `/MT`，诊断链接确认实际加载静态 CRT 成员。
+- 两轮各 66 件原始文件均通过远端回读大小及 SHA-256 校验。任务均已禁用，运行实例、相关进程、临时构建树均已清理。开发机核验器返回 `WIN10_CANDIDATE_PDF_BUILDS_VERIFIED`。原始记录、关停回读和汇总位于 `outputs/a9-78/win10-pdfium-candidate-r1/`。
+- 两次诊断链接的归档成员与符号回读均和 r8 一致，6 份依赖响应文件逐字节一致。17 件既有通知经哈希复核后作为 `INHERITED_EVIDENCE` 沿用，追加来自当前锁定 Kit 的 zlib ARM 源码署名。18 件通知清单绑定新 EXE，SHA-256 为 `466411c8bacfa8b904cb699c143062f42ff6d0ac24a999bc1a731df0b603d2b1`。
+- 新 PDFium 摘要待绑定至 D-013 并重新双构建。PDF 映像与声明哈希同步替换的实际拒绝测试、产品准入、新包 Win7 实机、正式门 A/B、性能预算 [#1～#12](../PERFORMANCE_BUDGET.md) 和发布仍为 `NOT_PERFORMED`。
