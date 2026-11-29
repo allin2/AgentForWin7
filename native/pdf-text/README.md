@@ -1,6 +1,6 @@
 # A9-78 文字型 PDF 提取器
 
-该源码用于构建独立 PDFium 提取 CLI。Windows EXE 与产品准入当前为 `NOT_PERFORMED`。依据 [A9-78 任务书](../../docs/tasks/A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md) 与 [ADR-0376](../../docs/DECISIONS.md#adr-0376-a9-78-文字型-pdf-独立提取器与准入边界)。
+该源码用于构建独立 PDFium 提取 CLI。Win10 已完成一次开发级静态构建、PE 导入检查与提取测试。产品准入和 Win7 实机验证为 `NOT_PERFORMED`。证据见 [A9-78 任务书](../../docs/tasks/A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md#pdfium-win10-静态构建与提取验证)，准入条件见 [ADR-0376](../../docs/DECISIONS.md#adr-0376-a9-78-文字型-pdf-独立提取器与准入边界)。
 
 ## 提取合同
 

@@ -113,4 +113,13 @@ Win7-Validation: NOT_PERFORMED
 
 - 基于干净提交 `fed6e781…` 核对 PDFium M108 LTS 精确上游 `752df364098bb89ec20edf7755873f8db9c5b04a`。两次 Gitiles 下载的 gzip SHA-256 不同，但 4,187 个文件的路径、内容和可执行位相同。两次独立 Git 导出 tar 字节相同，绑定已登记 Git 树、`LICENSE` 和 `DEPS`。新的 [PDFium 源码锁](../../release/win7-product-v3/a9-78-pdfium-source-lock.json) 与已验证办公包的输入锁独立。
 - [提取器](../../native/pdf-text/README.md) 编译并静态链接了 PDFium，在 macOS arm64 运行。开发机通过中文与空格路径、多页中文、表格列间隔与数值检查。扫描件、仅页码的扫描件、损坏文件、超大文件、超页数及额外参数共 6 项被准确拒绝。探针使用本机 SDK 与 Clang，关闭可选 PartitionAlloc，并在临时构建树中适配旧 Chromium SDK 探测及 zlib 的经典 Mac 分支。原始失败和最终日志均保留于 `outputs/a9-78/pdfium-preflight/`。最终 libtool 报归档中两个同名目标文件，链接及真实提取通过。探针 SHA-256 为 `abc20a79493418f6e0113bf1c0a31f5759de6bab083f4b5ef322b20e020a9789`，仅记录开发机证据。
-- Win10 构建输入 Kit `A9_78_PDFIUM_BUILD_INPUTS_r1.zip` 的 SHA-256 为 `cbd6948bbcaa1ed3af1c47e87c8dea16d14b37a9c32d81366f2de093932475e3`。其清单核验 25 件载荷，含固定源码、15 个上游仓库归档和 Win x64 Clang、GN、Ninja。从 ZIP 解包后成功装配离线源码和工具，替换 GN ZIP 后哈希门拒绝，临时目录已清理。Win10 工具执行、静态链接、PE/API/CRT、第三方通知闭包、D-013 新 pin 与产品接入均为 `NOT_PERFORMED`。后续 Win10 仅需在新授权窗口验证已有 D-017 v142/SDK 组合与上述材料，首次失败保留诊断。Win7 与正式门仍为 `NOT_PERFORMED`。
+- Win10 构建输入 Kit `A9_78_PDFIUM_BUILD_INPUTS_r1.zip` 的 SHA-256 为 `cbd6948bbcaa1ed3af1c47e87c8dea16d14b37a9c32d81366f2de093932475e3`。其清单核验 25 件载荷，含固定源码、15 个上游仓库归档和 Win x64 Clang、GN、Ninja。开发机从 ZIP 解包装配离线源码和工具，替换 GN ZIP 后哈希门拒绝，临时目录已清理。
+
+### PDFium Win10 静态构建与提取验证
+
+- 负责人授权在 `WIN-2JQ66JE4HTQ` 的 `a9builder` 会话上传并验证冻结 Kit。Win10 build 19045 的开发级运行 `a9pdf-r7` 于 `2026-11-29T07:04:13Z` 启动，Session 2，Medium，非提升。SSH 与桌面分别承担传输和构建。远端复算 Kit SHA-256 与上段一致，并逐项核验 25 件载荷。冻结 Kit 对应源码提交 `4623b1be`、PDFium `752df364098bb89ec20edf7755873f8db9c5b04a`。
+- 首轮入口记录及后续失败保留于 `outputs/a9-78/win10-pdfium-r1` 至 `win10-pdfium-r6`。依次修正 x64 令牌句柄声明、Windows 环境变量键、离线 GN 元数据与宿主 DLL 复制。CRT 预检在真实命令中区分 NASM 的依赖文件参数 `-MD` 与 C/C++ 的动态 CRT 开关。SDK 19041 缺少 `NTDDI_WIN10_FE`，Win7 声明探针又缺少上游动态探测所需的 `GetProcessMitigationPolicy` 类型。r7 改用 SDK 已定义的 `NTDDI_WIN10_VB`，保留上游动态解析及缺失回退，三处失败源文件先定向复编通过。
+- r7 仅在临时构建树选择已安装的 MSVC 14.29.30133 和 SDK 10.0.19041.0，生成绑定源码归档时间的 `LASTCHANGE`，并跳过静态配置用不到的宿主运行库与调试 DLL 复制。固定 Clang 16.0.0 `2f3d7c2c…`、GN 2064 和 Ninja 1.11.1 均实跑。950 条 C/C++ 编译命令全部使用 `/MT`，Ninja 静态链接 `pdfium.lib` 与 `a9_pdf_text.exe`。本次关闭可选 PartitionAlloc，沿用无 V8、XFA、Skia 的提取配置。
+- `a9_pdf_text.exe` 为 3,359,744 字节，SHA-256 `2cedac87c936c5790f53a474f13d3282ca1e6014858cff71d6a8b85faf23a3be`。Win10 `dumpbin` 和开发机对同一 EXE 的解析一致。PE32+ AMD64 控制台，OS 与子系统头版本均为 5.02。常规导入只有 `KERNEL32.dll` 和 `GDI32.dll`，延迟导入目录为空，无动态 CRT、PDFium DLL 或既有 D-017 检查列出的禁用 API 命中。
+- Win10 独立 CLI 提取为 `PASS`。真实 EXE 通过中文及空格路径、多页中文、表格列与数值的健康样例，以及扫描件、仅页码扫描件、损坏文件、超大文件、超页数和额外参数六个拒绝样例。原始回收文件 53 件按远端摘要复核，存于 `outputs/a9-78/win10-pdfium-r7`。七个一次性任务已禁用，实例数均为零，复查无本轮构建或冒烟临时目录残留。
+- 本轮证据覆盖 Win10 单次独立 CLI 构建、PE 导入与提取运行。第三方通知闭包、D-013 固定工件接入、产品装配与调用、Win7 SP1 x64 实机、性能项 [#1～#12](../PERFORMANCE_BUDGET.md) 和门 A/B 为 `NOT_PERFORMED`。
