@@ -365,6 +365,47 @@ try {
   ];
   const seventhRoundBlocked = seventhRoundForms.map(([form, line]) => [form.replace('PROBE', regexThenRef), line]);
   const seventhRoundBuilt = seventhRoundForms.map(([form]) => `${form.replace('PROBE', pathLikeRegex)}export {};\n`);
+  // Eighth-round review (P2-1..P2-3 and neighbouring forms): parenthesized return types, comparisons after
+  // postfix `++`/`--`, and statements that end at a line break before `{` or `/`.
+  const blockStatement = '{ const q = 1; }';
+  const eighthRoundDivisions = ['void', 'null', 'true', 'false'].flatMap((word) => [
+    [`const f = async (x: any): (${word}) => { await 1 ${division}; };\n`, 1],
+    [`const f = async (x: any): (${word}) => { await ${regexThenRef} };\n`, 1],
+  ]).concat([
+    ['(x) => void', 1], ['(this: Foo) => void', 1], ['(type) => void', 1], ['({ a: A[] })', 1], ['([A, B[]])', 1],
+  ].map(([type, line]) => [`const f = async (x: any): ${type} => { await 1 ${division}; };\n`, line]), [
+    [`function f() { return { a: 1 } ${division}; }\n`, 1],
+    [`function* g() { yield { a: 1 } ${division}; }\n`, 1],
+    [`const x = { a: 1 } ${division};\n`, 1],
+    [`const x = cond ? a :\n{ a: 1 } ${division};\n`, 2],
+    [`export default\n{ a: 1 } ${division};\n`, 2],
+    [`const x = a > { b: 1 } ${division};\n`, 1],
+    [`const x = c ? new Map<A, B>() : 1 ${division};\n`, 1],
+    [`const x = c ? (x): T => a : 1 ${division};\n`, 1],
+  ]);
+  const eighthRoundForms = [
+    ...['++', '--'].map((op) => [`a${op} < B > PROBE\n`, 1]),
+    ...['o.a', 'o?.a', 'const x = 1', 'const x = `t`', 'const x = /r/', 'arr[0]', 'n++', 'export default 1', 'const f = () => o.a']
+      .map((head) => [`${head}\n${blockStatement}\nPROBE\n`, 3]),
+    ...['return', 'yield'].map((word) => [`function* g() { ${word}\n${blockStatement}\nPROBE }\n`, 3]),
+    [`class C { x = 1\nstatic { } }\nPROBE\n`, 3],
+    [`l: for (;;) { break l\n${blockStatement}\nPROBE }\n`, 3],
+    [`let a\nPROBE\n`, 2],
+    [`function f() { return${String.fromCharCode(0x2028)}PROBE }\n`, 1],
+    [`const k = typeof${String.fromCharCode(0xa0)}PROBE\n`, 1],
+    [`class A extends class {} { async m() { await PROBE } }\n`, 1],
+  ];
+  const eighthRoundFormsTs = [
+    ...['a!', 'x as void', 'x as const', 'const x = f<T>'].map((head) => [`${head}\n${blockStatement}\nPROBE\n`, 3]),
+    ['interface I extends o.A { a: 1 }\nPROBE\n', 2],
+    ['namespace A.B {}\nPROBE\n', 2],
+  ];
+  const blockedForm = ([form, line]) => [form.replace('PROBE', regexThenRef), line];
+  const builtForm = ([form]) => `${form.replace('PROBE', pathLikeRegex)}`;
+  const eighthRoundBlocked = [...eighthRoundDivisions, ...[...eighthRoundForms, ...eighthRoundFormsTs].map(blockedForm)];
+  const eighthRoundBuilt = [...eighthRoundForms, ...eighthRoundFormsTs].map(builtForm);
+  const eighthRoundBlockedJs = eighthRoundForms.map(blockedForm);
+  const eighthRoundBuiltJs = eighthRoundForms.map(builtForm);
   const sixthRoundBlockedJs = [[`const f = async <const T,>(x) => await ${regexThenRef}\n`, 1]];
   const sixthRoundBuiltJs = [`const f = async <const T,>(x) => await ${pathLikeRegex}\n`];
 
@@ -394,6 +435,8 @@ try {
     ...sixthRoundBlocked,
     // Seventh-round review: generic function types across a line break outside `as`, mapped modifier positions.
     ...seventhRoundBlocked,
+    // Eighth-round review: parenthesized return types, comparisons after `++`/`--`, statements that end at a line break.
+    ...eighthRoundBlocked,
   ]) {
     const blocked = verify(source);
     assert.equal(blocked.status, 1, source);
@@ -406,7 +449,8 @@ try {
   for (const source of ["if (process.env.X) /'..\\/..\\/state\\/dist'/.test('');\nexport {};\n",
     "while (Date.now() < 0) /'..\\/..\\/state\\/dist'/.test('');\nexport {};\n",
     'const tag = (s: TemplateStringsArray) => s.raw;\nexport const t = [tag`\\unicode`, tag`\\x1`, tag`\\u{110000}`];\n',
-    ...thirdRoundBuilt, ...fourthRoundBuilt, ...fifthRoundBuilt, ...sixthRoundBuilt, ...seventhRoundBuilt]) {
+    ...thirdRoundBuilt, ...fourthRoundBuilt, ...fifthRoundBuilt, ...sixthRoundBuilt, ...seventhRoundBuilt,
+    ...eighthRoundBuilt]) {
     const built = verify(source);
     assert.equal(built.status, 0, `${source}\n${built.stderr}`);
     assert.equal(built.built, true);
@@ -414,13 +458,13 @@ try {
   // .cts/.mts sources compile (to .cjs/.mjs) under runner's tsconfig, so they are production code.
   writeFileSync(join(fixture, 'src/runner/tests/x.test.ts'), 'export {};\n');
   const jsTest = 'src/runner/tests/y.test.js';
-  for (const [source, line] of [...fifthRoundBlockedJs, ...sixthRoundBlockedJs]) {
+  for (const [source, line] of [...fifthRoundBlockedJs, ...sixthRoundBlockedJs, ...eighthRoundBlockedJs]) {
     const blocked = verify(source, jsTest);
     assert.equal(blocked.status, 1, source);
     assert.equal(blocked.built, false, `build ran before the guard failed: ${source}`);
     assert.ok(blocked.stderr.includes(`build-closure ${jsTest}:${line} -> src/state/dist`), blocked.stderr);
   }
-  for (const source of [...fifthRoundBuiltJs, ...sixthRoundBuiltJs]) {
+  for (const source of [...fifthRoundBuiltJs, ...sixthRoundBuiltJs, ...eighthRoundBuiltJs]) {
     const built = verify(source, jsTest);
     assert.equal(built.status, 0, `${source}\n${built.stderr}`);
     assert.equal(built.built, true);
@@ -450,3 +494,4 @@ console.log('PASS: real scanner follows type ASI, class heritage, async generic/
 console.log('PASS: real scanner follows multi-line as/satisfies types, per-arrow async parameter lists, arrows inside type parameters, abstract/generic function types, rest/template/negative/mapped type arguments and class static blocks in .ts and .js (fifth-round counterexamples)');
 console.log('PASS: real scanner follows comparisons after as/satisfies types, chained assertions after f<T> and as void, generic function types across line breaks, declarations after as void and JS async <const T,> (sixth-round counterexamples)');
 console.log('PASS: real scanner follows generic function types across line breaks in annotations, aliases and async/generator/method return types, declarations after a void annotation and mapped modifier positions (seventh-round counterexamples)');
+console.log('PASS: real scanner follows parenthesized reserved-word/object/tuple return types, comparisons after postfix ++/--, statements that end at a line break before { or /, heritage bodies, type-argument commas and ternary arrow return types in .ts and .js (eighth-round counterexamples)');
