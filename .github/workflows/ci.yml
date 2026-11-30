@@ -27,10 +27,16 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: src/runner/package-lock.json
       - run: node scripts/check_docs.mjs
+      # The module graph guard parses sources with the typescript locked in src/runner. No other
+      # package is installed and no lifecycle script runs.
+      - name: Install the locked TypeScript parser
+        run: npm ci --prefix src/runner --no-audit --no-fund --ignore-scripts
       # Entry and guard self-tests, including the R1 frozen reverse-layer baseline in
-      # test_module_graph.mjs, which the build guard alone cannot see. Node built-ins only;
-      # no package install. test:local in the jobs below does not run them.
+      # test_module_graph.mjs, which the build guard alone cannot see. test:local in the jobs
+      # below does not run them.
       - name: Tool self-tests
         run: npm run verify:tools
 

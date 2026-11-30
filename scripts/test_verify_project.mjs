@@ -101,7 +101,17 @@ assert.match(workflow, /^on:\n {2}push:\n {4}branches: \[main\]\n {2}pull_reques
 const jobs = workflow.slice(workflow.indexOf('\njobs:\n')).split(/\n(?= {2}[\w-]+:\n)/).slice(1);
 const toolJobs = jobs.filter((job) => /^ {6}- (?:name: .+\n {8})?run: npm run verify:tools$/m.test(job));
 assert.equal(toolJobs.length, 1, 'exactly one CI job runs npm run verify:tools');
-// The tools group needs only Node built-ins and git, and the step runs unconditionally.
-assert.doesNotMatch(toolJobs[0], /npm ci|^\s+if:/m);
-assert.match(toolJobs[0], /node-version-file: \.nvmrc/);
-console.log('PASS: default CI runs verify:tools (module graph freeze included) without a package install');
+// The tools group needs Node, git and the typescript locked in src/runner; every step runs
+// unconditionally, only that lock file is installed and no lifecycle script runs.
+assert.doesNotMatch(toolJobs[0], /^\s+(?:- )?(?:if|continue-on-error|permissions|env):/m);
+assert.match(workflow, /^permissions:\n {2}contents: read\n\n/m);
+const installStep = 'npm ci --prefix src/runner --no-audit --no-fund --ignore-scripts';
+const runSteps = [...toolJobs[0].matchAll(/^ {6}(?:- | {2})run: (.*)$/gm)].map(([, command]) => command);
+assert.deepEqual(runSteps, ['node scripts/check_docs.mjs', installStep, 'npm run verify:tools']);
+assert.deepEqual(toolJobs[0].match(/\bnpm (?:ci|install|i|exec)\b|\bnpx\b/g), ['npm ci']);
+assert.match(toolJobs[0], /^ {10}node-version-file: \.nvmrc\n {10}cache: npm\n {10}cache-dependency-path: src\/runner\/package-lock\.json\n/m);
+const runnerLock = JSON.parse(readFileSync(join(repositoryRoot, 'src', 'runner', 'package-lock.json'), 'utf8'));
+const lockedTypescript = runnerLock.packages['node_modules/typescript'];
+assert.match(lockedTypescript.version, /^5\.3\.\d+$/);
+assert.match(lockedTypescript.integrity, /^sha512-/);
+console.log('PASS: default CI runs verify:tools (module graph freeze included) with only the locked src/runner packages and no lifecycle script');

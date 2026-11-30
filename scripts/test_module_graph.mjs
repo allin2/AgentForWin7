@@ -1,11 +1,11 @@
 import assert from 'assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import {
   BUILD_ORDER, MODULES, MODULE_DEPENDENCIES, REVERSE_TEST_DEPENDENCY_BASELINE, buildClosure, edgeTarget,
-  extractPathLiterals, resolveRelativeLiteral, scanModuleDependencies, tokenize,
+  extractPathLiterals, resolveRelativeLiteral, scanModuleDependencies,
 } from './lib/module_graph.mjs';
 
 const repositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -47,7 +47,7 @@ assert.deepEqual(current.violations, []);
 assert.deepEqual(current.staleBaseline, []);
 console.log('PASS: repository tree has no dependency-direction violation; reverse-layer baseline is exact and within the R1 freeze');
 
-// Lexer: comments are skipped; strings, templates and regex literals keep their slashes.
+// Literals: comments are skipped; strings, templates and regex literals keep their slashes.
 const lexed = extractPathLiterals([
   "// require('../../c/dist') in a line comment",
   "/* import x from '../../c/dist';",
@@ -92,558 +92,165 @@ assert.equal(edgeTarget('src/shell/product/types.d.ts'), 'src/shell/product/type
 for (const suffix of ['.cts', '.mts', '.cjs', '.mjs', '.tsx', '.jsx', '.d.cts', '.d.mts', '.json']) {
   assert.equal(edgeTarget(`src/shell/product/a9-history${suffix}`), 'src/shell/product/a9-history', suffix);
 }
-console.log('PASS: lexer skips comments, keeps string/regex slashes and normalizes ./, \\ and .. segments');
+console.log('PASS: literals skip comments, keep string/regex slashes and normalize ./, \\ and .. segments');
 
-// Second-round review: `/` context, line terminators and template escapes. Each source lists the
-// literal values a real parser (TypeScript createSourceFile) reports, in order.
+// Review counterexamples, rounds 1-9. The hand-written lexer that earlier rounds reviewed misread `/`
+// (regex or division) or its context in each of them; the compiler's AST is now the only reading.
+// `[source, values]` is checked as TypeScript and as JavaScript, `[source, values, mode]` in one mode.
+// Values are fixed here, not derived from the compiler, so a wrong parse setting fails them.
 const ref = "require('../../c/dist')";
 const LS = String.fromCharCode(0x2028);
 const PS = String.fromCharCode(0x2029);
-const divisionAndRegexCases = [
-  // A `/` after a postfix operator or a TS non-null assertion divides.
-  [`let n = 1; const r = n++ / Number(${ref}.n) / 2;`, ['../../c/dist']],
-  [`let n = 1; const r = n-- / Number(${ref}.n) / 2;`, ['../../c/dist']],
-  [`const r = n! / Number(${ref}.n) / 2;`, ['../../c/dist']],
-  [`const r = o.a!.b! / Number(${ref}.n) / 2;`, ['../../c/dist']],
-  // Prefix `!`, including a `!` after a line break (never a non-null assertion), leaves a regex.
-  [`const r = !/'/.test(s); const t = ${ref};`, ['../../c/dist']],
-  [`const r = 'a' in o / Number(${ref}.n);`, ['a', '../../c/dist']],
-  [`a\n!/'/.test(s); const t = ${ref};`, ['../../c/dist']],
-  [`const r = a != /'/.test(s); const t = ${ref};`, ['../../c/dist']],
-  // After a statement head `)` a regex starts; after a call, index or grouping `)` a division.
-  ["if (process.env.X) /'..\\/..\\/c\\/dist'/.test(s);", []],
-  [`while (x) /'/.test(s);\nconst t = ${ref};`, ['../../c/dist']],
-  [`for (;;) /'/.test(s);\nconst t = ${ref};`, ['../../c/dist']],
-  [`for (const x of y) /'/.test(x);\nconst t = ${ref};`, ['../../c/dist']],
-  [`async function f() { for await (const x of y) /'/.test(x); }\nconst t = ${ref};`, ['../../c/dist']],
-  [`with (o) /'/.test(s);\nconst t = ${ref};`, ['../../c/dist']],
-  [`const r = f(x) / Number(${ref}.n) / 2;`, ['../../c/dist']],
-  [`const r = (function () { return 1; })() / Number(${ref}.n) / 2;`, ['../../c/dist']],
-  [`const r = a[0] / Number(${ref}.n) / 2; const q = 10 / Number(${ref}.n);`, ['../../c/dist', '../../c/dist']],
-  [`const r = 'x'.length / Number(${ref}.n); const q = \`x\`.length / Number(${ref}.n);`, ['x', '../../c/dist', 'x', '../../c/dist']],
-  [`const r = /a/g / Number(${ref}.n) / 2;`, ['../../c/dist']],
-  // Keywords that start an expression; the same names as properties divide.
-  ...[
-    "if (a) b(); else /'/.test(s);", "function f() { return /'/.source; }", "function f() { throw /'/.source; }",
-    "async function f() { await /'/.source; }", "function* f() { yield /'/.source; }", "const k = typeof /'/;",
-    "switch (x) { case /'/.source: break; }", "do /'/.test(s); while (0);", "void /'/.source;", "delete /'/.x;",
-    "for (const x of /'/.exec(s)) {}", "const k = a in /'/;", "const k = a instanceof /'/.constructor;",
-    "export default /'/;",
-  ].map((statement) => [`${statement}\nconst t = ${ref};`, ['../../c/dist']]),
-  [`const r = o.return / Number(${ref}.n) / 2; const q = o.typeof / Number(${ref}.n) / 2;`, ['../../c/dist', '../../c/dist']],
-  // Regex bodies: character classes and escaped slashes or quotes.
-  [`const r = /[/'\\]]/g; const q = /\\/'/; const z = /[\\/]'/; const t = ${ref};`, ['../../c/dist']],
-  // Block ends start a statement (regex); object literal ends continue an expression (division).
-  [`function f() {}\n/'/.test(s);\nconst t = ${ref};`, ['../../c/dist']],
-  [`const f = () => {}\n/'/.test(s);\nconst t = ${ref};`, ['../../c/dist']],
-  [`class A {}\n/'/.test(s);\nconst t = ${ref};`, ['../../c/dist']],
-  [`outer: { break outer; }\n/'/.test(s);\nconst t = ${ref};`, ['../../c/dist']],
-  [`switch (x) { case 1: { a(); }\n/'/.test(s); }\nconst t = ${ref};`, ['../../c/dist']],
-  [`const r = c ? a : {n: 1} / Number(${ref}.n) / 2;`, ['../../c/dist']],
-  [`const o = { a: {n: 1} / Number(${ref}.n) / 2 };`, ['../../c/dist']],
-  [`const s = \`a\${\`b\${ {x: 1}.x / Number(${ref}.n) }c\`}d\`;`, ['a', 'b', '../../c/dist']],
-  // Every ECMAScript line terminator ends a line comment; U+2028 stays inside a string literal.
-  [`// note${LS}const t = ${ref};`, ['../../c/dist']],
-  [`// note${PS}const t = ${ref};`, ['../../c/dist']],
-  [`// note\rconst t = ${ref};`, ['../../c/dist']],
-  [`#!/usr/bin/env node${LS}const t = ${ref};`, ['../../c/dist']],
-  [`const a = 'x${LS}y'; const t = ${ref};`, [`x${LS}y`, '../../c/dist']],
-  // Escapes without a cooked value are legal in tagged templates; they never throw.
-  ...['\\unicode', '\\x1', '\\u{110000}', '\\u{', '\\1'].map((escape) =>
-    [`const a = tag\`${escape}\`; const t = ${ref};`, [escape, '../../c/dist']]),
-  // Legacy octal escapes in sloppy-mode strings decode like the engine does.
-  ["const p = '\\56\\56/\\56\\56/c/dist';", ['../../c/dist']],
-];
-for (const [source, values] of divisionAndRegexCases) {
-  assert.deepEqual(extractPathLiterals(source).map(({ value }) => value), values, source);
-}
-// The `}` of an object literal nested in an object literal or a ternary continues the expression.
-for (const source of ['const o = { a: {n: 1} / 2 };', 'const r = c ?\n  a\n  : {n: 1} / 2;']) {
-  const closers = tokenize(source).filter(({ value }) => value === '}');
-  assert.equal(closers[0].blockEnd, false, source);
-}
-
-// Third-round review: nesting context of `{` and `:`, contextual keywords, private names and
-// statements that end without a semicolon. Expected values are TypeScript createSourceFile's.
+const D = `/ Number(${ref}.n) / 2`; // divides: the reference is visible
+const div = `1 ${D}`;
 const reRef = "/'..\\/..\\/c\\/dist'/.test(s);"; // a regex whose body looks like a path: no literal
 const reThen = `/'/.test(s); const t = ${ref};`; // a regex containing a quote, then a real reference
-const object = `{ valueOf: () => 1 } / Number(${ref}.n) / 2`;
-const thirdRoundCases = [
-  // P2-1: object literals inside object literals, line-broken ternaries and `case` ternaries divide.
-  [`const o = {\n  a: ${object}\n};`, ['../../c/dist']],
-  [`const r = c ?\n  a\n  : ${object};`, ['../../c/dist']],
-  [`switch (x) { case a ? b : ${object}: break; }`, ['../../c/dist']],
-  [`const o = { a: b ? { c: 1 } : ${object} };`, ['../../c/dist']],
-  // P2-1: a label after `else`/`do`/`)`/a clause opens a block; a regex starts after its `}`.
-  [`if (a) b(); else outer: { break outer; }\n${reThen}`, ['../../c/dist']],
-  [`if (a) b(); else outer: { break outer; }\n${reRef}`, []],
-  [`if (a) outer: { break outer; }\n${reRef}`, []],
-  [`do outer: { break outer; } while (0)\n${reRef}`, []],
-  [`switch (x) { case 1: outer: { break outer; } }\n${reRef}`, []],
-  // P2-2: `of`, `await` and `yield` are identifiers outside a for head, an async function and a generator.
-  [`const of = 10;\nconst r = of / 2; const s = ${ref}.n / 2;`, ['../../c/dist']],
-  [`for (const of of of) {}\nconst t = ${ref};`, ['../../c/dist']],
-  [`for (const x of /'/.exec(s)) {}\nconst t = ${ref};`, ['../../c/dist']],
-  [`function f(await) { return await / Number(${ref}.n) / 2; }`, ['../../c/dist']],
-  [`var await = 1; await / Number(${ref}.n) / 2;`, ['../../c/dist']],
-  [`function f(yield) { return yield / Number(${ref}.n) / 2; }`, ['../../c/dist']],
-  [`function* g() { function h() { yield / Number(${ref}.n) / 2; } }`, ['../../c/dist']],
-  [`async function g() { const f = () => await / Number(${ref}.n) / 2; }`, ['../../c/dist']],
-  [`async function g() { class B { x = await / Number(${ref}.n) / 2; } }`, ['../../c/dist']],
-  [`const f = async (x) => await ${reThen}`, ['../../c/dist']],
-  [`const f = async x => await ${reThen}`, ['../../c/dist']],
-  [`const f = async (x): Promise<void> => await ${reThen}`, ['../../c/dist']],
-  [`class A { async [k]() { await ${reThen} } }`, ['../../c/dist']],
-  [`const o = { async *g() { yield /'/.source; await ${reThen} } };`, ['../../c/dist']],
-  // Top-level `await` is a keyword only in a module (import/export/import.meta), as TypeScript reparses it.
-  [`await / Number(${ref}.n) / 2;`, ['../../c/dist']],
-  [`export {};\nawait ${reThen}`, ['../../c/dist']],
-  // P2-2: private names are never keywords; `.for` is a property, so `await (` is a call.
-  [`class A { #return = 1; m() { return this.#return / Number(${ref}.n) / 2; } }`, ['../../c/dist']],
-  [`o.for\nawait (x) / Number(${ref}.n) / 2;`, ['../../c/dist']],
-  // P2-2: declarations and jump statements end at a line break; the next line's `/` starts a regex.
-  ...[
-    "import './local'", "import x from './local'", "export * from './local'", "export { a } from './local'",
-    'import x = N.y', "import x = require('./local')", 'type T = { a: number }', 'type T = A', 'type T<X> = X[]',
-    'type F = (a: number) => void', 'interface I { a: number }', 'declare const x: number', 'let x: number',
-    'let x: Map<string, number>', 'function f(): number', 'function f(): number[] {}', 'export default function () {}',
-    'for (;;) { break', 'for (;;) { continue', 'debugger', 'a: for (;;) { break a', 'a: for (;;) { continue a',
-  ].flatMap((statement) => {
-    const close = statement.includes('{ break') || statement.includes('{ continue') ? ' }' : '';
-    const local = statement.includes("'./local'") ? ['./local'] : [];
-    return [[`${statement}\n${reThen}${close}`, [...local, '../../c/dist']], [`${statement}\n${reRef}${close}`, local]];
-  }),
-  // A type annotation ends at `=`, `,`, `=>` or a body; a function or class expression's `}` divides.
-  [`let x: Map<string, number> = a / Number(${ref}.n) / 2;`, ['../../c/dist']],
-  [`const f = (x): number => x / Number(${ref}.n) / 2;`, ['../../c/dist']],
-  [`let x = y as { a: number } / Number(${ref}.n) / 2;`, ['../../c/dist']],
-  [`const f = function () {}\n/ Number(${ref}.n) / 2;`, ['../../c/dist']],
-  [`const A = class {}\n/ Number(${ref}.n) / 2;`, ['../../c/dist']],
-  [`const { a: b } = o\n/ Number(${ref}.n) / 2;`, ['../../c/dist']],
+const reChoice = `/'/.test(s) ? ${ref} : /'/.test(s);`;
+const C = ['../../c/dist'];
+const TS = 'ts';
+const JS = 'js';
+// `PROBE` is where a regex must start: a reference after it is seen, a path inside it is not.
+const regexAt = (form, mode) => [[form.replace('PROBE', reThen), C, mode], [form.replace('PROBE', reRef), [], mode]];
+const reviewCases = [
+  // Rounds 1-2: operands, statement heads, keywords, regex bodies, blocks, line terminators, escapes.
+  ...['n++', 'n--', 'o.a', 'a[0]', 'f(x)', '(a)', '(function () { return 1; })()', '/a/g', 'o.return', 'o.typeof', '({ n: 1 })', '10']
+    .map((operand) => [`const r = ${operand} ${D};`, C]),
+  ...['n!', 'o.a!.b!', 'f<number>', 'x as Map<A, B<C>>'].map((operand) => [`const r = ${operand} ${D};`, C, TS]),
+  ...['if (x) PROBE', 'while (x) PROBE', 'for (;;) PROBE', 'for (const x of y) PROBE', 'with (o) PROBE', 'if (a) b(); else PROBE', 'const r = !PROBE',
+    'a\n!PROBE', 'const r = a != PROBE', 'function f() { return PROBE }', 'async function f() { await PROBE }', 'function* g() { yield PROBE }',
+    'const k = typeof PROBE', 'const k = a in PROBE', 'const k = a instanceof PROBE', 'function f() {}\nPROBE', 'const f = () => {}\nPROBE', 'class A {}\nPROBE',
+    'async function f() { for await (const x of y) PROBE }', 'switch (x) { case 1: { a(); }\nPROBE }', 'do PROBE while (0);'].flatMap((form) => regexAt(form)),
+  [`const r = /[/'\\]]/g; const q = /\\/'/; const z = /[\\/]'/; const t = ${ref};`, C],
+  [`const s = \`a\${\`b\${ {x: 1}.x ${D} }c\`}d\`;`, ['a', 'b', ...C]],
+  ...[LS, PS, '\r', '\n', '\r\n'].map((eol) => [`// note${eol}const t = ${ref};`, C]),
+  [`#!/usr/bin/env node${LS}const t = ${ref};`, C], [`const a = 'x${LS}y'; const t = ${ref};`, [`x${LS}y`, ...C]],
+  ...['\\unicode', '\\x1', '\\u{110000}', '\\u{', '\\1'].map((escape) => [`const a = tag\`${escape}\`; const t = ${ref};`, [escape, ...C]]),
+  ["const p = '\\56\\56/\\56\\56/c/dist';", C, JS],
+  // Round 3: nesting of `{` and `:`, contextual keywords, private names, semicolon-free statements.
+  [`const o = {\n  a: { valueOf: () => 1 } ${D}\n};`, C], [`const r = c ?\n  a\n  : { valueOf: () => 1 } ${D};`, C], [`switch (x) { case a ? b : { n: 1 } ${D}: break; }`, C],
+  ...['if (a) b(); else outer: { break outer; }\nPROBE', 'switch (x) { case 1: outer: { break outer; } }\nPROBE', 'for (;;) { break\nPROBE }',
+    'a: for (;;) { continue a\nPROBE }', 'debugger\nPROBE', 'const f = async x => await PROBE', 'class A { async [k]() { await PROBE } }',
+    'const o = { async *g() { await PROBE } };', 'export {};\nawait PROBE', 'export default function () {}\nPROBE'].flatMap((form) => regexAt(form)),
+  ...['type T = { a: number }\nPROBE', 'type T = A\nPROBE', 'interface I { a: number }\nPROBE', 'declare const x: number\nPROBE', 'let x: Map<string, number>\nPROBE',
+    'import x = N.y\nPROBE', 'const f = async (x): Promise<void> => await PROBE'].flatMap((form) => regexAt(form, TS)),
+  ["import './local'\n" + reThen, ['./local', ...C]], ["import x = require('./local')\n" + reRef, ['./local'], TS],
+  [`const of = 10;\nconst r = of / 2; const s = ${ref}.n / 2;`, C], [`function f(await) { return await ${D}; }`, C], [`function f(yield) { return yield ${D}; }`, C],
+  [`await ${D};`, C], [`class A { #return = 1; m() { return this.#return ${D}; } }`, C], [`o.for\nawait (x) ${D};`, C], [`const A = class {}\n${D};`, C],
+  // Round 4: type ASI, class heritage, async contexts, concise bodies, bodyless signatures, `as`.
+  [`let x: number\n(${div});`, C, TS], [`type T = A\n[${div}];`, C, TS], [`class A { x: number\n[a ${D}] = 1; }`, C, TS],
+  [`async function g() { class A extends ns.Base { x = await ${D}; } }`, C], [`const f = async () => await 1\n!await ${D};`, C],
+  ...['x as () => { a: number }', 'x satisfies { a: number }', 'x as () => void', 'f<A extends B ? C : D>', 'x as A<B extends C ? D : E>']
+    .map((operand) => [`const z = ${operand} ${D};`, C, TS]),
+  ...regexAt('class C extends o.Base { m() {} }\nPROBE'), ...regexAt('async function outer() { const f = (x) => x\n{ await PROBE } }'),
+  ...['const f = async <T>() => { await PROBE };', 'class A { async m?() { await PROBE } }', 'const o = { async a(): () => void { await PROBE } };',
+    'class C extends a.B<T> implements c.D { m() {} }\nPROBE', 'declare function g<T>(x: T)\nPROBE', 'const r = a < b ? c : d > PROBE',
+    'const f = async (x: any): (Promise<void>) => { await PROBE };'].flatMap((form) => regexAt(form, TS)),
+  // Round 5: multi-line `as`, stale async parameters, arrows inside `<...>`, type syntax, static blocks.
+  ...['||', '&&', '??', '==', '!=='].map((op) => [`const z = x as number\n${op} (${div});`, C, TS]),
+  [`const z = cond ? x as A extends B\n  ? C\n  : D : (${div});`, C, TS], [`const f = cond ? async(x) : 1;\nconst g = y => await ${D};`, C],
+  [`const f = cond ? async(x) : 1;\nconst g = y => await ${reRef.replace('.test(s)', ' 2')}`, C], [`class C { static { function h() { await ${D}; } } }`, C],
+  ...['x as abstract new <T>() => { a: number }', 'f<[number, ...string[]]>', 'f<{ +readonly [K in keyof T]-?: T[K] }>', 'f<1 | -1>', 'x as unique symbol']
+    .map((operand) => [`${operand} ${D};`, C, TS]),
+  ...regexAt('class C { static { await PROBE } }'), ...regexAt('const r = a < b - c > PROBE'),
+  ...['const f = async <T>\n() => { await PROBE };', 'async function g() { class C<T = () => void> {} await PROBE }'].flatMap((form) => regexAt(form, TS)),
+  // Round 6: comparisons after `as`, chained assertions, generic function types, JS `async <const T,>`.
+  ...['<=', '<', '<<'].map((op) => [`const r = x as number ${op} (${div});`, C, TS]),
+  ...['f<number> satisfies () => { a: number }', 'x as () => void as () => { a: number }', 'x as <T>\n() => { a: number }'].map((operand) => [`const r = ${operand} ${D};`, C, TS]),
+  ...regexAt('const z = x as void\nclass C { m() {} }\nPROBE', TS), ...regexAt('const z = a < (x + readonly) > PROBE', TS),
+  ...regexAt('const f = async <const T,>(x) => await PROBE', JS),
+  // Round 7: `<T>\n(` in annotations, aliases and return types; mapped modifiers.
+  ...['<T>', 'new <T>', 'abstract new <T>'].flatMap((g) => [`let f: ${g}\n() => number\nPROBE`, `type F = ${g}\n() => number\nPROBE`,
+    `const o = { async m(): ${g}\n() => void { await PROBE } };`, `function* g(): ${g}\n() => void { yield PROBE }`].flatMap((form) => regexAt(form, TS))),
+  ...regexAt('const z = a < { x: 1 + readonly } > PROBE', TS), ...regexAt('function g(): void\nfunction g(): any { return 0 }\nPROBE', TS),
+  // Round 8: parenthesized return types, `a++ < B >`, statements that end at a line break.
+  ...['(void)', '(null)', '(typeof x)', '({ a: A[] })', '([A, B[]])', '(x) => void', '(this: Foo) => void'].map((type) => [`const f = async (x: any): ${type} => { await ${div}; };`, C, TS]),
+  ...['a++ < B > PROBE', 'o.a\n{ const q = 1; }\nPROBE', 'function f() { return\n{ const q = 1; }\nPROBE }', 'class C { x = 1\nstatic { } }\nPROBE', 'let a\nPROBE',
+    `function f() { return${LS}PROBE }`, 'const k = typeof\u00a0PROBE', 'class A extends class {} { async m() { await PROBE } }'].flatMap((form) => regexAt(form)),
+  ...['x as const\n{ const q = 1; }\nPROBE', 'interface I extends o.A { a: 1 }\nPROBE', 'namespace A.B {}\nPROBE'].flatMap((form) => regexAt(form, TS)),
+  [`const x = c ? (x): T => a : ${div};`, C, TS], [`const x = c ? new Map<A, B>() : ${div};`, C, TS], [`const x = a > { b: 1 } ${D}`, C],
+  // Round 9 P2-1..P2-7, each with the regex that must not be reported.
+  [`async function af(c, s) {\n  (c ? await /'/.test(s) : [1]); ${ref};\n}`, C], [`async function af(c, s) { (c ? await /'/.test(s) : [1]); ${ref}; }`, C],
+  [`async function af(c, s) { (c ? await /'/.test(s) : [1])\n${ref}; }`, C], [`async function af(c, s) {\n  (c ? await /'..\\/..\\/c\\/dist'/.test(s) : [1]);\n}`, []],
+  [`async function f(c: any, a: any, await: any, s: any) { return c ? (a = await ${reChoice.slice(0, -1)}) : 0; }`, C, TS],
+  ["async function f(c: any, a: any, await: any, s: any) { return c ? (a = await /'..\\/..\\/c\\/dist'/.test(s)) : 0; }", [], TS],
+  [`import './local'\na = 1\nawait ${reChoice}`, ['./local', ...C]], [`import './local'\na = 1\nawait ${reRef}`, ['./local']],
+  [`const f = async (x: any): ({ [K in keyof T]: U }) => { return ${div}; };`, C, TS], ...regexAt('const f = async (x: any): ({ [K in keyof T]: U }) => { await PROBE };', TS),
+  [`function g(z, s, await, b) { switch (z) { case async (x) => 1: await / 1, b = ${reChoice} } }`, C],
+  [`async function g(z, s) { switch (z) { case (x) => 1: await ${reChoice} } }`, C], [`async function g(z, s) { switch (z) { case (x) => 1: await ${reRef} } }`, []],
+  ...['/* c */', ' '.repeat(70)].flatMap((gap) => [[`function* g() { const f = (a = yield / 1, b = ${reChoice.slice(0, -1)}) ${gap} => 1; }`, C],
+    [`function* g() { const f = (a = yield / 1, b = /'..\\/..\\/c\\/dist'/.test(s)) ${gap} => 1; }`, []]]),
+  ...['(b in c)', '(void 0)', 'void 0'].flatMap((middle) => [[`const r = a < ${middle} > ${reChoice}`, C], [`const r = a < ${middle} > ${reRef}`, []]]),
+  [`const r = a < (x as B) > ${reChoice}`, C, TS], [`const r = a < (x as B) > ${reRef}`, [], TS],
+  // Neighbouring forms: JavaScript compares where TypeScript takes type arguments.
+  [`const r = a < b > ${reThen}`, C, JS], [`z = a < B > ${D};`, C, TS],
 ];
-for (const [source, values] of thirdRoundCases) {
-  assert.deepEqual(extractPathLiterals(source).map(({ value }) => value), values, source);
+for (const [source, values, mode] of reviewCases) {
+  for (const typescript of [true, false]) {
+    if (mode && mode !== (typescript ? TS : JS)) continue;
+    assert.deepEqual(extractPathLiterals(source, { typescript }).map(({ value }) => value), values, `${typescript ? TS : JS}: ${source}`);
+  }
 }
-// TypeScript type arguments in an expression (`f<T>`, `x as A<B>`) end an operand, so `/` divides;
-// JavaScript has no `f<T>` and compares. scanModuleDependencies picks the mode from the file suffix.
-const typeArgumentCases = [
-  [`const r = f<number> / Number(${ref}.n) / 2;`, true, ['../../c/dist']],
-  [`const r = x as Map<A, B<C>> / Number(${ref}.n) / 2;`, false, ['../../c/dist']],
-  [`const r = a < b > ${reThen}`, false, ['../../c/dist']],
-  [`const r = a < b && c > ${reThen}`, true, ['../../c/dist']],
-  [`if (a < b) c > ${reThen}`, true, ['../../c/dist']],
-  [`let\nx: number\n${reRef}`, true, []],
-];
-for (const [source, typescript, values] of typeArgumentCases) {
-  assert.deepEqual(extractPathLiterals(source, { typescript }).map(({ value }) => value), values, source);
-}
-
-// Fourth-round review (Gemini 4 Hydrogen xhigh): type ASI, class heritage, async arrows and methods,
-// concise-body ASI and remaining TypeScript forms. `[source, typescript, values]`; values are
-// TypeScript createSourceFile's. `div` and `D` divide when the reference is visible.
-const div = `1 / Number(${ref}.n) / 2`;
-const D = `/ Number(${ref}.n) / 2`;
-const fourthRoundCases = [
-  // P2-1: a line break after a complete annotation type ends the declaration; a `(`/`[` on the next line is an expression.
-  [`let x: number\n(${div});`, true, ['../../c/dist']],
-  [`let x: number\n[${div}];`, true, ['../../c/dist']],
-  [`type T = A\n(${div});`, true, ['../../c/dist']],
-  [`type T = { a: number }\n(${div});`, true, ['../../c/dist']],
-  [`declare const x: { a: number }\n(${div});`, true, ['../../c/dist']],
-  [`let x: number\n({ a: ${div} });`, true, ['../../c/dist']],
-  [`class A { x: number\n[a ${D}] = 1; }`, true, ['../../c/dist']],
-  [`let x: Map<K, V>\n(${div});`, true, ['../../c/dist']],
-  [`type T = A[]\n[${div}];`, true, ['../../c/dist']],
-  [`let x: number\n${reRef}`, true, []],
-  // P2-2: a class body after a dotted, indexed or generic heritage clause, or `implements`, is a class body.
-  [`class C extends o.Base { m() {} }\n${reThen}`, true, ['../../c/dist']],
-  [`class C extends o.Base { m() {} }\n${reRef}`, true, []],
-  [`export default class extends o.Base { m() {} }\n${reThen}`, true, ['../../c/dist']],
-  [`async function g() { class A extends ns.Base { x = await ${D}; } }`, true, ['../../c/dist']],
-  [`class C implements o.Iface { m() {} }\n${reThen}`, true, ['../../c/dist']],
-  [`class C extends a.B<T> implements c.D { m() {} }\n${reThen}`, true, ['../../c/dist']],
-  [`class C extends o[k] { m() {} }\n${reRef}`, true, []],
-  [`class C<T extends { a: number }> extends o.B {}\n${reThen}`, true, ['../../c/dist']],
-  [`const K = class extends o.Base {}\n${D};`, true, ['../../c/dist']],
-  // P2-3: async context of generic async arrows, parenthesized return types and optional methods.
-  [`const f = async <T>() => { await ${reThen} };`, true, ['../../c/dist']],
-  [`const f = async <T extends Foo>() => { await ${reThen} };`, true, ['../../c/dist']],
-  [`const f = async (x: any): (Promise<void>) => { await ${reThen} };`, true, ['../../c/dist']],
-  [`class A { async m?() { await ${reThen} } }`, true, ['../../c/dist']],
-  [`class A { async *m?() { yield /'/.source; await ${reThen} } }`, true, ['../../c/dist']],
-  [`class A { async [k]?() { await ${reThen} } }`, true, ['../../c/dist']],
-  [`class A { async #m() { await ${reThen} } }`, true, ['../../c/dist']],
-  [`class A { async m?<T>() { await ${reThen} } }`, true, ['../../c/dist']],
-  [`const o = { a: c ? d : e, async m?() { await ${reThen} } };`, true, ['../../c/dist']],
-  // P2-4: a concise arrow body ends at a line break before `{`/`!`; a function type in a return type keeps the body.
-  [`async function outer() { const f = (x: number) => x\n{ await ${reThen} } }`, true, ['../../c/dist']],
-  [`const f = async () => await 1\n!await ${D};`, true, ['../../c/dist']],
-  [`async function outer() { const f = () => 1\n!await ${reThen} }`, true, ['../../c/dist']],
-  [`const f = async () => await 1\n+ await ${reThen}`, true, ['../../c/dist']],
-  [`const o = { async a(): () => void { await ${reThen} } };`, true, ['../../c/dist']],
-  [`const o = { *g(): () => void { yield ${reThen} } };`, true, ['../../c/dist']],
-  [`function f(): () => void {}\n${reRef}`, true, []],
-  // P2-5: bodyless signatures end at a line break; `as`/`satisfies` types; conditional types in type arguments.
-  [`const f = async (x): (a: string) => void => { await ${reThen} };`, true, ['../../c/dist']],
-  [`declare function g()\n${reThen}`, true, ['../../c/dist']],
-  [`declare function g()\n${reRef}`, true, []],
-  [`declare function g<T>(x: T)\n${reThen}`, true, ['../../c/dist']],
-  [`export declare function g()\n${reRef}`, true, []],
-  [`function g(a: string)\nfunction g(a) {}\n${reRef}`, true, []],
-  [`const z = x as () => { a: number } ${D};`, true, ['../../c/dist']],
-  [`const z = x satisfies () => { a: number } ${D};`, true, ['../../c/dist']],
-  [`const z = x as { a: number } ${D};`, true, ['../../c/dist']],
-  [`const z = x as new () => { a: number } ${D};`, true, ['../../c/dist']],
-  [`const z = x as () => void ${D};`, true, ['../../c/dist']],
-  [`const z = x as () => void\n${D};`, true, ['../../c/dist']],
-  [`const z = x as number\n(${div});`, true, ['../../c/dist']],
-  [`const z = x as const\n(${div});`, true, ['../../c/dist']],
-  [`const z = c ? x as T : (${div});`, true, ['../../c/dist']],
-  [`const z = x as T || (${div});`, true, ['../../c/dist']],
-  [`const r = f<A extends B ? C : D> ${D};`, true, ['../../c/dist']],
-  [`const r = x as A<B extends C ? D : E> ${D};`, true, ['../../c/dist']],
-  [`const r = x as A extends B ? C : D ${D};`, true, ['../../c/dist']],
-  [`const r = a < b ? c : d > ${reThen}`, true, ['../../c/dist']],
-  [`const r = a < b ? c : d > ${reThen}`, false, ['../../c/dist']],
-];
-for (const [source, typescript, values] of fourthRoundCases) {
-  assert.deepEqual(extractPathLiterals(source, { typescript }).map(({ value }) => value), values, source);
-}
-// Fifth-round review (Gemini 4 Hydrogen xhigh): `as`/`satisfies` types after a line break, stale
-// async parameter lists, arrows inside `<...>`, remaining type syntax and class static blocks.
-// `[source, typescript, values]`; values are TypeScript createSourceFile's (no syntax errors).
-const reDiv = "/'..\\/..\\/c\\/dist'/ 2;"; // a division whose middle operand is a path string
-const fifthRoundCases = [
-  // P2-1: after a line break `||`, `&&`, `??`, `==`, `!=`, an unpaired `?`/`:` end the `as` type; `?`/`:` of its conditional type continue it.
-  [`const z = x as number\n|| (${div});`, true, ['../../c/dist']],
-  [`const z = x as number\n&& (${div});`, true, ['../../c/dist']],
-  [`const z = x as number\n?? (${div});`, true, ['../../c/dist']],
-  [`const z = x as number\n== (${div});`, true, ['../../c/dist']],
-  [`const z = x as number\n=== (${div});`, true, ['../../c/dist']],
-  [`const z = x as number\n!= (${div});`, true, ['../../c/dist']],
-  [`const z = x as number\n!== (${div});`, true, ['../../c/dist']],
-  [`const z = x as number\n? (${div}) : 0;`, true, ['../../c/dist']],
-  [`const z = cond ? x as number\n: (${div});`, true, ['../../c/dist']],
-  [`const z = cond ? x as A extends B\n  ? C\n  : D : (${div});`, true, ['../../c/dist']],
-  [`const z = cond ? x as A extends B\n  ? C\n  : D : [${div}];`, true, ['../../c/dist']],
-  [`const z = x satisfies number\n|| (${div});`, true, ['../../c/dist']],
-  [`const z = x satisfies number\n&& (${div});`, true, ['../../c/dist']],
-  [`const z = x satisfies number\n?? (${div});`, true, ['../../c/dist']],
-  [`const z = x satisfies number\n== (${div});`, true, ['../../c/dist']],
-  [`const z = x satisfies number\n=== (${div});`, true, ['../../c/dist']],
-  [`const z = x satisfies number\n!= (${div});`, true, ['../../c/dist']],
-  [`const z = x satisfies number\n!== (${div});`, true, ['../../c/dist']],
-  [`const z = x satisfies number\n? (${div}) : 0;`, true, ['../../c/dist']],
-  [`const z = cond ? x satisfies number\n: (${div});`, true, ['../../c/dist']],
-  [`const z = cond ? x satisfies A extends B\n  ? C\n  : D : (${div});`, true, ['../../c/dist']],
-  [`const z = cond ? x satisfies A extends B\n  ? C\n  : D : [${div}];`, true, ['../../c/dist']],
-  [`const z = x as A extends B\n  ? C\n  : D\n${D};`, true, ['../../c/dist']],
-  [`const z = x as number\n| string ${D};`, true, ['../../c/dist']],
-  [`const z = x as A\n.B ${D};`, true, ['../../c/dist']],
-  [`const z = x as A\n<B>\n${reRef}`, true, []],
-  // P2-2: an arrow after an earlier `async (...)` (another statement or a ternary) is not async.
-  [`const f = async (x: any): Promise<void> => {};\nconst g = y => await ${D};`, true, ['../../c/dist']],
-  [`const f = async (x: any): Promise<void> => {};\nconst g = y => await ${reDiv}`, true, ['../../c/dist']],
-  [`const f = cond ? async(x) : 1;\nconst g = y => await ${D};`, true, ['../../c/dist']],
-  [`const f = cond ? async(x) : 1;\nconst g = y => await ${D};`, false, ['../../c/dist']],
-  [`const f = cond ? async(x) : 1;\nconst g = y => await ${reDiv}`, true, ['../../c/dist']],
-  [`const f = cond ? async(x) : 1;\nconst g = y => await ${reDiv}`, false, ['../../c/dist']],
-  [`const f = async (x): void => 1, g = y => await ${D};`, true, ['../../c/dist']],
-  [`async(x)\nconst g = y => await ${D};`, false, ['../../c/dist']],
-  [`const f = async (x: any): Promise<void> => {}\nconst g = y => await ${D};`, true, ['../../c/dist']],
-  [`const f = async (x): T => await ${reThen}`, true, ['../../c/dist']],
-  [`const f = async (x): () => void => await ${reThen}`, true, ['../../c/dist']],
-  // P2-3: a line break after `async <T>` keeps the async arrow; `=>` inside `<...>` or a ternary branch does not leak its body.
-  [`const f = async <T>\n() => { await ${reRef} };`, true, []],
-  [`const f = async <T>\n() => { await ${reThen} };`, true, ['../../c/dist']],
-  [`async function g() { f<() => void>(await /'..\\/..\\/c\\/dist'/.test(s)); }`, true, []],
-  [`async function g() { f<() => void>(await /'/.test(s), ${ref}); }`, true, ['../../c/dist']],
-  [`async function g() { class C<T = () => void> {} await ${reRef} }`, true, []],
-  [`async function g() { class C<T = () => void> {} await ${reThen} }`, true, ['../../c/dist']],
-  [`async function g() { class C<T = () => void> {} await ${reThen} }`, false, ['../../c/dist']],
-  [`const f = async <T = () => void>\n() => { await ${reRef} };`, true, []],
-  [`async function g() { class C<T> extends B<() => void> {} await ${reRef} }`, true, []],
-  [`async function g() { function h<T extends () => void>() {} await ${reRef} }`, true, []],
-  [`async function g() { function h<T extends () => void>() {} await ${reThen} }`, false, ['../../c/dist']],
-  [`async function* g<T>() { await ${reThen} yield ${reThen} }`, true, ['../../c/dist', '../../c/dist']],
-  [`async function g() { const h = c ? () => 1 : await ${reRef} }`, true, []],
-  [`async function g() { const h = c ? () => 1 : await ${reRef} }`, false, []],
-  [`const f = async <T,>(x) => await ${reThen}`, false, ['../../c/dist']],
-  [`const f = async <T extends U>(x) => await ${reThen}`, false, ['../../c/dist']],
-  // P2-4: `abstract new`, generic function types, rest, template literal, negative literal and mapped-modifier type arguments; comparisons stay comparisons.
-  [`x as abstract new () => { a: number } ${D};`, true, ['../../c/dist']],
-  [`x as abstract new <T>() => { a: number } ${D};`, true, ['../../c/dist']],
-  [`x as <T>() => { a: number } ${D};`, true, ['../../c/dist']],
-  [`x as new <T>() => { a: number } ${D};`, true, ['../../c/dist']],
-  [`x satisfies abstract new () => { a: number } ${D};`, true, ['../../c/dist']],
-  [`x satisfies abstract new <T>() => { a: number } ${D};`, true, ['../../c/dist']],
-  [`x satisfies <T>() => { a: number } ${D};`, true, ['../../c/dist']],
-  [`x satisfies new <T>() => { a: number } ${D};`, true, ['../../c/dist']],
-  [`x as readonly string[] ${D};`, true, ['../../c/dist']],
-  [`x as unique symbol ${D};`, true, ['../../c/dist']],
-  [`x as typeof import('./x') ${D};`, true, ['./x', '../../c/dist']],
-  [`f<[number, ...string[]]> ${D};`, true, ['../../c/dist']],
-  [`f<\`a\${string}b\`> ${D};`, true, ['a', '../../c/dist']],
-  [`f<{ [K in keyof T]-?: T[K] }> ${D};`, true, ['../../c/dist']],
-  [`f<{ +readonly [K in keyof T]: T[K] }> ${D};`, true, ['../../c/dist']],
-  [`f<{ -readonly [K in keyof T]+?: T[K] }> ${D};`, true, ['../../c/dist']],
-  [`f<1 | -1> ${D};`, true, ['../../c/dist']],
-  [`f<typeof Foo> ${D};`, true, ['../../c/dist']],
-  [`f<import('./x').T> ${D};`, true, ['./x', '../../c/dist']],
-  [`f<<T>() => T> ${D};`, true, ['../../c/dist']],
-  [`const r = a < b - c > ${reThen}`, true, ['../../c/dist']],
-  [`const r = a < b - c > ${reThen}`, false, ['../../c/dist']],
-  [`const r = a < b - 1 > ${reThen}`, true, ['../../c/dist']],
-  [`const r = a < \`x\` > ${reThen}`, false, ['x', '../../c/dist']],
-  [`class C { static { await ${reRef} } }`, true, []],
-  // Class `static { ... }` blocks reserve `await` (ES2022, TypeScript); nested functions and field initializers do not.
-  [`class C { static { await ${reRef} } }`, false, []],
-  [`class C { static { await ${reThen} } }`, false, ['../../c/dist']],
-  [`class C { static\n{ await ${reRef} } }`, false, []],
-  [`class C { static { function h() { await ${D}; } } }`, false, ['../../c/dist']],
-  [`class C { static { class D { x = await ${D}; } } }`, false, ['../../c/dist']],
-  [`class C { static x = await ${D}; }`, true, ['../../c/dist']],
-  [`class C { static m() { return await ${D}; } }`, false, ['../../c/dist']],
-  [`async function g() { class C { static { await ${reRef} } } }`, true, []],
-];
-for (const [source, typescript, values] of fifthRoundCases) {
-  assert.deepEqual(extractPathLiterals(source, { typescript }).map(({ value }) => value), values, source);
-}
-// Sixth-round review (Gemini 4 Hydrogen xhigh): `<`/`<=`/`<<` after an `as` type, chained assertions
-// after `f<T>` or `as void`, generic function types across a line break, and edge items.
-// `[source, typescript, values]`; values are TypeScript createSourceFile's (no syntax errors).
-const sixthRoundCases = [
-  // P2-1: `<=` never, and `<`/`<<` only after a name that takes type arguments, continue an `as` type.
-  [`const r = x as number <= (${div});`, true, ['../../c/dist']],
-  [`const r = x as number < (${div});`, true, ['../../c/dist']],
-  [`const r = x as number << (${div});`, true, ['../../c/dist']],
-  [`const r = x satisfies number <= (${div});`, true, ['../../c/dist']],
-  [`const r = x as number < 10\nconst s = (${div});`, true, ['../../c/dist']],
-  [`const r = x as number < 10\n(${div});`, true, ['../../c/dist']],
-  [`const z = x as number < B >\n${reRef}`, true, []],
-  [`const z = x as number < B > ${reRef}`, true, []],
-  [`const r = x as abstract new () => { a: number } < (${div});`, true, ['../../c/dist']],
-  [`const r = x as void < (${div});`, true, ['../../c/dist']],
-  [`const r = x as this < (${div});`, true, ['../../c/dist']],
-  [`const r = x as Foo <= (${div});`, true, ['../../c/dist']],
-  [`const r = x as A.B <= 10\nconst s = (${div});`, true, ['../../c/dist']],
-  [`const r = x as typeof y << (${div});`, true, ['../../c/dist']],
-  [`const r = x as A<B> < (${div});`, true, ['../../c/dist']],
-  [`const r = x as Foo<<T>() => T> ${D};`, true, ['../../c/dist']],
-  [`const r = x as A.B<C> ${D};`, true, ['../../c/dist']],
-  // P2-2: type arguments `f<T>` and an ended `as void` / function type end the operand of a chained `as`/`satisfies`.
-  [`const r = f<[number, ...string[]]> as () => { a: number } ${D};`, true, ['../../c/dist']],
-  [`const r = f<number> satisfies () => { a: number } ${D};`, true, ['../../c/dist']],
-  [`const z = x as () => void as () => { a: number } ${D};`, true, ['../../c/dist']],
-  [`const z = x as void satisfies { a: number } ${D};`, true, ['../../c/dist']],
-  [`const z = x as any as () => { a: number } ${D};`, true, ['../../c/dist']],
-  [`const z = x as unknown satisfies { a: number } ${D};`, true, ['../../c/dist']],
-  [`const z = f<T>() as () => { a: number } ${D};`, true, ['../../c/dist']],
-  [`const z = f<T> as const;\n${reRef}`, true, []],
-  [`const z = (f<T> as const, ${div});`, true, ['../../c/dist']],
-  // P2-3: the `(` after the type parameters of a function type continues the type across a line break.
-  [`const z = x as <T>\n() => { a: number } ${D};`, true, ['../../c/dist']],
-  [`const z = x as new <T>\n() => { a: number } ${D};`, true, ['../../c/dist']],
-  [`const z = x as abstract new <T>\n() => { a: number } ${D};`, true, ['../../c/dist']],
-  [`const z = x satisfies <T>\n() => { a: number } ${D};`, true, ['../../c/dist']],
-  [`const z = x as <T extends Foo>\n() => { a: number } ${D};`, true, ['../../c/dist']],
-  [`const z = x as A<T>\n(${div});`, true, ['../../c/dist']],
-  // Edge items: mapped modifiers only inside `{ ... }`; `class`/`function` after `as void` and ASI declare; JS `async <const T,>(`.
-  [`const z = a < (x + readonly) > ${reRef}`, true, []],
-  [`const z = a < (x + readonly) > ${reThen}`, true, ['../../c/dist']],
-  [`const z = x as void\nclass C { m() {} }\n${reRef}`, true, []],
-  [`const z = x as void\nclass C { m() {} }\n${reThen}`, true, ['../../c/dist']],
-  [`const z = x as void\nfunction h() {}\n${reThen}`, true, ['../../c/dist']],
-  [`const f = async <const T,>(x) => await ${reThen}`, false, ['../../c/dist']],
-  [`const f = async <const T,>(x) => await ${reRef}`, false, []],
-  [`const f = async <const T>(x) => await ${reThen}`, true, ['../../c/dist']],
-];
-for (const [source, typescript, values] of sixthRoundCases) {
-  assert.deepEqual(extractPathLiterals(source, { typescript }).map(({ value }) => value), values, source);
-}
-// A syntax error (`x as Foo < 10` opens type arguments in TypeScript) does not let `<` swallow the next line.
-assert.deepEqual(extractPathLiterals(`const r = x as Foo < 10\nconst s = (${div});`, { typescript: true }).map(({ value }) => value),
-  ['../../c/dist']);
-// Seventh-round review (Gemini 4 Hydrogen xhigh): generic function types across a line break in
-// annotations, aliases and return types, and mapped modifiers inside `a < {...} >`.
-// `[source, typescript, values]`; values are TypeScript createSourceFile's (no syntax errors).
-const genericFunctionTypes = ['<T>', 'new <T>', 'abstract new <T>'];
-const seventhRoundCases = [
-  // P2-1: `<T>\n(` continues the type in `let f:`, `type F =` and a bodyless return type; the next line is a statement.
-  ...genericFunctionTypes.flatMap((g) => ['let f: ', 'type F = ', 'declare function g(): '].flatMap((head) => [
-    [`${head}${g}\n() => number\n${reThen}`, true, ['../../c/dist']],
-    [`${head}${g}\n() => number\n${reRef}`, true, []],
-  ])),
-  // P2-1: async, generator and method return types keep their body context after `<T>\n()`.
-  ...genericFunctionTypes.flatMap((g) => [
-    [`const o = { async m(): ${g}\n() => void { await ${reThen} } };`, true, ['../../c/dist']],
-    [`const o = { async m(): ${g}\n() => void { await ${reRef} } };`, true, []],
-    [`const f = async (): ${g}\n() => void => { await ${reThen} };`, true, ['../../c/dist']],
-    [`const f = async (): ${g}\n() => void => { await ${reRef} };`, true, []],
-    [`function* g(): ${g}\n() => void { yield ${reThen} }`, true, ['../../c/dist']],
-    [`function* g(): ${g}\n() => void { yield ${reRef} }`, true, []],
-    [`class C { async *m(): ${g}\n() => void { yield ${reThen} } }`, true, ['../../c/dist']],
-    [`class C { async *m(): ${g}\n() => void { yield ${reRef} } }`, true, []],
-    [`const o = { async m(): (${g}\n() => void) { await ${reThen} } };`, true, ['../../c/dist']],
-  ]),
-  [`class C { async m(): <T, U extends <V>\n() => V>\n() => void { await ${reThen} } }`, true, ['../../c/dist']],
-  [`class C { async m(): abstract new () => void { await ${reThen} } }`, true, ['../../c/dist']],
-  // `A<T>\n(` is a type reference followed by an expression statement.
-  [`let x: A<T>\n(${div});`, true, ['../../c/dist']],
-  [`type F = A<T>\n(${div});`, true, ['../../c/dist']],
-  // A line break that ends an annotation after `void` ends the declaration: `function` on the next line declares.
-  [`function g(): void\nfunction g(): any { return 0 }\n${reThen}`, true, ['../../c/dist']],
-  [`function g(): void\nfunction g(): any { return 0 }\n${reRef}`, true, []],
-  [`let f: void\n{ ${reThen} }`, true, ['../../c/dist']],
-  // Edge item: `readonly` is a mapped modifier only right after `{`, `?` only right after `]`.
-  [`const z = a < { x: 1 + readonly } > ${reThen}`, true, ['../../c/dist']],
-  [`const z = a < { x: 1 + readonly } > ${reRef}`, true, []],
-  [`const z = a < { x: 1, y: b - readonly } > ${reRef}`, true, []],
-  [`const z = f<{ +readonly [K in keyof T]-?: T[K] }> ${D};`, true, ['../../c/dist']],
-  [`const z = f<{ -readonly [K in keyof T]+?: T[K] }> ${D};`, true, ['../../c/dist']],
-];
-for (const [source, typescript, values] of seventhRoundCases) {
-  assert.deepEqual(extractPathLiterals(source, { typescript }).map(({ value }) => value), values, source);
-}
-// Eighth-round review (Gemini 4 Hydrogen xhigh): parenthesized return types, comparisons after
-// postfix `++`/`--` and `{` blocks after a line break, with the neighbouring forms found by the same
-// differential. `[source, typescript, values]`; values are TypeScript createSourceFile's (no syntax errors).
-const reservedWords = ['break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do', 'else', 'enum',
-  'export', 'extends', 'false', 'finally', 'for', 'function', 'if', 'import', 'in', 'instanceof', 'new', 'null', 'return', 'super',
-  'switch', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with'];
-const wordTypes = reservedWords.filter((word) => !['import', 'new', 'typeof'].includes(word)); // TypeScript reads the others as a type name
-const block = '{ const q = 1; }';
-const nextStatement = (head) => [[`${head}\n${block}\n${reThen}`, ['../../c/dist']], [`${head}\n${block}\n${reRef}`, []]];
-const both = (cases) => cases.flatMap(([source, values]) => [[source, true, values], [source, false, values]]);
-const inTs = (cases) => cases.map(([source, values]) => [source, true, values]);
-const eighthRoundCases = [
-  // P2-1: a reserved word, or an object/tuple type that is no binding pattern, is a parenthesized return type.
-  ...wordTypes.flatMap((word) => [
-    [`const f = async (x: any): (${word}) => { await ${div}; };`, true, ['../../c/dist']],
-    [`const f = async (x: any): (${word}) => { await ${reThen} };`, true, ['../../c/dist']],
-    [`const f = async (x: any): (${word}) => { await ${reRef} };`, true, []],
-  ]),
-  ...['(this: Foo) => void', '(type) => void', '(x) => void', '(x: T) => void', '(x?) => void', '(x, y) => void', '(await) => void',
-    '(static) => void', '(readonly x: T) => void', '(public x) => void', '({ a }) => void', '({ a: b, ...c }: T) => void',
-    '([a = 1, , ...b]) => void', '(...a) => void', '() => void', 'new (private x: T) => void', '(this) => void',
-    '({ a: A[] })', '({ a: void })', '({ a?: A })', '({ m(): A })', '({ readonly a: A })', '({ [k: string]: A })', '({ a: b } | C)',
-    '([A, B[]])', '([...A[]])', '([a: A])', '(readonly A[])', '(typeof x)', '(A | B)', "('l')"].flatMap((type) => [
-    [`const f = async (x: any): ${type} => { await ${div}; };`, true, [...(type === "('l')" ? ['l'] : []), '../../c/dist']],
-    [`const o = { async m(): ${type} { await ${reRef} } };`, true, type === "('l')" ? ['l'] : []],
-  ]),
-  // P2-2: `a++ < B > c` compares; any other operand takes type arguments in TypeScript.
-  ...['++', '--'].flatMap((op) => both([
-    [`a${op} < B > ${reThen}`, ['../../c/dist']], [`a${op} < B > ${reRef}`, []], [`const z = o.a[0]${op} < B >\n${reRef}`, []],
-  ])),
-  ...['a', 'a!', '1', "'s'", '`t`', '/r/g', '(a)', '[1]', 'f()', 'this', 'null', 'new C', 'a?.b', 'import.meta'].flatMap((operand) => {
-    const s = { "'s'": ['s'], '`t`': ['t'] }[operand] ?? [];
-    return [[`z = ${operand} < B > ${D};`, true, [...s, '../../c/dist']], [`z = ${operand} < B > ${reRef}`, false, s]];
-  }),
-  [`z = a < b, c as D > ${reRef}`, true, []],
-  [`const z = a < { [K in A]: B, } > ${reRef}`, true, []],
-  [`const z = f<\`a\${-1}b\`> ${D};`, true, ['a', '../../c/dist']],
-  // P2-3: after a complete expression a `{` on a new line opens a block, also after a restricted production.
-  ...both(['o.a', 'o?.a', 'this.x', 'const x = 1', "const x = 's'", 'const x = `t`', 'const x = `a${b}c`', 'const x = /r/', 'const x = a[0]',
-    'arr[0]', 'n++', 'n--', 'tag`t`', 'const x = {}', 'const x = f()', 'export default 1', 'export default o.a', 'const f = () => 1',
-    'const f = () => o.a', 'const x = c ? a : 1', 'const x = new o.C', 'const x = -1', 'const x = typeof o.a', 'throw o.a', 'import.meta',
-    'class C { x = 1\nstatic { } }', 'l: for (;;) { break l', 'l: for (;;) { continue l'].flatMap((head) => {
-    const values = { "const x = 's'": ['s'], 'const x = `t`': ['t'], 'const x = `a${b}c`': ['a'], 'tag`t`': ['t'] }[head] ?? [];
-    const close = head.startsWith('l: ') ? ' }' : '';
-    return nextStatement(head).map(([source, found]) => [source + close, [...values, ...found]]);
-  })),
-  ...both([
-    [`function f() { return\n${block}\n${reThen} }`, ['../../c/dist']], [`function f() { return\n${block}\n${reRef} }`, []],
-    [`function* g() { yield\n${block}\n${reThen} }`, ['../../c/dist']], [`function* g() { yield\n${block}\n${reRef} }`, []],
-    [`function f() { return\nfunction h() {}\n${reThen} }`, ['../../c/dist']], [`function f() { return\nfoo: ${div}; }`, ['../../c/dist']],
-    [`function* g() { yield\nclass H {}\n${reThen} }`, ['../../c/dist']],
-    // An operand or a declaration still waits for its `{`.
-    [`function f() { return { a: 1 } ${D} }`, ['../../c/dist']], [`function* g() { yield { a: 1 } ${D} }`, ['../../c/dist']],
-    [`function* g() { yield* { a: 1 } ${D} }`, ['../../c/dist']], [`const x = { a: 1 } ${D}`, ['../../c/dist']],
-    [`const x =\n{ a: 1 } ${D}`, ['../../c/dist']], [`const x = cond ? a :\n{ a: 1 } ${D}`, ['../../c/dist']],
-    [`const x = cond ?\n{ a: 1 } ${D} : 0`, ['../../c/dist']], [`export default\n{ a: 1 } ${D}`, ['../../c/dist']],
-    [`f(a,\n{ a: 1 } ${D})`, ['../../c/dist']], [`const x = a ||\n{ a: 1 } ${D}`, ['../../c/dist']],
-    [`const\n{ a } = o ${D}`, ['../../c/dist']], [`async function f() { await\n{ a: 1 } ${D} }`, ['../../c/dist']],
-    [`const f = () =>\n{ ${reThen} }`, ['../../c/dist']], [`class C extends o.B\n{ m() {} }\n${reThen}`, ['../../c/dist']],
-    // A relational operand is an object; it is no body after `>`.
-    [`const x = a > { b: 1 } ${D}`, ['../../c/dist']], [`const x = a >> { b: 1 } ${D}`, ['../../c/dist']],
-    [`const x = a >\n{ b: 1 } ${D}`, ['../../c/dist']],
-    // A binding without an initializer ends its declaration at the line break.
-    ...['let a', 'var a, b', 'let a = 1, b', 'let a = f(), b', 'let a = () => {}, b', 'let { a }', 'var [a]'].flatMap((head) => [
-      [`${head}\n${reThen}`, ['../../c/dist']], [`${head}\n${reRef}`, []],
-    ]),
-    [`for (let { a }\nof b) ${reThen}`, ['../../c/dist']], [`for (var [a] of /'/.exec(s)) ${reThen}`, ['../../c/dist']],
-    [`let a = 1\nf(), b\n${D}`, ['../../c/dist']], [`let a = b\n${D}`, ['../../c/dist']],
-    // Heritage and property names.
-    [`class A extends class {} { async m() { await ${reThen} } }\n${reThen}`, ['../../c/dist', '../../c/dist']],
-    [`class A extends function () {} { async m() { await ${reThen} } }`, ['../../c/dist']],
-    [`class A extends {} {}\n${reThen}`, ['../../c/dist']], [`class A extends f\`t\` {}\n${reThen}`, ['t', '../../c/dist']],
-    [`const x = { function: 1, async m() { await ${reThen} } } ${D}`, ['../../c/dist', '../../c/dist']],
-    [`const x = { *function() { yield ${reThen} } } ${D}`, ['../../c/dist', '../../c/dist']],
-    [`const x = c ? function () {} : { a: 1 } ${D}`, ['../../c/dist']],
-    [`class H { a = class extends (b) { async m() { await ${reThen} } } ${D} }`, ['../../c/dist', '../../c/dist']],
-    // Unicode line terminators and spaces end a word (`return<LS>/re/`, `typeof<NBSP>/re/`).
-    ...[LS, PS].flatMap((eol) => [[`function f() { return${eol}${reThen} }`, ['../../c/dist']], [`o.a${eol}${block}${eol}${reRef}`, []]]),
-    ...['\u00a0', '\u3000', '\ufeff'].map((space) => [`const k = typeof${space}${reThen}`, ['../../c/dist']]),
-    // An `export` after a do-while makes a module.
-    [`do { } while (a)\nexport {};\nawait ${reThen}`, ['../../c/dist']],
-    [`const f = async () => c ? () => 1 : await /'/.test(s), t = ${ref};`, ['../../c/dist']],
-  ]),
-  ...inTs([
-    ...['a!', 'x as void', 'x as const', 'x as A.B', 'x as A[]', "x as 'l'", 'x satisfies o.A', 'const x = f<T>', 'f<A.B>', 'x as A<B>'].flatMap((head) =>
-      nextStatement(head).map(([source, found]) => [source, head.includes("'l'") ? ['l', ...found] : found])),
-    [`const x = f<T>\nfunction h() {}\n${reThen}`, ['../../c/dist']], [`const x = new C<T>\nclass H {}\n${reRef}`, []],
-    [`f<T>\ntype Q = A\n${reThen}`, ['../../c/dist']], [`f<T>\nfoo: ${div};`, ['../../c/dist']], [`x as const\nfoo: ${div};`, ['../../c/dist']],
-    ...['interface I extends o.A { a: 1 }', 'interface I extends A<B>, o.C { a: 1 }', 'interface I<T> { a: 1 }', 'namespace A.B {}', 'declare module A.B {}',
-      "declare module 'x'", 'export as namespace X', 'class A extends B! {}', 'declare let a', 'declare var a, b', 'let a: A, b'].flatMap((head) => {
-      const values = head.includes("'x'") ? ['x'] : [];
-      return [[`${head}\n${reThen}`, [...values, '../../c/dist']], [`${head}\n${reRef}`, values]];
-    }),
-    [`let a: A\n<B>${reRef}`, []], [`type Q = true\n.5 ${D}`, ['../../c/dist']], [`function f(): typeof abstract { ${reThen} }`, ['../../c/dist']],
-    // `,` between type arguments ends neither a ternary nor an arrow body; so does a function type's `=>`.
-    [`const x = c ? new Map<A, B>() : ${div};`, ['../../c/dist']], [`const x = c ? f<A, B>(y) : { a: 1 } ${D};`, ['../../c/dist']],
-    [`const x = c ? class<T, U> implements I, J {} : ${div};`, ['../../c/dist']],
-    [`const f = async () => g<A, () => B>(await /'/.test(s)) || ${ref};`, ['../../c/dist']],
-    [`const f = async () => g<() => B>(await /'/.test(s)) || ${ref};`, ['../../c/dist']],
-    [`async function g() { f(a < b, () => c > await ${D}); }`, ['../../c/dist']],
-    [`const x = function <T = () => void>(a: T) {} ${D};`, ['../../c/dist']],
-    [`const x = @dec class {} ${D};`, ['../../c/dist']], [`@dec class A {}\n${reThen}`, ['../../c/dist']],
-    // TypeScript takes `(x): T => a` in the true branch of a ternary as an arrow when a `:` follows its body.
-    [`const x = c ? async (x): Promise<void> => { await ${reThen} } : y;`, ['../../c/dist']],
-    [`const x = c ? (x): T => a : ${div};`, ['../../c/dist']], [`const x = c ? (x): A extends B ? C : D => a : { a: 1 } ${D};`, ['../../c/dist']],
-    [`const x = c ? (x) : y => ${div};`, ['../../c/dist']], [`const x = c ? (x) : y => a\nfoo: ${div};`, ['../../c/dist']],
-    [`const x = { k: c ? (x) : y => a, l: ${div} };`, ['../../c/dist']],
-    [`switch (z) { case (x): T => a: ${reThen} }`, ['../../c/dist']],
-    [`const x = new C<A> <<T>() => A>\n${D};`, ['../../c/dist']],
-  ]),
-];
-for (const [source, typescript, values] of eighthRoundCases) {
-  assert.deepEqual(extractPathLiterals(source, { typescript }).map(({ value }) => value), values, source);
-}
+// Kinds: every specifier form is `module`, any other literal is `path`.
+for (const [source, kind, typescript = true] of [
+  ["import '../x'", 'module'], ["import { a } from '../x'", 'module'], ["import type { A } from '../x'", 'module'], ["export * from '../x'", 'module'],
+  ["import a = require('../x')", 'module'], ["type T = import('../x').T", 'module'], ["type T = typeof import('../x')", 'module'], ["import('../x')", 'module', false],
+  ['import(/* c */ `../x`)', 'module', false], ["require('../x')", 'module', false], ['require(`../x${y}`)', 'module', false], ["require.resolve('../x')", 'module', false],
+  ["o.require('../x')", 'path', false], ["f('../x')", 'path', false], ["require(f('../x'))", 'path', false], ['require(tag`../x`)', 'path', false],
+  ["path.join(__dirname, '../x')", 'path', false], ["type T = '../x'", 'path'], ["type T = A['../x']", 'path'], ["declare module '../x' {}", 'path'],
+]) assert.deepEqual(extractPathLiterals(source, { typescript }), [{ value: '../x', line: 1, kind }], source);
 // Tagged templates keep the raw quasi (String.raw), so a backslash path is still checked.
 assert.deepEqual(extractPathLiterals('const p = String.raw`..\\..\\c\\dist`;'),
   [{ value: '....cdist', raw: '..\\..\\c\\dist', line: 1, kind: 'path' }]);
+assert.deepEqual(extractPathLiterals('const p = String.raw`..\\c\r\n${x}`;'), [{ value: '..c\n', raw: '..\\c\n', line: 1, kind: 'path' }]);
 assert.equal(resolveRelativeLiteral('src/a/tests/x.test.ts', '..\\..\\c\\dist'), 'src/c/dist');
-// Reported lines count LF, CRLF and lone CR.
+// Reported lines count LF, CRLF and lone CR; U+2028/U+2029 are not line breaks of an editor.
 assert.deepEqual(extractPathLiterals(`a;\r\nb;\rc;\n${ref}`).map(({ line }) => line), [4]);
-// Never throws: deterministic fuzz over the characters that switch lexer state.
-let seed = 7;
-const alphabet = ['/', '\\', '`', '${', '}', '{', '(', ')', "'", '"', '!', '++', 'x', 'if', '\n', '\r', LS, '*', 'u{', '1', ' ',
-  '?', ':', '=>', '=', ',', ';', '[', ']', '<', '>', '#x', '.', 'async ', 'function ', 'class ', 'type ', 'case ', 'of ', 'for ', 'await ', 'yield ', 'export ',
-  'as ', 'satisfies ', 'extends ', 'implements ', 'declare ', 'void ', 'let x: ', 'static ', 'abstract ', '-', '...', '||', '\n?', '\n:',
-  '<=', '<<', 'number ', 'const ', 'new ', '+', 'type F = ', '(): ', 'readonly ', '(x)', '? (a): ', '=> ', '--', 'return ', 'interface ', 'module ', '@',
-  'var ', 'this'];
-for (let round = 0; round < 3000; round++) {
-  let text = '';
-  for (let length = 0; length < 24; length++) { seed = (seed * 1103515245 + 12345) % 2147483648; text += alphabet[seed % alphabet.length]; }
-  assert.doesNotThrow(() => extractPathLiterals(text), JSON.stringify(text));
+assert.deepEqual(extractPathLiterals(`a;${LS}b;${PS}${ref}`).map(({ line }) => line), [1]);
+// A long concatenation nests one level per operand and must not exhaust the call stack.
+assert.equal(extractPathLiterals(`const x = ${Array(20000).fill("'a'").join(' + ')};`).length, 20000);
+console.log(`PASS: ${reviewCases.length} review counterexamples (rounds 1-9, P2-1..P2-7 included), specifier kinds, raw templates and editor lines`);
+
+// Fail closed: what the compiler cannot read exactly as the engine runs it is a finding of its own.
+const scanText = (text, name = 'x.test.js') => scanModuleDependencies('/repo', {
+  fs: { readdirSync: (directory) => (/[\\/]a$/.test(directory) ? [{ name, isDirectory: () => false }] : []), readFileSync: () => text },
+  dependencies: { a: [], c: [] }, baseline: [], repositoryRoot,
+}).violations.map(({ rule, where, target, kind }) => `${rule} ${where} ${target} ${kind}`);
+for (const [text, where, name] of [
+  ["f(\n  a b c", '2 TS1005'], ["(async <b, c> (/'/)); require('../c/dist')", '1 TS1138'], ["x\n--> /*\nrequire('../c/dist')\n--> */", '2 TS1109'],
+  ["a <!-- /*\nrequire('../c/dist')\n<!-- */ b", '1 <!--'], ["function f('../c/dist') {}", '1 TS1003', 'x.ts'],
+]) {
+  const [line, target] = where.split(' ');
+  assert.ok(scanText(text, name).includes(`unreadable-source src/a/${name ?? 'x.test.js'}:${line} ${target} syntax`), `${text}: ${scanText(text, name)}`);
 }
-console.log('PASS: lexer separates regex from division after postfix ++/--, non-null !, statement heads, keywords and blocks; all line terminators; tagged template escapes never throw');
-console.log('PASS: lexer follows object/ternary/case/label nesting, contextual of/await/yield, private names and semicolon-free declarations and jumps like TypeScript');
-console.log('PASS: lexer follows type ASI, class heritage bodies, async generic/optional/parenthesized-return contexts, concise-body ASI, bodyless signatures, as/satisfies types and conditional type arguments like TypeScript (fourth-round counterexamples)');
-console.log('PASS: lexer follows multi-line as/satisfies types, per-arrow async parameter lists, arrows inside type parameters and ternaries, abstract/generic function types, rest/template/negative/mapped type arguments and class static blocks like TypeScript (fifth-round counterexamples)');
-console.log('PASS: lexer follows comparisons and shifts after as/satisfies types, chained assertions after f<T> and as void, generic function types across line breaks, mapped modifiers, declarations after as void and JS async <const T,> like TypeScript (sixth-round counterexamples)');
-console.log('PASS: lexer follows generic function types across line breaks in annotations, aliases and async/generator/method return types, declarations after a void annotation and mapped modifier positions like TypeScript (seventh-round counterexamples)');
-console.log('PASS: lexer follows parenthesized reserved-word/object/tuple return types, comparisons after postfix ++/--, blocks and declarations after a line break, bindings without initializer, heritage bodies, type-argument commas and ternary arrow return types like TypeScript (eighth-round counterexamples)');
+for (const text of ["'\\56'; 010; 08;", "'<!--'; /<!--/; `<!--${1}<!--`; // <!--", '#!/usr/bin/env node <!--\n1;']) assert.deepEqual(scanText(text), [], text);
+assert.deepEqual(scanText('f(a <!--b);', 'x.ts'), []);
+// .mjs/.mts are modules without import/export: a top-level `await` is a keyword and a regex follows it.
+const topLevelAwait = "await /'/.test(s) ? require('../../c/dist') : /'/.test(s);";
+for (const name of ['x.mjs', 'x.mts']) assert.deepEqual(scanText(topLevelAwait.replace('../../', '../'), name), [`build-closure src/a/${name}:1 src/c/dist module`], name);
+// JSX is parsed in .tsx, where a quote in its text is no string.
+assert.deepEqual(scanText("const x = <p>it's {require('../c/dist')}</p>;", 'x.tsx'), ['build-closure src/a/x.tsx:1 src/c/dist module']);
+
+// No installed typescript: the scan throws instead of passing. The copied script finds none around it.
+const isolated = mkdtempSync(join(tmpdir(), 'module-graph-missing-'));
+try {
+  const copy = join(isolated, 'scripts', 'lib', 'module_graph.mjs');
+  mkdirSync(dirname(copy), { recursive: true });
+  copyFileSync(join(repositoryRoot, 'scripts', 'lib', 'module_graph.mjs'), copy);
+  const isolatedGraph = await import(pathToFileURL(copy).href);
+  const missing = { code: 'MODULE_GRAPH_TYPESCRIPT_MISSING', message: /npm ci --prefix src\/runner/ };
+  assert.throws(() => isolatedGraph.scanModuleDependencies(isolated), missing);
+  assert.throws(() => isolatedGraph.extractPathLiterals(ref), missing);
+  // It loads the copy under the scanned repository, then works; a broken copy is not skipped silently.
+  assert.deepEqual(isolatedGraph.extractPathLiterals(ref, { repositoryRoot }).map(({ value }) => value), C);
+  const broken = join(isolated, 'src', 'runner', 'node_modules', 'typescript');
+  mkdirSync(broken, { recursive: true });
+  writeFileSync(join(broken, 'package.json'), '{"main":"index.js"}');
+  writeFileSync(join(broken, 'index.js'), "throw new Error('broken copy');");
+  assert.throws(() => isolatedGraph.scanModuleDependencies(isolated), /broken copy/);
+} finally {
+  rmSync(isolated, { recursive: true, force: true });
+}
+console.log('PASS: unreadable sources and a missing or broken typescript fail closed; .mjs/.mts are modules and .tsx is JSX');
 
 // Fixture tree: a -> b; c unrelated; shell is the composition root.
 const fixture = mkdtempSync(join(tmpdir(), 'module-graph-'));
@@ -676,7 +283,7 @@ try {
   write('src/a/src/esm.mts', "import { c } from '../../c/dist';\n");
   write('src/a/src/view.tsx', "export { c } from '../../c/src';\n");
   write('src/a/src/types.d.cts', "import type { C } from '../../c/src';\n");
-  // Second-round lexer counterexamples at scan level.
+  // Second-round counterexamples at scan level.
   write('src/a/tests/postfix.cts', "let n = 1;\nconst r = n++ / Number(require('../../c/dist').n) / 2;\n");
   write('src/a/tests/non-null.test.ts', "const r = n! / Number(require('../../c/dist').n) / 2;\n");
   write('src/a/tests/line-separator.test.ts', `// note${LS}const c = require('../../c/dist');\n`);
