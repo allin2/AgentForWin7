@@ -18,7 +18,7 @@ npm run test:local               # 7 模块日常集合
 npm run verify:quick             # 编译与静态门，不跑测试
 npm test                        # 集成完整回归
 npm run docs:check              # 文档改动
-npm run verify:tools             # 入口/文档工具变化
+npm run verify:tools             # 入口/文档工具变化；前置：src/runner 依赖已安装
 npm run verify:release           # 打包工具变化或发布准备
 ```
 
@@ -44,16 +44,16 @@ node scripts/test_audit_tool_tokens.mjs
 `test:local` 复用 verify_integration，不添加安装、传输、浏览器或正式冻结。
 模块清单、`dist` 依赖与构建顺序只在 `scripts/lib/module_graph.mjs` 维护。每次 build/test 前的 design-guards 静态扫描兄弟模块引用。
 扫描覆盖 tsc 在 `src/**` 下编译的全部后缀（`.ts`/`.tsx`/`.mts`/`.cts` 及 `.d.*`）和 `.js`/`.jsx`/`.cjs`/`.mjs`。
-扫描按词法跳过注释，读取解码后的字符串与模板静态头。`/` 按语境判断正则或除法，参照 TypeScript `createSourceFile`，逐例对照见 `test_module_graph.mjs`。
-嵌套栈区分语句块、对象字面量、类体、类型字面量、语句头与参数表；`:` 区分三元、`case`/标签、属性与类型注解。`of`、`await`、`yield` 只在 `for` 头、async 函数、生成器内是关键字，`#x` 是私有名。
-后缀 `++`/`--`、非空断言 `!`、对象字面量与函数/类表达式结尾之后是除法。条件括号、语句块与声明体结尾、表达式关键字之后是正则；`break`/`continue`/`debugger`、`import`/`export … from` 说明符、`type`/`import x =` 与类型注解在换行处结束，下一行的 `/` 也是正则，`(`/`[` 是表达式。`.ts` 系文件按 TS 语法读取 `f<T>` 类型实参，实参内可含条件类型。
-无函数体、无返回类型的签名（`declare function g()`、重载、抽象方法）也在换行处结束。简洁箭头体在换行后遇到不能延续表达式的记号（如 `{`、前缀 `!`）时结束。
-`as`/`satisfies` 之后按类型读取，遇到不能延续类型的记号即结束，其后的 `/` 是除法。点式、下标或泛型基类及 `implements` 之后的 `{` 是类体。
-`async <T>(`、带括号的返回类型、可选方法 `m?()` 保留 async/生成器语境；返回类型中函数类型的 `=>` 不结束返回类型。
-`//` 注释在 `\n`、`\r`、U+2028、U+2029 处结束。带标签模板的非法转义不报错，`String.raw` 等标签另按原始文本检查。模块语法（`import`/`export … from`/`import()`/`require()`/`require.resolve()`）的说明符记为 `module`，其他相对路径字面量记为 `path`，两类都检查。
+扫描用各模块已锁定的 TypeScript（`~5.3.3`，只在开发机与 CI 使用，不进入产品包）解析为 AST，再读取字符串与模板静态头。注释、正则、除法和换行规则由编译器判定，本仓库不再维护手写词法状态机。
+解析器按顺序查找：被扫描仓库与本仓库的 `node_modules/typescript`、`src/runner/node_modules/typescript`、其余 `src/<模块>/node_modules/typescript`，最后是 Node 默认解析。
+全部缺失时报 `MODULE_GRAPH_TYPESCRIPT_MISSING` 并失败，不放行构建；先执行 `npm ci --prefix src/runner`。已安装但损坏的副本直接报错，不跳过。
+`.ts`/`.mts`/`.cts` 按 TypeScript、`.tsx` 按 TSX、其余按 JavaScript 解析；`.mjs`/`.mts` 固定为模块。
+文件有语法错误，或 JavaScript 中出现编译器读作比较、引擎读作注释的 `a <!--b` 时，报 `unreadable-source` 并失败。八进制转义与八进制数字不算语法错误。
+带标签模板的非法转义不报错，`String.raw` 等标签另按原始文本检查。行号按 LF、CRLF、孤立 CR 计算。
+`import`、`export … from`、`import x = require()`、`import('…')` 类型、`import()`、`require()`、`require.resolve()` 的说明符记为 `module`，其他相对路径字面量记为 `path`，两类都检查。历轮反例见 `test_module_graph.mjs`。
 `\` 视为分隔符，`./`、`..` 按 POSIX 折叠后，判断是否落入兄弟 `src/<模块>/`。
 扫描执行三条规则。各包 `src/` 不引用兄弟模块。引用兄弟 `dist` 时，被引用模块必须在当前模块的构建闭包内。下层模块测试引用 `src/shell/product` 时，`<源文件> -> <目标>` 这条边必须列于冻结基线，目标不含扩展名。
-新增依赖先改 `MODULE_DEPENDENCIES`。基线只减不增：`test_module_graph.mjs` 保存 R1 冻结的 5 条边，新增条目即失败。该检查不在构建守卫内，默认 CI 的 docs job 通过 `npm run verify:tools` 执行。引用消失后须删除对应边。运行期拼接的路径不在扫描范围内。
+新增依赖先改 `MODULE_DEPENDENCIES`。基线只减不增：`test_module_graph.mjs` 保存 R1 冻结的 5 条边，新增条目即失败。该检查不在构建守卫内，默认 CI 的 docs job 先执行 `npm ci --prefix src/runner --ignore-scripts`，再通过 `npm run verify:tools` 执行。引用消失后须删除对应边。运行期拼接的路径不在扫描范围内。
 每次从源码构建所选消费者的依赖闭包；拒绝未知模块、缺失测试文件和编译失败，Jest 无测试仍非零退出。
 每步输出真实命令、退出码和耗时；`[verify-timing]` 区分构建与测试。无需为小改动运行全部模块。
 现有各包 `lint` 为 `tsc --noEmit`，构建已执行同类类型检查，因此不重复编译；Shell lint 还检查 JS 入口，保留。
