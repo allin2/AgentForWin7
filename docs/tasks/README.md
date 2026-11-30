@@ -13,7 +13,8 @@
 第九轮修复按负责人选定的路线 A 执行：依赖守卫改用各模块已锁定的 TypeScript AST，docs job 在 `verify:tools` 前执行 `npm ci --prefix src/runner --no-audit --no-fund --ignore-scripts`。不新增依赖，不改 `package.json`、锁文件、权限或密钥。
 不改产品行为、Schema IPC、SQLite Schema、对外错误码、权限与安全语义、依赖与技术栈；超出范围的事项只写入台账的待决策提案。
 必要验证为受影响模块构建与日常回归、新增约束的反例测试和 `npm run docs:check`。台账见 [架构治理统一台账](../plans/ARCHITECTURE_GOVERNANCE_LEDGER.md)。
-仅授权本地提交。独立复审由协调者另行派送，第十轮为 `NOT_PERFORMED（待 Antigravity · Gemini 4 Hydrogen xhigh 复核）`，复审通过前不合入 `main`；推送、Win7 实机、正式门 A/B 与发布不在范围内。
+仅授权本地提交。第一轮至第九轮独立复审记录保留。按负责人决定（2026-11-30 UTC，协调者转达）取消第十轮外部独立复审，记为 `NOT_PERFORMED`，由单独的 Claude 按 `/goal` 完成开发机自验与收尾。
+R1 已停批收口，不启动 B5。合并 `main` 与推送仍由负责人决定；Win7 实机、正式门 A/B 与发布不在范围内。
 
 本轮 A9-76 Alpha.11 正式验收与发布 为 `APPROVED_FOR_IMPLEMENTATION`。负责人明确选择正式验收。
 实际分支 `release/a9-alpha11`（保留在 Staging 隔离 Alpha.11 候选构建，`4a523ac5…` 起不含 A9-77；工具与守卫修复已并入 `main`），发布基线 `f2ee0f7a…`。范围为版本打包、同包全阶段 Win7 预演、双干净构建、冻结、独立审核、正式门 A/B 和同字节发布。
