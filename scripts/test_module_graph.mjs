@@ -622,6 +622,59 @@ try {
     { rule: 'reverse-layer', where: 'src/a/tests/rel-link.test.ts:6', target: 'src/shell/product/private.cjs', kind: 'module' },
     { rule: 'reverse-layer', where: 'src/a/tests/rel-link.test.ts:9', target: 'src/shell/product/types-entry.d.ts', kind: 'module' },
   ]);
+  // `require` resolves as CJS in `.mjs`/`.mts` too; TypeScript `import()` is also checked as the `require` tsc emits;
+  // the bundler-only `module` condition never matches; empty or invalid targets block instead of falling through.
+  writeTs('src/shell/package.json', JSON.stringify({
+    name: '@win7-agent/shell',
+    exports: {
+      './req': { import: './jest.config.js', require: './product/private.cjs' },
+      './imp': { import: './product/private.cjs', require: './jest.config.js' },
+      './bundler': { module: './jest.config.js', default: './product/private.cjs' },
+      './bundler-only': { module: './product/private.cjs', default: './jest.config.js' },
+      './arr-empty': { node: [], default: './product/private.cjs' },
+      './arr-invalid': { node: ['bare'], default: './product/private.cjs' },
+      './arr-unmatched': { node: [{ browser: './jest.config.js' }], default: './product/private.cjs' },
+      './primitive': { node: false, default: './product/private.cjs' },
+    },
+  }));
+  writeTs('src/a/tests/rel-link.test.ts', [
+    "const dynReq = import('@win7-agent/shell/req');",
+    "import '@win7-agent/shell/req';",
+    "import '@win7-agent/shell/imp';",
+    "require('@win7-agent/shell/arr-empty');",
+    "require('@win7-agent/shell/arr-invalid');",
+    "require('@win7-agent/shell/arr-unmatched');",
+    "require('@win7-agent/shell/primitive');",
+    "const dynBundler = import('@win7-agent/shell/bundler');",
+    "type Bundled = typeof import('@win7-agent/shell/bundler-only');",
+  ].join('\n'));
+  writeTs('src/a/tests/esm-cond.mts', [
+    "import required = require('@win7-agent/shell/req');",
+    "import notImported = require('@win7-agent/shell/imp');",
+    "import '@win7-agent/shell/req';",
+    "type Req = typeof import('@win7-agent/shell/req');",
+  ].join('\n'));
+  writeTs('src/a/tests/create-require.mjs', [
+    "import { createRequire } from 'module';",
+    'const require = createRequire(import.meta.url);',
+    "require('@win7-agent/shell/req');",
+    "require.resolve('@win7-agent/shell/req');",
+    "require('@win7-agent/shell/imp');",
+    "import '@win7-agent/shell/req';",
+    "await import('@win7-agent/shell/req');",
+    "import '@win7-agent/shell/imp';",
+    "import '@win7-agent/shell/bundler';",
+    "import '@win7-agent/shell/bundler-only';",
+  ].join('\n'));
+  const syntaxViolations = scanModuleDependencies(tsAndNullFixture, {
+    dependencies: { a: [], shell: ['a'] },
+  }).violations;
+  const reported = (file, line) => ({ rule: 'reverse-layer', where: `src/a/tests/${file}:${line}`, target: 'src/shell/product/private.cjs', kind: 'module' });
+  assert.deepEqual(syntaxViolations, [
+    ...[3, 4, 8, 9].map((line) => reported('create-require.mjs', line)),
+    ...[1, 3].map((line) => reported('esm-cond.mts', line)),
+    ...[1, 2, 6, 8].map((line) => reported('rel-link.test.ts', line)),
+  ]);
 } finally {
   rmSync(tsAndNullFixture, { recursive: true, force: true });
 }

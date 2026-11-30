@@ -293,7 +293,8 @@ function listSourceFiles(directory, fs) {
 }
 
 const CJS_CONDITIONS = new Set(['node', 'node-addons', 'require', 'default']);
-const ESM_CONDITIONS = new Set(['node', 'node-addons', 'import', 'module', 'default']);
+// Node and Jest never match the bundler-only `module` condition.
+const ESM_CONDITIONS = new Set(['node', 'node-addons', 'import', 'default']);
 const TS_CJS_CONDITIONS = new Set(['types', 'node', 'require', 'default']);
 const TS_ESM_CONDITIONS = new Set(['types', 'node', 'import', 'default']);
 
@@ -301,16 +302,18 @@ const isValidExportsTarget = (value) => typeof value === 'string' && value.start
   && !value.slice(2).split(/[\\/]/).some((seg) => seg === '.' || seg === '..' || seg.toLowerCase() === 'node_modules');
 
 // Iterative Node PACKAGE_TARGET_RESOLVE per condition set: declaration order, explicit null blocks enclosing object,
-// unmatched inner condition backtracks, array fallback advances on null/undefined/invalid target.
+// unmatched inner condition backtracks, array fallback advances on null/undefined/invalid target. An exhausted array
+// blocks the enclosing object as null does, unless every item was merely unmatched; an empty one always blocks.
 function resolveConditionValue(root, conditions) {
   const stack = [];
   const visiting = new Set();
   const enter = (value) => {
-    if (value === null) return { done: true, value: null };
     if (typeof value === 'string') return { done: true, value };
-    if (!value || typeof value !== 'object' || visiting.has(value)) return { done: true, value: undefined };
+    // Node rejects every other non-object target, so it blocks like null instead of falling through.
+    if (!value || typeof value !== 'object') return { done: true, value: null };
+    if (visiting.has(value)) return { done: true, value: undefined };
     visiting.add(value);
-    if (Array.isArray(value)) stack.push({ kind: 'array', ref: value, items: value, idx: 0, sawNull: false });
+    if (Array.isArray(value)) stack.push({ kind: 'array', ref: value, items: value, idx: 0, blocked: value.length === 0 });
     else stack.push({ kind: 'object', ref: value, entries: Object.entries(value), idx: 0 });
     return { done: false };
   };
@@ -334,7 +337,7 @@ function resolveConditionValue(root, conditions) {
           stack.pop();
           continue;
         }
-        if (resolved === null) top.sawNull = true;
+        if (resolved !== undefined) top.blocked = true;
         pending = null;
         break;
       }
@@ -357,7 +360,7 @@ function resolveConditionValue(root, conditions) {
       top.idx += 1;
       pending = enter(child);
     } else {
-      const out = top.sawNull ? null : undefined;
+      const out = top.blocked ? null : undefined;
       visiting.delete(top.ref);
       stack.pop();
       pending = { done: true, value: out };
@@ -435,12 +438,15 @@ function directoryEntryFields(manifest) {
 }
 
 function exportsConditionSetsFor(fileRel, typescript, specInfo) {
-  const isEsm = Boolean(specInfo?.dynamicImport) || /\.m[jt]s$/i.test(fileRel)
-    || (Boolean(specInfo?.staticImportExport) && !typescript);
+  const { tsSyntax = false, typeOnly = false, dynamicImport = false, staticImportExport = false } = specInfo ?? {};
+  // `require()`, `require.resolve()` and `import x = require()` resolve as CJS in every file, `.mjs`/`.mts` included.
+  const importSyntax = dynamicImport || staticImportExport || typeOnly;
+  const isEsm = importSyntax && (dynamicImport || /\.m[jt]s$/i.test(fileRel) || !typescript);
   const tsConditions = isEsm ? TS_ESM_CONDITIONS : TS_CJS_CONDITIONS;
-  if (specInfo?.typeOnly) return [tsConditions];
-  const runtime = isEsm ? ESM_CONDITIONS : CJS_CONDITIONS;
-  return typescript && specInfo?.tsSyntax ? [runtime, tsConditions] : [runtime];
+  if (typeOnly) return [tsConditions];
+  // Under `module: commonjs` (every package here, ts-jest too) tsc emits `import()` and `.mts` imports as `require()`.
+  const runtime = isEsm ? [ESM_CONDITIONS, ...(typescript ? [CJS_CONDITIONS] : [])] : [CJS_CONDITIONS];
+  return typescript && tsSyntax ? [...runtime, tsConditions] : runtime;
 }
 
 function resolvePackageSubpath(pkg, subpath, { includeNodeModulesBase = true, conditionSets = [CJS_CONDITIONS], isTypeContext = false } = {}) {

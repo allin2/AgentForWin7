@@ -338,6 +338,7 @@ try {
       './product/private': null,
       './product/private.cjs': null,
       './public': './product/private.cjs',
+      './req': { module: './jest.config.js', import: './jest.config.js', require: './product/private.cjs' },
       './feature/*.cjs': null,
       './feature/*': './product/*.cjs',
       './raw/*': './*/product/a.cjs',
@@ -366,6 +367,8 @@ try {
     ["require('../../../node_modules/@win7-agent/shell/product/private.cjs');\n", testTs, 'reverse-layer src/runner/tests/x.test.ts:1 -> src/shell/product/private.cjs'],
     ["import type { X } from '@win7-agent/shell/product/private';\nexport type Z = X;\n", 'src/runner/src/x.mts', 'production-isolation src/runner/src/x.mts:1 -> src/shell/product/private.d.ts'],
     ["import type { Y } from '@win7-agent/shell';\nexport type Z = Y;\n", testTs, 'reverse-layer src/runner/tests/x.test.ts:1 -> src/shell/product/private.d.cts'],
+    ["export const r = import('@win7-agent/shell/req');\n", testTs, 'reverse-layer src/runner/tests/x.test.ts:1 -> src/shell/product/private.cjs'],
+    ["import { createRequire } from 'module';\ncreateRequire(import.meta.url);\nrequire('@win7-agent/shell/req');\n", 'src/runner/tests/x.mjs', 'reverse-layer src/runner/tests/x.mjs:3 -> src/shell/product/private.cjs'],
   ]) {
     const blocked = verify(source, file);
     rmSync(join(fixture, file));
