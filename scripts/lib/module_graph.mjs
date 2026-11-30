@@ -29,18 +29,12 @@ export const BUILD_ORDER = Object.freeze(['workspace', 'state', 'runner', 'git-a
 export const COMPOSITION_ROOT = 'src/shell/product';
 
 /**
- * Existing edges from lower-module tests into the shell composition root, as
- * `<source file> -> <target without extension>`. Frozen baseline (ledger G-09): removing an edge is
- * welcome, any other edge fails the guard, and scripts/test_module_graph.mjs fails if an edge is added
- * here beyond the R1 freeze.
+ * Edges from lower-module tests into the shell composition root, as
+ * `<source file> -> <target without extension>`. Empty since R2 G-09 moved the last five such tests into
+ * src/shell/tests (ledger G-09): every lower-module test reference to the composition root now fails the
+ * guard, and scripts/test_module_graph.mjs fails if an edge is added here.
  */
-export const REVERSE_TEST_DEPENDENCY_BASELINE = Object.freeze([
-  'src/gateway/tests/a9-05-journeys.test.ts -> src/shell/product/a9-agent-runtime',
-  'src/state/tests/a9-66-history-scope-and-keyset.test.ts -> src/shell/product/a9-history',
-  'src/state/tests/a9-66-history-search-async.test.ts -> src/shell/product/a9-history',
-  'src/state/tests/a9-66-provider-context-async.test.ts -> src/shell/product/a9-agent-runtime',
-  'src/state/tests/a9-history-search.test.ts -> src/shell/product/a9-history',
-]);
+export const REVERSE_TEST_DEPENDENCY_BASELINE = Object.freeze([]);
 
 export function buildClosure(selected, dependencies = MODULE_DEPENDENCIES) {
   const closure = new Set(selected);

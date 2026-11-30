@@ -139,6 +139,9 @@ for (const module of ['state', 'shell']) {
   assert.equal(broken.exitCode, 1);
   assert.ok(broken.calls.every(({ args }) => args[0] !== 'test'));
 }
+const gatewayWithoutSqlite = run({ nativeBroken: true, args: ['--module', 'gateway'] });
+assert.equal(gatewayWithoutSqlite.exitCode, 0);
+assert.deepEqual(gatewayWithoutSqlite.calls.filter(({ args }) => args[0] === 'test').map(({ name }) => name), ['gateway']);
 assert.equal(run({ nativeBroken: true, args: ['--module', 'runner'] }).exitCode, 0);
 assert.equal(run({ nativeBroken: true, quick: true }).exitCode, 0);
 for (const args of [['--module', 'unknown'], ['--test-file', 'tests/x.test.ts'], ['--module', 'core', '--test-file', '../x.test.ts'], ['--unknown']]) {

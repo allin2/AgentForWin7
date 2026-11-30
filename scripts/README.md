@@ -6,7 +6,7 @@
 ## 本地构建与验证
 
 要求现有各模块依赖可用。开发机 Node 以 `.nvmrc` 为准（20.17.0，先 `nvm use`）；产品随包 Electron 22 / Node 16.17.1，开发机通过不代表 Win7 通过。
-根目录 better-sqlite3 按该 Node ABI 编译；其他 Node 下入口在测试前停止并提示，不再产生与改动无关的 SQLite 失败。
+根目录 better-sqlite3 按该 Node ABI 编译。运行 State 或 Shell 测试前检查该原生模块能否加载。
 
 ```sh
 # 最窄有效反馈：模块名 + 模块内真实测试路径。先构建依赖闭包，再测当前输出。
@@ -52,8 +52,8 @@ node scripts/test_audit_tool_tokens.mjs
 带标签模板的非法转义不报错，`String.raw` 等标签另按原始文本检查。行号按 LF、CRLF、孤立 CR 计算。
 `import`、`export … from`、`import x = require()`、`import('…')` 类型、`import()`、`require()`、`require.resolve()` 的说明符记为 `module`，其他相对路径字面量记为 `path`，两类都检查。历轮反例见 `test_module_graph.mjs`。
 `\` 视为分隔符，`./`、`..` 按 POSIX 折叠后，判断是否落入兄弟 `src/<模块>/`。
-扫描执行三条规则。各包 `src/` 不引用兄弟模块。引用兄弟 `dist` 时，被引用模块必须在当前模块的构建闭包内。下层模块测试引用 `src/shell/product` 时，`<源文件> -> <目标>` 这条边必须列于冻结基线，目标不含扩展名。
-新增依赖先改 `MODULE_DEPENDENCIES`。基线只减不增：`test_module_graph.mjs` 保存 R1 冻结的 5 条边，新增条目即失败。该检查不在构建守卫内，默认 CI 的 docs job 先执行 `npm ci --prefix src/runner --ignore-scripts`，再通过 `npm run verify:tools` 执行。引用消失后须删除对应边。运行期拼接的路径不在扫描范围内。
+扫描执行三条规则。各包 `src/` 不引用兄弟模块。引用兄弟 `dist` 时，被引用模块必须在当前模块的构建闭包内。下层模块测试不能引用 `src/shell/product`。
+新增依赖先改 `MODULE_DEPENDENCIES`。反向基线自 R2 G-09 起为空：下层测试需要组合根时，放入 `src/shell/tests`；`test_module_graph.mjs` 要求基线保持为空，新增条目即失败。该检查不在构建守卫内，默认 CI 的 docs job 先执行 `npm ci --prefix src/runner --ignore-scripts`，再通过 `npm run verify:tools` 执行。运行期拼接的路径不在扫描范围内。
 每次从源码构建所选消费者的依赖闭包；拒绝未知模块、缺失测试文件和编译失败，Jest 无测试仍非零退出。
 每步输出真实命令、退出码和耗时；`[verify-timing]` 区分构建与测试。无需为小改动运行全部模块。
 现有各包 `lint` 为 `tsc --noEmit`，构建已执行同类类型检查，因此不重复编译；Shell lint 还检查 JS 入口，保留。

@@ -64,7 +64,7 @@ if (!baseUrl || !model || !apiKey) {
     REAL_PROVIDER_SMOKE: 'NOT_PERFORMED',
     reason: 'missing A9_REAL_PROVIDER_BASE_URL / A9_REAL_PROVIDER_MODEL / A9_REAL_PROVIDER_API_KEY',
     real_model_j1_to_j3: 'NOT_PERFORMED',
-    note: '未提供专用凭据时不访问公网；不读取 ZCode/GLM 自身凭据。fixture J1~J5 证据见 a9-05-journeys.test.ts。',
+    note: '未提供专用凭据时不访问公网；不读取 ZCode/GLM 自身凭据。fixture J1～J4 见 Gateway 的 a9-05-journeys.test.ts。J5 见 Shell 的 a9-05-j5-runtime-recovery.test.ts。',
   };
   writeReport(report);
   console.log(JSON.stringify(report, null, 2));

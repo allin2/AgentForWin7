@@ -27,25 +27,17 @@ assert.deepEqual([...buildClosure(['git-adapter'])].sort(), ['git-adapter', 'run
 assert.deepEqual([...buildClosure(['gateway'])].sort(), ['core', 'gateway', 'git-adapter', 'runner', 'state', 'workspace']);
 console.log('PASS: module graph is complete, ordered and closes transitively');
 
-// R1 freeze of the reverse-layer baseline, kept independently of module_graph.mjs. The live
-// baseline may only shrink (G-09 removes edges); an edge added there fails here.
-const R1_FROZEN_REVERSE_EDGES = [
-  'src/gateway/tests/a9-05-journeys.test.ts -> src/shell/product/a9-agent-runtime',
-  'src/state/tests/a9-66-history-scope-and-keyset.test.ts -> src/shell/product/a9-history',
-  'src/state/tests/a9-66-history-search-async.test.ts -> src/shell/product/a9-history',
-  'src/state/tests/a9-66-provider-context-async.test.ts -> src/shell/product/a9-agent-runtime',
-  'src/state/tests/a9-history-search.test.ts -> src/shell/product/a9-history',
-];
-assert.equal(new Set(REVERSE_TEST_DEPENDENCY_BASELINE).size, REVERSE_TEST_DEPENDENCY_BASELINE.length, 'duplicate baseline edge');
-for (const edge of REVERSE_TEST_DEPENDENCY_BASELINE) {
-  assert.ok(R1_FROZEN_REVERSE_EDGES.includes(edge), `baseline edge not in the R1 freeze (only removals are allowed): ${edge}`);
-}
+// The reverse-layer baseline was frozen at five edges in R1 and emptied in R2 (G-09 moved those tests
+// into src/shell/tests). It stays empty: a lower-module test that needs the composition root belongs in
+// src/shell/tests, so any edge added to module_graph.mjs fails here even when the build guard accepts it.
+assert.deepEqual([...REVERSE_TEST_DEPENDENCY_BASELINE], [],
+  'reverse-layer baseline must stay empty (R2 G-09); move the test into src/shell/tests instead');
 
 // The current tree has no violation and its reverse-layer baseline is exact.
 const current = scanModuleDependencies(repositoryRoot);
 assert.deepEqual(current.violations, []);
 assert.deepEqual(current.staleBaseline, []);
-console.log('PASS: repository tree has no dependency-direction violation; reverse-layer baseline is exact and within the R1 freeze');
+console.log('PASS: repository tree has no dependency-direction violation; reverse-layer baseline is empty (R2 G-09)');
 
 // Literals: comments are skipped; strings, templates and regex literals keep their slashes.
 const lexed = extractPathLiterals([

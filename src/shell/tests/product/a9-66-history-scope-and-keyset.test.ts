@@ -4,8 +4,8 @@ import * as os from 'os';
 import * as path from 'path';
 import * as assert from 'assert/strict';
 import Database from 'better-sqlite3';
-import { A9PersistenceManager } from '../src';
-const { visibleHistoryText } = require('../../shell/product/a9-history');
+import { A9PersistenceManager } from '../../../state/dist';
+const { visibleHistoryText } = require('../../product/a9-history');
 
 type Projector = (payload: string, type: string) => string;
 type Fixture = {

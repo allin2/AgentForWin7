@@ -69,7 +69,7 @@ const platformExcluded = caseSensitiveFileSystem
   ? { workspace: ['normalizes Windows separators and rejects case-folded duplicates and sensitive paths'] }
   : {};
 // SQLite tests load the root better-sqlite3 build; another Node ABI fails them for reasons unrelated to the change.
-const sqliteConsumers = ['gateway', 'state', 'shell'];
+const sqliteConsumers = ['state', 'shell'];
 
 let failures = 0;
 
