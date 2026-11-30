@@ -24,7 +24,7 @@ describe('A8-03 Review staging', () => {
     fs.rmSync(stagingRoot, { recursive: true, force: true });
   });
 
-  function session(overrides: { proposals: readonly ReviewProposal[]; knownSecrets?: readonly string[] }, failureInjector?: ReviewStagingOptions['failureInjector']): ReviewStagingSession {
+  function session(overrides: Pick<ReviewStagingOptions, 'proposals' | 'knownSecrets' | 'maxDiffBytes'>, failureInjector?: ReviewStagingOptions['failureInjector']): ReviewStagingSession {
     const base: ReviewStagingOptions = {
       workspaceRoot,
       workspaceId: 'workspace-1',
@@ -35,6 +35,7 @@ describe('A8-03 Review staging', () => {
       idFactory: (kind) => `${kind}-fixed`,
       failureInjector,
       proposals: overrides.proposals,
+      maxDiffBytes: overrides.maxDiffBytes,
     };
     if (overrides.knownSecrets) base.knownSecrets = overrides.knownSecrets;
     return createReviewStagingSession(base);
@@ -72,6 +73,26 @@ describe('A8-03 Review staging', () => {
       if (item.beforeBlobRef) expect(fs.existsSync(path.join(stagingRoot, 'blobs', item.beforeBlobRef.slice(0, 2), item.beforeBlobRef))).toBe(true);
       if (item.afterBlobRef) expect(fs.existsSync(path.join(stagingRoot, 'blobs', item.afterBlobRef.slice(0, 2), item.afterBlobRef))).toBe(true);
     }
+  });
+
+  it('keeps the exact bounded text preview and digest used by Review bindings', () => {
+    write('note.txt', Buffer.from('旧'.repeat(200), 'utf8'));
+    const review = session({
+      proposals: [{ relativePath: 'note.txt', operation: 'MODIFY', afterContent: Buffer.from('新'.repeat(200), 'utf8') }],
+      maxDiffBytes: 256,
+    });
+
+    expect(review.review.files[0].diff).toMatchObject({
+      encoding: 'utf-8',
+      startLine: 1,
+      removedLineCount: 1,
+      addedLineCount: 1,
+      truncated: true,
+      unifiedDiff: '@@ -1,1 +1,1 @@\n-' + '旧'.repeat(24)
+        + '\n[diff preview truncated; narrow the review or inspect the target range]\n'
+        + '新'.repeat(30),
+      diffSha256: '66a10fce08fa678f8b093d4426302c925e41db33784554cc19793b5155a0d909',
+    });
   });
 
   it('keeps Review hashes and file ordering stable when proposal input order changes', () => {

@@ -86,6 +86,27 @@ export function buildContentDiffPreview(
     };
   }
 
+  return {
+    schemaVersion: '1.0',
+    encoding: 'utf-8',
+    beforeSha256: digest(before),
+    afterSha256: digest(after),
+    ...renderTextDiffPreview(
+      beforeText,
+      afterText,
+      maxPreviewBytes,
+      '\n[diff preview truncated; narrow the edit or inspect the target range]\n',
+    ),
+  };
+}
+
+/** Render already-decoded text for workspace previews. Callers own decoding and metadata. */
+export function renderTextDiffPreview(
+  beforeText: string,
+  afterText: string,
+  maxPreviewBytes: number,
+  truncationNotice: string,
+): Pick<ContentDiffPreview, 'startLine' | 'removedLineCount' | 'addedLineCount' | 'unifiedDiff' | 'truncated'> {
   const beforeLines = lines(beforeText);
   const afterLines = lines(afterText);
   let prefix = 0;
@@ -117,12 +138,8 @@ export function buildContentDiffPreview(
     ...added.map((line) => `+${line}`),
     ...contextAfter.map((line) => ` ${line}`),
   ].join('\n');
-  const capped = capUtf8(rendered, maxPreviewBytes);
+  const capped = capUtf8(rendered, maxPreviewBytes, truncationNotice);
   return {
-    schemaVersion: '1.0',
-    encoding: 'utf-8',
-    beforeSha256: digest(before),
-    afterSha256: digest(after),
     startLine: prefix + 1,
     removedLineCount: removed.length,
     addedLineCount: added.length,
@@ -155,10 +172,10 @@ function digest(value: Buffer | null): string | null {
     : crypto.createHash('sha256').update(value).digest('hex');
 }
 
-function capUtf8(value: string, maxBytes: number): { text: string; truncated: boolean } {
+function capUtf8(value: string, maxBytes: number, truncationNotice: string): { text: string; truncated: boolean } {
   const bytes = Buffer.from(value, 'utf8');
   if (bytes.length <= maxBytes) return { text: value, truncated: false };
-  const notice = Buffer.from('\n[diff preview truncated; narrow the edit or inspect the target range]\n', 'utf8');
+  const notice = Buffer.from(truncationNotice, 'utf8');
   const available = Math.max(0, maxBytes - notice.length);
   const head = Math.floor(available / 2);
   const tail = available - head;

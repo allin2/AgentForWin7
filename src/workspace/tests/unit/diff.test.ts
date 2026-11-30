@@ -58,7 +58,11 @@ describe('content diff preview', () => {
       256,
     );
     expect(preview.truncated).toBe(true);
-    expect(preview.unifiedDiff).not.toContain('\uFFFD');
+    expect(preview.unifiedDiff).toBe(
+      '@@ -1,1 +1,1 @@\n-' + '旧'.repeat(25)
+      + '\n[diff preview truncated; narrow the edit or inspect the target range]\n'
+      + '新'.repeat(31),
+    );
     expect(Buffer.byteLength(preview.unifiedDiff, 'utf8')).toBeLessThanOrEqual(256);
   });
 });

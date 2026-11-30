@@ -11,6 +11,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { renderTextDiffPreview } from './diff';
 import { decodeBuffer, detectEncoding } from './encoding';
 import { validatePath } from './safety';
 import { WorkspaceError } from './types';
@@ -991,21 +992,15 @@ function buildReviewDiff(before: Buffer | null, after: Buffer | null, maxBytes: 
     const unifiedDiff = '[binary or ambiguous content; byte hashes are shown and write acceptance is disabled]';
     return { schemaVersion: 1, encoding: 'binary', beforeSha256: beforeHash, afterSha256: afterHash, startLine: 1, removedLineCount: 0, addedLineCount: 0, unifiedDiff, truncated: false, diffSha256: sha256(unifiedDiff) };
   }
-  const beforeLines = splitLines(beforeText);
-  const afterLines = splitLines(afterText);
-  let prefix = 0;
-  while (prefix < beforeLines.length && prefix < afterLines.length && beforeLines[prefix] === afterLines[prefix]) prefix += 1;
-  let suffix = 0;
-  while (suffix < beforeLines.length - prefix && suffix < afterLines.length - prefix && beforeLines[beforeLines.length - 1 - suffix] === afterLines[afterLines.length - 1 - suffix]) suffix += 1;
-  const removed = beforeLines.slice(prefix, beforeLines.length - suffix);
-  const added = afterLines.slice(prefix, afterLines.length - suffix);
-  const contextBefore = beforeLines.slice(Math.max(0, prefix - 3), prefix);
-  const contextAfter = afterLines.slice(afterLines.length - suffix, afterLines.length - suffix + 3);
-  const raw = [`@@ -${prefix + 1},${removed.length} +${prefix + 1},${added.length} @@`, ...contextBefore.map((line) => ` ${line}`), ...removed.map((line) => `-${line}`), ...added.map((line) => `+${line}`), ...contextAfter.map((line) => ` ${line}`)].join('\n');
-  const capped = capUtf8(raw, maxBytes);
+  const preview = renderTextDiffPreview(
+    beforeText,
+    afterText,
+    maxBytes,
+    '\n[diff preview truncated; narrow the review or inspect the target range]\n',
+  );
   const encoding: ReviewEncoding = beforeInfo.encoding === afterInfo.encoding ? beforeInfo.encoding : 'binary';
-  const text = encoding === 'binary' ? '[text encoding changed; inspect explicit before/after metadata and byte hashes]' : capped.text;
-  return { schemaVersion: 1, encoding, beforeSha256: beforeHash, afterSha256: afterHash, startLine: prefix + 1, removedLineCount: removed.length, addedLineCount: added.length, unifiedDiff: text, truncated: capped.truncated, diffSha256: sha256(text) };
+  const unifiedDiff = encoding === 'binary' ? '[text encoding changed; inspect explicit before/after metadata and byte hashes]' : preview.unifiedDiff;
+  return { schemaVersion: 1, encoding, beforeSha256: beforeHash, afterSha256: afterHash, ...preview, unifiedDiff, diffSha256: sha256(unifiedDiff) };
 }
 
 function decodeReviewText(value: Buffer | null, encoding: ReviewEncoding): string | undefined {
@@ -1013,8 +1008,6 @@ function decodeReviewText(value: Buffer | null, encoding: ReviewEncoding): strin
   if (encoding === 'binary') return undefined;
   return decodeBuffer(value, encoding);
 }
-
-function splitLines(value: string): string[] { return value.length === 0 ? [] : value.split(/\r\n|\n|\r/); }
 
 function detectEol(value: string): ReviewEol {
   const crlf = (value.match(/\r\n/g) ?? []).length;
@@ -1024,20 +1017,6 @@ function detectEol(value: string): ReviewEol {
   if (styles === 0) return 'none';
   if (styles > 1) return 'mixed';
   return crlf > 0 ? 'crlf' : lf > 0 ? 'lf' : 'cr';
-}
-
-function capUtf8(value: string, maxBytes: number): { text: string; truncated: boolean } {
-  const bytes = Buffer.from(value, 'utf8');
-  if (bytes.length <= maxBytes) return { text: value, truncated: false };
-  const notice = Buffer.from('\n[diff preview truncated; narrow the review or inspect the target range]\n', 'utf8');
-  const available = Math.max(0, maxBytes - notice.length);
-  const head = Math.floor(available / 2);
-  const tail = available - head;
-  let headEnd = head;
-  while (headEnd > 0 && (bytes[headEnd] & 0xc0) === 0x80) headEnd -= 1;
-  let tailStart = bytes.length - tail;
-  while (tailStart < bytes.length && (bytes[tailStart] & 0xc0) === 0x80) tailStart += 1;
-  return { text: Buffer.concat([bytes.subarray(0, headEnd), notice, bytes.subarray(tailStart)]).toString('utf8'), truncated: true };
 }
 
 function hashWorkspaceBase(files: readonly ReviewFileItemV1[]): string {
