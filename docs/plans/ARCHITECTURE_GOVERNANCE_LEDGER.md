@@ -1096,16 +1096,17 @@ Win10、Win7 实机、真实 Electron 启动、托管 CI 与正式门 A/B 为 `N
 背景：合流后 `main`（`4b38cfc1…`，GitHub Actions [CI #20](https://github.com/allin2/win7-coding-agent-staging/actions/runs/46397983337)）及 `staging/main`（R3 合入点 `1715ef35…` [CI #21](https://github.com/allin2/win7-coding-agent-staging/actions/runs/46422412004)、A9-79 合入点 `272049c6…` [CI #22](https://github.com/allin2/win7-coding-agent-staging/actions/runs/46424615450)）上，Ubuntu 与 macOS 均 `PASS`；Windows Server 2022 均退出 `1`，三轮共同失败点为 `a9-office-kernel.test.ts:103`（CI #20 在 `Workspace` 另有 1 项 `F-011` 目录移动 30 秒超时，#21/#22 上 `F-011` 通过）。
 随后按负责人指令由 GPT-6.2 Sol（`max`）独立核查 `/goal` 完结状态（参考 `main` 与 `staging/main`），裁定 `NOT_COMPLETED_ACTION_REQUIRED`：除上述 Windows CI 阻断外，确认 `module_graph.mjs` 存在大小写目录变体与 npm 工作区别名（`@win7-agent/*`）两条 P2 漏检，`.github/workflows/ci.yml:37` 残留已删除基线的注释，以及 J5 尾部 SQLite 未关闭和 `a9-66` 历史搜索夹具的 5 秒计时超时隐患。
 
-### 9.1 修复内容与单次分段观测（`5f01f76b`）
+### 9.1 修复内容与单次分段观测（`5f01f76b` / `28fd0230` / `7488ad3a`）
 
 1. **Office 内核 Windows 缺失检查夹具（`src/workspace/tests/unit/a9-office-kernel.test.ts`）**：
    `fs.lstatSync(path.join(file, 'child'))` 在 POSIX 返回 `ENOTDIR`，而在 Windows NTFS 映射为 `ENOENT` 并被 `assertAbsent` 吸收。改为在 `win32` 断言 `assertAbsent` 对该子路径不抛错、非 `win32` 保留 `ENOTDIR` 断言；`ENOTDIR`/`EACCES` 原样传播继续由下方跨平台 `lstatFailure` 注入用例验证。
 2. **模块依赖守卫与 CI 注释（`scripts/lib/module_graph.mjs`、`scripts/test_module_graph.mjs`、`scripts/test_verify_integration.mjs`、`scripts/README.md`、`.github/workflows/ci.yml`）**：
    - 目录层级与 `node_modules`/`dist`/`.git`/`COMPOSITION_ROOT`/`src/<m>/src/` 判定改用大小写不敏感匹配；
-   - 解析 `src/<m>/package.json`（`name`/`main`/`module`/`types`/`typings`/`exports` 及缺省 `@win7-agent/<模块>`）工作区别名，对 `module` 说明符和相对 `node_modules/<包名>` 路径同时按 `src/<模块>` 与 `node_modules/<包名>` 两个起点归一化子路径，非 `module` 普通字符串字面量与同包前缀不误报；
-   - `test_module_graph.mjs` 与 `test_verify_integration.mjs` 新增大小写变体、`exports`、括号/`require['resolve']`/`String.raw` 形态、`node_modules` 相对跳转与 `@win7-agent/*` 红绿对照及真实构建拦截验证；移除 `.github/workflows/ci.yml:37` 中过时的 R1 冻结基线注释。
+   - AST 说明符判定穿透圆括号、`as` / `satisfies` / `<T>` 类型断言与非空断言 `!`，覆盖 `require` / `require.resolve` / `module.require` / `module['require']` / 可选链与 `String.raw` 实参，并对 `String.raw` 标签模板仅解析 `raw` 原文而不重复解析 cooked 文本，同时放行普通字符串与非 `String.raw` 标签模板；
+   - 解析 `src/<m>/package.json`（`name`/`main`/`module`/`types`/`typings`/`exports` 及缺省 `@win7-agent/<模块>`）工作区别名：`exports` 存在时按 Node 区分大小写精确键、`null` 屏蔽与最长前缀通配符优先级解析（`null` 不回退到原始子路径），裸包同时检查 `types`/`typings`，显式相对目录引用按 `main`/`types`/`typings` 展开；相对 `node_modules/<包名>` 路径支持工作区链接后多段 `..` 跳转并同步归一化为 `src/<模块>`，迭代展开嵌套 `exports` 以避免深层栈溢出；
+   - `test_module_graph.mjs` 与 `test_verify_integration.mjs` 新增对应正反例与真实构建前置拦截验证；移除 `.github/workflows/ci.yml:37` 中过时的 R1 冻结基线注释。
 3. **Shell 历史搜索夹具计时定位与 J5 SQLite 句柄清理**：
-   - 在 `src/shell/tests/product/a9-66-history-search-async.test.ts` 分别计量 `setupMs`、`legacyMs` 与协作搜索 `ms`（仅作为新加观测，历史上已记录的 5 秒首败当次无分段数据，其原因仍为 `UNKNOWN`）：Linux 单次无竞争实测分别为 `setupMs=221 / legacyMs=2201 / ms=292` 与 `setupMs=197 / legacyMs=2137 / ms=276`，独立复审并行负载期间单次观测为 `1200 / 16407 / 1808 ms`。新观测表明 `searchRetainedHistoryAsync` 快于旧单语句 `legacy` 路径，5 秒超时源自单测串联运行 `setup(1500)` + `legacy` + `cooperative` 对负载敏感。保留全部行为与分页/ticks 断言，显式设 Jest 超时为 `30_000` ms。
+   - 在 `src/shell/tests/product/a9-66-history-search-async.test.ts` 分别计量 `setupMs`、`legacyMs` 与协作搜索 `ms`：在 `5f01f76b` 上，Linux 单次无竞争实测分别为 `setupMs=221 / legacyMs=2201 / ms=292` 与 `setupMs=197 / legacyMs=2137 / ms=276`，第一轮独立复审并行负载期间单次观测为 `1200 / 16407 / 1808 ms`。新增观测表明所测样品中 `searchRetainedHistoryAsync` 均快于旧单语句 `legacy` 路径，且并行负载下本夹具串联执行的总耗时可超过 Jest 默认 `5000` ms 时限；该实测只反映新加观测下的负载敏感性，历史上已记录的 5 秒首败无当次分段耗时数据，其历史触发原因仍记为 `UNKNOWN`。保留全部行为与分页/ticks 断言，显式设 Jest 超时为 `30_000` ms。
    - 在 `src/shell/tests/product/a9-05-j5-runtime-recovery.test.ts` 的 `finally` 关闭末尾 `A9PersistenceManager` 打开的 `db` 句柄。
 
 ### 9.2 轮次记录与验证证据（开发机 Linux，Node `20.17.0`）
@@ -1114,14 +1115,25 @@ Win10、Win7 实机、真实 Electron 启动、托管 CI 与正式门 A/B 为 `N
    - `npm run docs:check` 退出 `0`（439 文件、102 任务书）；`npm run verify:tools` `PASS`（25.0 秒）。
    - `npm run test:local` 首跑 `FAIL`：6/7 模块通过（`gateway` 363/363、`workspace` 735 通过 / 2 跳过、`state` 692/692、`core` 1000/1000、`git-adapter` 106/106、`shell` 2337 通过 / 12 跳过），`runner` 299/300 通过并触发既有待决策项 **D-02**（`trusted-shell-runner-contract.test.ts:309`，`stdout: "line 0\nline 1\n"` 缺 `[Output truncated`）。随后定向重跑 `trusted-shell-runner-contract.test.ts` 与全套 `runner`（300/300）、`a9-19-baseline-yield.test.ts`（3/3）、`a9-batch2-contract.test.ts`（729/729）均 `PASS`；`npm run verify:release` `PASS`（439 项：423 通过、0 失败、16 已分类 `NOT_PERFORMED`，1634.6 秒）。
    - GPT-6.2 Sol（`max`）第一轮独立只读复审 `5f01f76b` 结论为 `FAIL`（P0=0、P1=0、P2=5）：`P2-1`（`test_module_graph.mjs` `SRC`/`src` 同目录共享风险）、`P2-2`（括号、`require['resolve']` 与 `String.raw` 实参漏检）、`P2-3`（`package.json` `main` 误报 `src/shell/dist` 与 `exports` 漏检）、`P2-4`（`@win7-agent/shell/../../../src/...` 按工作区链接起点未归一化）、`P2-5`（台账缺少绑定提交与历史 CI 精确记录）。
-2. **R4-fix1 代码提交（`28fd0230088e942b5adec5e573024ae291baa24f`，关闭 `P2-1`～`P2-4`）**：
-   - `npm run verify:tools`：`PASS`（28.8 秒，4 入口，覆盖大小写目录分测、`main`/`exports` 解析、括号/`require['resolve']`/`String.raw` 与工作区相对跳转）。
-   - 全量 `npm test`（无 `--daily`）：`gateway` 363/363、`state` 692/692、`core` 1000/1000、`runner` 300/300（`PASS`）、`git-adapter` 106/106、`shell` 2349/2349（含 12 项 Batch2 慢例）；`workspace` 738 通过 / 1 跳过（`a9-19-baseline-yield` 3/3 通过），仅 1 项在 Linux 大小写敏感文件系统上预期失败（`normalizes Windows separators...`，已按规则由 `--daily` 过滤）。
-   - `npm run test:local`（`--daily`）：6/7 模块通过（`gateway` 363/363、`workspace` 735 通过 / 2 跳过、`state` 692/692、`core` 1000/1000、`git-adapter` 106/106、`shell` 2337 通过 / 12 跳过），`runner` 299/300 通过并再次触发既有 **D-02**（单块 3490 字节越过 `maxOutputBytes * 4` 致 `stdout: ""`）。随后单独定向复跑 `--module runner --test-file tests/trusted-shell-runner-contract.test.ts` 为 `PASS`。
-   - `npm run verify:release`：`PASS`（439 项：423 通过、0 失败、16 已分类 `NOT_PERFORMED`，1558.8 秒）。
-3. **本台账收尾提交（关闭 `P2-5`，`git diff 28fd0230..HEAD -- . ':!docs/'` 为空）**：
-   - 代码与脚本测试直接继承自 `28fd0230088e942b5adec5e573024ae291baa24f`；`npm run docs:check` 与 `npm run verify:tools`、`git diff --check` 在当前提交实跑通过。
-   - **未执行范围（`NOT_PERFORMED`）**：新修复在 GitHub 托管 Windows CI 重跑、`npm run test:local` 在 Linux 上尚待重跑的 Win10/Win7 实机、Electron 22 真实启动与正式门 A/B，以及新提交的本轮 GPT-6.2 Sol Max 复审结论（待提交后派送）。
+2. **R4-fix1（代码 `28fd0230088e942b5adec5e573024ae291baa24f`、台账 `c9b0de0f3b7649d545cf00f877eb0e62ae2b39ba`）**：
+   - `28fd0230`：`npm run verify:tools` `PASS`（28.8 秒）；全量 `npm test`（无 `--daily`）6/7 通过（含 `runner` 300/300、`shell` 2349/2349、`workspace` 738 通过 / 1 跳过即 `a9-19-baseline-yield` 3/3，1 项 Linux 大小写敏感预期失败）；`npm run test:local` 首跑 6/7 通过、`runner` 299/300 再次触发既有 **D-02**（单块 3490 字节越过 `maxOutputBytes * 4` 致 `stdout: ""`），单独定向复跑 `trusted-shell-runner-contract.test.ts` `PASS`；`npm run verify:release` `PASS`（439 项：423 通过、0 失败、16 已分类 `NOT_PERFORMED`，1558.8 秒）。
+   - `c9b0de0f`：`npm run docs:check`（439 文件、102 任务书）`PASS`、`npm run verify:tools`（27.0 秒）`PASS`、`ENCODING_OK files=11`；`npm run test:local`（`--daily`）6/7 模块通过（含 `runner` 300/300 `PASS`），`shell` 出现 1 项偶发失败（`tests/product/a9-product-contract.test.ts:561`，`A9_CHECKPOINT_NOT_FOUND`），随后单独定向重跑 `tests/product/a9-product-contract.test.ts` 通过（`36/36`，5.022 秒）。
+   - GPT-6.2 Sol（`max`）第二轮独立只读复审 `c9b0de0f` 结论为 `FAIL`（P0=0、P1=0、P2=4）：第一轮 `P2-1` 已关闭；新报 4 项 P2 为 AST TS 断言/`!` 与 `module.require` 漏检、`exports` `null`/大小写精确键与目录 `main`/`types` 语义、`../../../node_modules/@win7-agent/shell/../../src/state/dist` 逃逸漏检，以及台账 §9.1 `5 秒超时源自...` 口径自相矛盾与 §9.2 `NOT_PERFORMED` 分项清晰度问题。
+3. **R4-fix2 代码提交（`7488ad3a1a587a5278186144bbf32c11c7934fc2`，关闭第二轮全部代码 P2）**：
+   - `npm run verify:tools`：`PASS`（28.910 秒，4 个工具验证入口，实跑 TS 包装、`module.require`、`String.raw` 原文限定、`exports` `null`/大小写精确键/通配符/`types`、目录入口 `main`/`types` 与多段 `node_modules` 跳转单元及真实构建前置拦截）。
+   - `npm run test:local`（`--daily`）：`PASS`（7/7 模块首跑全部通过，总耗时 392.792 秒：`gateway` 363/363、`workspace` 735 通过 / 2 跳过（共 737）、`state` 692/692、`core` 1000/1000、`runner` 300/300、`git-adapter` 106/106、`shell` 2337 通过 / 12 跳过（共 2349））。
+   - `--daily` 排除项补充：`--module workspace --test-file tests/unit/a9-19-baseline-yield.test.ts`（`3/3` 通过，测试 9.307 秒 / 总 20.735 秒）与 `--module shell --test-file tests/product/a9-batch2-contract.test.ts`（`729/729` 通过，258.493 秒）均 `PASS`。
+   - `npm run verify:release`：`PASS`（439 项：423 通过、0 失败、16 跳过并按规则分类为 `NOT_PERFORMED`，1630.819 秒）。
+4. **本台账收尾提交（纯文档关闭第二轮台账 P2，`git diff 7488ad3a..HEAD -- . ':!docs/'` 为空）**：
+   - 代码与上述全量验证结果直接继承自 `7488ad3a1a587a5278186144bbf32c11c7934fc2`（本提交落盘后在当前提交上实跑 `docs:check`、`verify:tools`、`npm run build`、`npm run test:local` 与编码/空白检查）。
+   - **未执行范围明细（逐项均为 `NOT_PERFORMED`）**：
+     - GitHub 托管 Windows Server 2022 CI 对当前本地修复的重新运行：`NOT_PERFORMED`（未合入 `main` 且未推送 `staging/main`）。
+     - Windows 10 目标机验收：`NOT_PERFORMED`。
+     - Windows 7 SP1 x64 实机验收：`NOT_PERFORMED`。
+     - Electron 22 真实启动与桌面 UI/GUI 验收：`NOT_PERFORMED`。
+     - 正式 Alpha / RC 门 A 与门 B 签发：`NOT_PERFORMED`。
+     - `npm run verify:release` 中 16 项因历史候选 ZIP / Windows PowerShell 5.1 宿主 / `A9_WIN10_ARCHIVE_ROOT` 历史归档不可用而跳过的用例：`NOT_PERFORMED`。
+     - 本台账提交上的新一轮 GPT-6.2 Sol（`max`）独立只读复审：将于本提交完成后派送，待外部复审回传裁决（不提前宣称通过）。
 
 ### 9.3 停批与待负责人决策
 
