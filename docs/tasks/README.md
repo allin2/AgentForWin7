@@ -7,6 +7,13 @@
 历史合同保留原状态与未关闭义务；不构成当前实施授权，也不改判原候选。
 任务书路径保持稳定，不通过移动文件表达生命周期。
 
+架构治理 R2（负责人 `/goal` 任务规范，2026-11-30 UTC）为 `APPROVED_FOR_IMPLEMENTATION`。
+实际分支 `gov/arch-governance-r2`，基线 `4b38cfc1…`（`main`）。范围与 R1 相同：保持业务行为的内部重构、调用方迁移、旧实现删除与适度防回归约束，最多 5 个批次。
+不改产品行为、Schema IPC、SQLite Schema、对外错误码、权限与安全语义、依赖与技术栈；超出范围的事项与疑似缺陷只写入台账的待决策提案。
+必要验证为受影响模块构建与日常回归、新增约束的反例测试、改脚本时的 `npm run verify:tools`，以及 `npm run docs:check`。
+每批由未参与实现的独立审核只读复核。
+仅授权本地提交。合并 `main`、推送、Win7 实机、正式门 A/B 与发布不在范围内。R2 已完成两批本地交付并停批。见[架构治理统一台账](../plans/ARCHITECTURE_GOVERNANCE_LEDGER.md#7-r2-治理批次)。
+
 架构治理 R1（协调者转达负责人 `/goal` 任务规范，2026-11-29 UTC）为 `APPROVED_FOR_IMPLEMENTATION`。
 实际分支 `gov/arch-governance-r1`，基线 `0dea4bbc…`（`main`）；第一轮独立复审（`FAIL`，P1=1、P2=4）的修复在 `gov/arch-governance-r1-fix1`，自 `db530d72…` 派生；第二轮独立复审（`FAIL`，P1=1、P2=3）的修复在 `gov/arch-governance-r1-fix2`，自 `ce7f8a90…` 派生；第三轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审 `bea0a7ba…`（`FAIL`，P0=0、P1=0、P2=3，S2/S3 已 `CLOSED`）的修复在 `gov/arch-governance-r1-fix3`，自 `bea0a7ba…` 派生；第四轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审 `898620b3…`（`FAIL`，P0=0、P1=0、P2=5，T3 已 `CLOSED`）的修复在 `gov/arch-governance-r1-fix4`，自 `898620b3…` 派生；第五轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审 `f2a18fff…`（`FAIL`，P0=0、P1=0、P2=4，第四轮 P2-1/P2-2 当时场景通过）的修复在 `gov/arch-governance-r1-fix5`，自 `f2a18fff…` 派生；第六轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审 `d7ac864d…`（`FAIL`，P0=0、P1=0、P2=3，第五轮 P2-2/P2-3 与 `static {}` 已 `CLOSED`）的修复在 `gov/arch-governance-r1-fix6`，自 `d7ac864d…` 派生；第七轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审 `966834cb…`（`FAIL`，P0=0、P1=0、P2=1 及 1 项边缘残留，第六轮 P2-1/P2-2 与 3 项边缘项已 `CLOSED`）的修复在 `gov/arch-governance-r1-fix7`，自 `966834cb…` 派生；第八轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审 `3f2616e2…`（`FAIL`，P0=0、P1=0、P2=3，第七轮全部记录问题已 `CLOSED`）的修复在 `gov/arch-governance-r1-fix8`，自 `3f2616e2…` 派生；第九轮 Antigravity · Gemini 4 Hydrogen（`xhigh`）独立复审 `b8594b39…`（`FAIL`，P0=0、P1=0、P2=7，第八轮 P2-1～P2-3 已 `CLOSED`）的修复在 `gov/arch-governance-r1-fix9`，自 `b8594b39…` 派生；范围同上。范围限保持业务行为的内部重构、调用方迁移、旧实现删除与适度防回归约束，最多 5 个批次。
 第二轮修复按复审发现在默认 CI 的 docs job 增加 `npm run verify:tools` 一步，不新增依赖、权限或密钥。
