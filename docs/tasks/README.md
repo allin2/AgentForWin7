@@ -7,6 +7,10 @@
 历史合同保留原状态与未关闭义务；不构成当前实施授权，也不改判原候选。
 任务书路径保持稳定，不通过移动文件表达生命周期。
 
+A9-79 第二批办公准备（WPS、内网 IMAP 与离线页面）由负责人批准，执行分支 `dev/a9-79-wps-mail-probes`，基线 `f2ee0f7a…`，提交 `a6d132eb…`。
+范围包括 `scripts/win7-dev/a9-79/` 下的独立 WPS/IMAP 探针、离线 HTML/MHTML 提取模块、开发机检查与本地提交，不改 `src/` 产品代码；第 2 节拟定决策按选项 A 暂保留为任务书内部草案，待 Win7 WPS 与内网 IMAP 实机探测有结果后再定编号。
+经负责人确认，经 `integration/a9-79-staging` 合入私有 `staging/main` 并登记索引。Win7 SP1 x64 实机、企业内网邮箱连接、外部/动态 CSS 可见性、正式门 A/B 与公开发布均为 `NOT_PERFORMED`。
+
 架构治理 R3 根据负责人本轮 `/goal` 指令登记为 `APPROVED_FOR_IMPLEMENTATION`。
 执行分支为 `gov/arch-governance-r3`。起点为本地 R2 提交 `c0cf4652…`。
 范围为保持行为的内部重构、调用方迁移和相应防回归约束。最多 5 批。
@@ -160,6 +164,7 @@ A9-74 为收件箱与提醒的主线任务号。源分支 box/a9-72-inbox-remind
 | [A9-76（Alpha.11 正式验收与发布）](A9_76_ALPHA11_RELEASE.md) | PRODUCT_RELEASE | APPROVED_FOR_IMPLEMENTATION | NOT_PERFORMED | NOT_PERFORMED |
 | [A9-77（运行中补充本轮，ADR-0367）](A9_77_IN_TURN_STEERING.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_77_DEVELOPER_VERIFIED | NOT_PERFORMED |
 | [A9-78（纯内网办公与执行优化第 1 批）](A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_78_IMPLEMENTATION_AUTHORIZED | NOT_PERFORMED |
+| [A9-79（第二批办公准备：WPS、内网 IMAP 与离线页面）](A9_79_WPS_AND_INTRANET_MAIL_BATCH2.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_79_IMPLEMENTATION_AUTHORIZED | NOT_PERFORMED |
 | [A9-74（收件箱与提醒，原功能分支 A9-72，ADR-0358）](A9_72_INBOX_REMINDERS.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_74_DEVELOPER_VERIFIED | NOT_PERFORMED |
 | [A9-71（同目录一写多只读并行对话，ADR-0357）](A9_71_SAME_WORKSPACE_READONLY_CONCURRENCY.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_71_DEVELOPER_VERIFIED | NOT_PERFORMED |
 | [A9-70（第一批办公场景改造：文件整理、模板套打与只读邮箱接口；文件整理及配对转移后端已实施，开发机检查中）](A9_70_OFFICE_WORKFLOW_BATCH1.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_70_IMPLEMENTATION_AUTHORIZED | NOT_PERFORMED |

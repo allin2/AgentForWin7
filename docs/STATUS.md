@@ -12,6 +12,8 @@
 
 ## 当前交付、进行中的工作与授权
 
+- [A9-79 第二批办公准备](tasks/A9_79_WPS_AND_INTRANET_MAIL_BATCH2.md) 分支 `dev/a9-79-wps-mail-probes`（`a6d132eb…`）已通过第 4 轮独立只读复审（`P0=0`、`P1=0`、`P2=0`）与 arm64 开发机验证（Node `v22.23.1` 与 Electron `22.3.27` / Node `16.17.1` 各 22/22 `PASS`），并经 `integration/a9-79-staging` 合入私有 `staging/main`，未修改 `src/` 产品代码；第 2 节拟定决策按选项 A 保留在任务书内部草案。Windows PowerShell 5.1、Win7 SP1 x64 真实 WPS、D-013 原生清理、企业内网 IMAP、外部/动态 CSS 可见性、正式门 A/B 与公开推送均为 `NOT_PERFORMED` / `NOT_VERIFIED`。
+
 - [A9-76 Alpha.11 正式验收与发布](tasks/A9_76_ALPHA11_RELEASE.md) 在 `release/a9-alpha11`（`4a523ac5…`）保留独立候选构建线（不含 A9-77），工具、扫描与守卫修复已并入 `main`。r9 已结束；Win7 `DEV_CHANNEL` run `f0b65273…` 为 `HALTED`；p10 证据扫描器已完成开发机修复与隔离验证；通道 r2 期限至 `2026-11-30T00:00:00Z` 与目标 `192.168.1.4` 见 [ADR-0370](DECISIONS.md#adr-0370-win7-开发通道-r2-期限续期至-2026-11-30-及-a9-76-预演授权) 与 [ADR-0371](DECISIONS.md#adr-0371-win7-总控局域网目标地址更新为-19216814)。正式门 A 前仍须处理 `authority.cjs:280` 解锁与 PS2 观察器实测。Win7 复验、正式门 A/B 与发布均为 `NOT_PERFORMED`。
 
 - [架构治理 R3](plans/ARCHITECTURE_GOVERNANCE_LEDGER.md#8-r3-治理批次) 在本地分支 `gov/arch-governance-r3` 收口。完成文本差异渲染复用（`61db17e5…`）、反向依赖历史例外删除（`987ea619…`）和打包清单复用（`f65fe7e5…`）。开发机验证和审查见台账 §8。Win7 实机与正式门 A/B 为 `NOT_PERFORMED`。
