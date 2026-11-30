@@ -1,5 +1,5 @@
 // Single source for the seven-module build graph and the dependency-direction rules that guard it.
-// Consumers: scripts/verify_integration.mjs (selection, build closure, design guard) and its tests.
+// Consumers: scripts/verify_integration.mjs, scripts/release/build-a9-product-v3.mjs and their tests.
 import { existsSync, readdirSync, readFileSync } from 'fs';
 import { createRequire } from 'module';
 import { dirname, join, posix, relative, resolve, sep } from 'path';

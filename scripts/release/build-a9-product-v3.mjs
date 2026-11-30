@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { MODULES } from '../lib/module_graph.mjs';
 import {
   assertHash,
   assertNativeOutsideApp,
@@ -34,7 +35,8 @@ import {
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, '..', '..');
-const RUNTIME_MODULES = ['core', 'gateway', 'git-adapter', 'runner', 'shell', 'state', 'workspace'];
+// Release builds use independent output directories, preserving alphabetical build diagnostics.
+const RUNTIME_MODULES = [...MODULES].sort();
 
 const RELEASE_PROFILES = {
   'A9-ALPHA11-INPUTS-D013-V26-MANAGED': {
@@ -720,8 +722,9 @@ export function buildA9ProductCandidate(options) {
     const nativeRoot = path.join(stage, 'resources', 'native');
     copyDirectory(path.join(root, 'src', 'shell', 'product'), path.join(appRoot, 'product'));
     copyRuntimeJavaScript(runtimeDistributions.get('shell'), path.join(appRoot, 'dist'));
-    for (const moduleName of ['core', 'gateway', 'git-adapter', 'runner', 'state', 'workspace']) {
-      copyRuntimeJavaScript(runtimeDistributions.get(moduleName), path.join(appRoot, moduleName, 'dist'));
+    for (const [moduleName, distribution] of runtimeDistributions) {
+      if (moduleName === 'shell') continue;
+      copyRuntimeJavaScript(distribution, path.join(appRoot, moduleName, 'dist'));
     }
     const runtimeDependencies = copyRuntimeDependencies(root, appRoot);
     writeJson(path.join(appRoot, 'package.json'), {

@@ -523,7 +523,14 @@ test('A9 v3 builder produces byte-identical fixture candidates with the complete
   }
 
   const appRoot = path.join(second.stage, 'resources', 'app');
-  assert.ok(fs.existsSync(path.join(appRoot, 'git-adapter', 'dist', 'index.js')));
+  const siblingDistributions = fs.readdirSync(appRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && fs.existsSync(path.join(appRoot, entry.name, 'dist')))
+    .map((entry) => entry.name).sort();
+  assert.deepEqual(siblingDistributions, ['core', 'gateway', 'git-adapter', 'runner', 'state', 'workspace']);
+  for (const moduleName of siblingDistributions) {
+    assert.ok(fs.existsSync(path.join(appRoot, moduleName, 'dist', 'index.js')), moduleName);
+  }
+  assert.ok(fs.existsSync(path.join(appRoot, 'dist', 'index.js')), 'Shell distribution at app root');
   assert.ok(fs.existsSync(path.join(appRoot, 'product', 'a9-package-runtime.js')));
   assert.ok(fs.existsSync(path.join(appRoot, 'product', 'active-workspace-store.js')));
   assert.ok(fs.existsSync(path.join(appRoot, 'a9-runtime.json')));
