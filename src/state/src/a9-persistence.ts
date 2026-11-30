@@ -4906,9 +4906,7 @@ function parseConversationInbox(value: unknown): A9ConversationInbox {
   if (inbox.version !== 1) return empty;
   for (const key of ['settledAt', 'activeSince', 'lastVisitedAt']) {
     const time = inbox[key];
-    if (time !== undefined && time !== null && (typeof time !== 'string'
-      || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(time)
-      || !Number.isFinite(Date.parse(time)))) return empty;
+    if (time !== undefined && time !== null && !isIsoTimestamp(time)) return empty;
   }
   return { version: 1, settledAt: inbox.settledAt as string ?? null,
     activeSince: inbox.activeSince as string ?? null, lastVisitedAt: inbox.lastVisitedAt as string ?? null };

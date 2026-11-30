@@ -40,7 +40,17 @@ describe('A9-54 persisted inbox', () => {
     expect(manager.getConversationMetadata('s')).toEqual({ keep: 1, replace: 'new', migratedFromWorkspaceSession: true, inbox: { ...empty, settledAt: t2 } });
   });
 
+  it('preserves the original timestamp with a time zone offset when reading or merging an inbox', () => {
+    const settledAt = '2026-10-02T09:30:15.1234+05:30';
+    manager.mergeConversationMetadata('s', { inbox: { ...empty, settledAt } });
+
+    expect(manager.getConversationInbox('s')).toEqual({ ...empty, settledAt });
+    manager.mergeConversationInbox('s', root, { lastVisitedAt: t3 });
+    expect(manager.getConversationInbox('s')).toEqual({ ...empty, settledAt, lastVisitedAt: t3 });
+  });
+
   it.each(['{bad', '{}', '{"inbox":null}', '{"inbox":[]}', '{"inbox":{"version":2}}',
+    '{"inbox":{"version":1,"activeSince":"2026-10-02T25:30:15Z"}}',
     '{"keep":1,"inbox":{"version":1,"settledAt":"bad","lastVisitedAt":"2026-10-03T00:00:00.000Z"}}'])('reads malformed or missing inbox as null without rewriting (%s)', json => {
     manager.db.prepare('UPDATE a9_sessions SET metadata_json = ? WHERE session_id = ?').run(json, 's');
     expect(manager.getConversationInbox('s')).toEqual(empty);
