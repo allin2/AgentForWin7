@@ -172,10 +172,13 @@ for (const [source, values, mode] of reviewCases) {
 for (const [source, kind, typescript = true] of [
   ["import '../x'", 'module'], ["import { a } from '../x'", 'module'], ["import type { A } from '../x'", 'module'], ["export * from '../x'", 'module'],
   ["import a = require('../x')", 'module'], ["type T = import('../x').T", 'module'], ["type T = typeof import('../x')", 'module'], ["import('../x')", 'module', false],
-  ['import(/* c */ `../x`)', 'module', false], ["require('../x')", 'module', false], ['require(`../x${y}`)', 'module', false], ["require.resolve('../x')", 'module', false],
-  ["o.require('../x')", 'path', false], ["f('../x')", 'path', false], ["require(f('../x'))", 'path', false], ['require(tag`../x`)', 'path', false],
+  ["import(/* c */ `../x`)", 'module', false], ["require('../x')", 'module', false], ['require(`../x${y}`)', 'module', false], ["require.resolve('../x')", 'module', false],
+  ["require((('../x')))", 'module', false], ["require.resolve(('../x'))", 'module', false], ['require(String.raw`../x`)', 'module', false], ["(require)(('../x'))", 'module', false],
+  ["o.require('../x')", 'path', false], ["f('../x')", 'path', false], ["require(f('../x'))", 'path', false], ['require(tag`../x`)', 'path', false], ['f(String.raw`../x`)', 'path', false],
   ["path.join(__dirname, '../x')", 'path', false], ["type T = '../x'", 'path'], ["type T = A['../x']", 'path'], ["declare module '../x' {}", 'path'],
 ]) assert.deepEqual(extractPathLiterals(source, { typescript }), [{ value: '../x', line: 1, kind }], source);
+assert.deepEqual(extractPathLiterals("require['resolve']((String.raw`../x`))", { typescript: false }),
+  [{ value: 'resolve', line: 1, kind: 'path' }, { value: '../x', line: 1, kind: 'module' }]);
 // Tagged templates keep the raw quasi (String.raw), so a backslash path is still checked.
 assert.deepEqual(extractPathLiterals('const p = String.raw`..\\..\\c\\dist`;'),
   [{ value: '....cdist', raw: '..\\..\\c\\dist', line: 1, kind: 'path' }]);
@@ -298,7 +301,7 @@ try {
     closureViolation('line-separator.test.ts', 1, 'src/c/dist'),
     closureViolation('non-null.test.ts', 1, 'src/c/dist'),
     closureViolation('postfix.cts', 2, 'src/c/dist'),
-    closureViolation('raw.test.ts', 1, 'src/c/dist', 'path'),
+    closureViolation('raw.test.ts', 1, 'src/c/dist'),
     closureViolation('re-export.test.ts', 1, 'src/c/dist'),
     closureViolation('stale.test.ts', 3, 'src/c/dist/index.js'),
     closureViolation('static-import.test.ts', 1, 'src/c/dist'),
@@ -334,8 +337,8 @@ try {
   write('src/c/package.json', JSON.stringify({ name: '@win7-agent/c', main: 'dist/index.js' }));
   write('src/shell/package.json', JSON.stringify({ name: '@win7-agent/shell', main: 'jest.config.js' }));
   write('src/git-adapter/package.json', JSON.stringify({ name: '@win7-agent/git-adapter' }));
-  write('src/a/SRC/case-prod.ts', "const c = require('../../C/dist');\n");
-  write('src/a/src/pkg-prod.ts', "import '@win7-agent/c/src/helper';\n");
+  write('src/b/SRC/case-prod.ts', "const c = require('../../C/dist');\n");
+  write('src/a/src/pkg-prod.ts', "import '@win7-agent/c/src/helper';\nimport '@win7-agent/shell';\n");
   write('src/a/tests/case-closure.test.ts', "const c = require('..\\\\..\\\\C\\\\Dist');\nconst s = require('../../C/SRC/ok');\n");
   write('src/a/tests/pkg-alias.test.ts', [
     "import { c } from '@win7-agent/c';",
@@ -345,36 +348,70 @@ try {
     "import { helper } from '@win7-agent/c/src/helper';",
     "const nm = require('../../node_modules/@win7-agent/c/dist');",
     "const sh = require('@win7-agent/shell');",
+    "require.resolve(('@win7-agent/shell/product/a9-agent-runtime'));",
+    "require['resolve']('@win7-agent/shell/product/a9-agent-runtime');",
+    "require.resolve(String.raw`@win7-agent\\shell\\product\\a9-agent-runtime`);",
+    "const safeRaw = f(String.raw`@win7-agent/shell/product/a9-agent-runtime`);",
+    "require.resolve('@win7-agent/shell/../../../src/c/dist');",
   ].join('\n'));
   write('src/b/tests/case-reverse.test.ts', "import r from '../../SHELL/Product/runtime';\n");
   write('src/git/tests/prefix.test.ts', [
     "import '@win7-agent/git';",
+    "import '@win7-agent/git-adapter/dist';",
     "import '@win7-agent/git-adapter';",
   ].join('\n'));
   write('src/c/src/helper.ts', 'export const helper = 1;\n');
   write('src/shell/src/ok.ts', 'export const ok = 1;\n');
   const { violations } = scanModuleDependencies(aliasFixture, { dependencies });
   assert.deepEqual(violations, [
-    { rule: 'production-isolation', where: 'src/a/SRC/case-prod.ts:1', target: 'src/C/dist', kind: 'module' },
     { rule: 'production-isolation', where: 'src/a/src/pkg-prod.ts:1', target: 'src/c/src/helper', kind: 'module' },
+    { rule: 'production-isolation', where: 'src/a/src/pkg-prod.ts:2', target: 'src/shell/jest.config.js', kind: 'module' },
     { rule: 'build-closure', where: 'src/a/tests/case-closure.test.ts:1', target: 'src/C/Dist', kind: 'module', detail: 'c not in a closure' },
     { rule: 'build-closure', where: 'src/a/tests/pkg-alias.test.ts:1', target: 'src/c/dist/index.js', kind: 'module', detail: 'c not in a closure' },
     { rule: 'build-closure', where: 'src/a/tests/pkg-alias.test.ts:2', target: 'src/c/dist', kind: 'module', detail: 'c not in a closure' },
     { rule: 'reverse-layer', where: 'src/a/tests/pkg-alias.test.ts:3', target: 'src/shell/Product/runtime', kind: 'module' },
     { rule: 'build-closure', where: 'src/a/tests/pkg-alias.test.ts:6', target: 'src/c/dist', kind: 'module', detail: 'c not in a closure' },
-    { rule: 'build-closure', where: 'src/a/tests/pkg-alias.test.ts:7', target: 'src/shell/dist', kind: 'module', detail: 'shell not in a closure' },
+    { rule: 'reverse-layer', where: 'src/a/tests/pkg-alias.test.ts:8', target: 'src/shell/product/a9-agent-runtime', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/pkg-alias.test.ts:9', target: 'src/shell/product/a9-agent-runtime', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/pkg-alias.test.ts:10', target: 'src/shell/product/a9-agent-runtime', kind: 'module' },
+    { rule: 'build-closure', where: 'src/a/tests/pkg-alias.test.ts:12', target: 'src/c/dist', kind: 'module', detail: 'c not in a closure' },
+    { rule: 'production-isolation', where: 'src/b/SRC/case-prod.ts:1', target: 'src/C/dist', kind: 'module' },
     { rule: 'reverse-layer', where: 'src/b/tests/case-reverse.test.ts:1', target: 'src/SHELL/Product/runtime', kind: 'module' },
     { rule: 'build-closure', where: 'src/git/tests/prefix.test.ts:2', target: 'src/git-adapter/dist', kind: 'module', detail: 'git-adapter not in git closure' },
   ]);
+  // package.json `exports` (root `.`, subpath `./runtime`, conditional & wildcard targets) are resolved.
+  write('src/shell/package.json', JSON.stringify({
+    name: '@win7-agent/shell',
+    main: 'jest.config.js',
+    exports: {
+      '.': { types: './dist/index.d.ts', default: './product/a9-agent-runtime.js' },
+      './runtime': './product/a9-agent-runtime.js',
+      './feat/*': './dist/*.js',
+    },
+  }));
+  write('src/a/tests/exports.test.ts', [
+    "import '@win7-agent/shell';",
+    "import '@win7-agent/shell/runtime';",
+    "import '@win7-agent/shell/feat/mod';",
+  ].join('\n'));
+  const exportViolations = scanModuleDependencies(aliasFixture, { dependencies }).violations
+    .filter(({ where }) => where.startsWith('src/a/tests/exports.test.ts:'));
+  assert.deepEqual(exportViolations, [
+    { rule: 'build-closure', where: 'src/a/tests/exports.test.ts:1', target: 'src/shell/dist/index.d.ts', kind: 'module', detail: 'shell not in a closure' },
+    { rule: 'reverse-layer', where: 'src/a/tests/exports.test.ts:1', target: 'src/shell/product/a9-agent-runtime.js', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/exports.test.ts:2', target: 'src/shell/product/a9-agent-runtime.js', kind: 'module' },
+    { rule: 'build-closure', where: 'src/a/tests/exports.test.ts:3', target: 'src/shell/dist/mod.js', kind: 'module', detail: 'shell not in a closure' },
+  ]);
   const escaped = scanModuleDependencies('/repo', {
     fs: { readdirSync: (d) => (/[\\/]a$/.test(d) ? [{ name: 'x.test.ts', isDirectory: () => false }] : []),
-      readFileSync: () => "import '@win7-agent/shell/../c/dist';\nimport '@win7-agent/c/../../outside';\n" },
+      readFileSync: () => "import '@win7-agent/shell/../c/dist';\nimport '@win7-agent/shell/../../../src/c/dist';\nimport '@win7-agent/c/../../../../outside/dist';\n" },
     dependencies: { a: [], c: [], shell: ['a', 'c'] }, repositoryRoot,
   }).violations;
   assert.deepEqual(escaped, [
     { rule: 'build-closure', where: 'src/a/x.test.ts:1', target: 'src/c/dist', kind: 'module', detail: 'c not in a closure' },
+    { rule: 'build-closure', where: 'src/a/x.test.ts:2', target: 'src/c/dist', kind: 'module', detail: 'c not in a closure' },
   ]);
 } finally {
   rmSync(aliasFixture, { recursive: true, force: true });
 }
-console.log('PASS: case-insensitive directories and workspace package aliases (@win7-agent/*) are enforced across all guard rules');
+console.log('PASS: case-insensitive directories, package entry/exports, parenthesized/bracket/String.raw specifiers and workspace aliases are enforced');
