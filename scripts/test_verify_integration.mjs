@@ -297,6 +297,26 @@ try {
   }
   console.log('PASS: the real build guard rejects all five formerly exempt reverse references');
 
+  const guardVariants = [
+    ["const s = require('..\\\\..\\\\STATE\\\\Dist');\n", testTs, 'build-closure src/runner/tests/x.test.ts:1 -> src/STATE/Dist'],
+    ["const r = require('../../Shell/Product/a9-agent-runtime');\n", testTs, 'reverse-layer src/runner/tests/x.test.ts:1 -> src/Shell/Product/a9-agent-runtime'],
+    ["import '@win7-agent/state';\n", testTs, 'build-closure src/runner/tests/x.test.ts:1 -> src/state/dist'],
+    ["const r = require.resolve('@win7-agent/shell/product/a9-agent-runtime');\n", testTs, 'reverse-layer src/runner/tests/x.test.ts:1 -> src/shell/product/a9-agent-runtime'],
+    ["import '@win7-agent/state/src/a9-persistence';\n", 'src/runner/src/x.mts', 'production-isolation src/runner/src/x.mts:1 -> src/state/src/a9-persistence'],
+  ];
+  for (const [source, file, expected] of guardVariants) {
+    const blocked = verify(source, file);
+    rmSync(join(fixture, file));
+    assert.equal(blocked.status, 1, source);
+    assert.equal(blocked.built, false, `build ran before the guard failed: ${source}`);
+    assert.ok(blocked.stderr.includes(expected), blocked.stderr);
+  }
+  const nonModuleAlias = verify("const note = '@win7-agent/state';\nexport { note };\n", testTs);
+  rmSync(join(fixture, testTs));
+  assert.equal(nonModuleAlias.status, 0, nonModuleAlias.stderr);
+  assert.equal(nonModuleAlias.built, true);
+  console.log('PASS: the real build guard catches directory case variants and @win7-agent/* package aliases before the build');
+
   // Without an installed typescript nothing is checked, so nothing is built.
   rmSync(typescriptLink);
   const unchecked = verify('export {};\n');

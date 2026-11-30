@@ -185,7 +185,7 @@ function listSourceFiles(directory, fs) {
   const files = [];
   const walk = (current) => {
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      if (SKIPPED_DIRECTORIES.has(entry.name)) continue;
+      if (SKIPPED_DIRECTORIES.has(entry.name.toLowerCase())) continue;
       const full = join(current, entry.name);
       if (entry.isDirectory()) walk(full);
       else if (SOURCE_FILE.test(entry.name)) files.push(full);
@@ -195,14 +195,76 @@ function listSourceFiles(directory, fs) {
   return files.sort();
 }
 
+function packageEntry(main) {
+  if (typeof main !== 'string' || !main) return 'dist';
+  const normalized = posix.normalize(main.replace(/\\/g, '/').replace(/^\/+/, ''));
+  return /^(?:dist|product)(?:\/|$)/i.test(normalized) ? normalized : 'dist';
+}
+
+function readWorkspacePackages(repositoryRoot, modules, fs, packageNames) {
+  const packages = new Map();
+  const register = (name, moduleName, entry = 'dist') => {
+    if (typeof name === 'string' && name) packages.set(name.toLowerCase(), { moduleName, entry });
+  };
+  for (const moduleName of modules) register(`@win7-agent/${moduleName}`, moduleName, 'dist');
+  for (const moduleName of modules) {
+    const moduleRoot = join(repositoryRoot, 'src', moduleName);
+    const manifestEntry = fs.readdirSync(moduleRoot, { withFileTypes: true })
+      .find((entry) => !entry.isDirectory() && entry.name.toLowerCase() === 'package.json');
+    if (!manifestEntry) continue;
+    const manifest = JSON.parse(fs.readFileSync(join(moduleRoot, manifestEntry.name), 'utf8'));
+    register(manifest.name, moduleName, packageEntry(manifest.main));
+  }
+  if (packageNames) {
+    for (const [name, moduleName] of Object.entries(packageNames)) register(name, moduleName, 'dist');
+  }
+  return packages;
+}
+
+function resolveWorkspacePackage(spec, packages) {
+  const normalized = spec.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const lower = normalized.toLowerCase();
+  for (const [pkgLower, { moduleName, entry }] of packages) {
+    if (lower === pkgLower) {
+      return posix.normalize(posix.join('src', moduleName, entry)).replace(/\/+$/, '');
+    }
+    if (lower.startsWith(`${pkgLower}/`)) {
+      const subpath = normalized.slice(pkgLower.length + 1);
+      const target = posix.normalize(posix.join('src', moduleName, subpath)).replace(/\/+$/, '');
+      return target.startsWith('../') ? null : target;
+    }
+  }
+  return null;
+}
+
+function targetsOfLiteral(rel, literal, packages) {
+  const targets = new Set();
+  for (const raw of [literal.value, literal.raw]) {
+    if (typeof raw !== 'string') continue;
+    const relativeTarget = resolveRelativeLiteral(rel, raw);
+    if (relativeTarget) {
+      targets.add(relativeTarget);
+      const match = relativeTarget.match(/(?:^|\/)node_modules\/(.+)$/i);
+      const aliased = match && resolveWorkspacePackage(match[1], packages);
+      if (aliased) targets.add(aliased);
+    } else if (literal.kind === 'module') {
+      const aliased = resolveWorkspacePackage(raw, packages);
+      if (aliased) targets.add(aliased);
+    }
+  }
+  return targets;
+}
+
 /**
- * Static scan of relative path literals that leave a module (see extractPathLiterals). Rules:
+ * Static scan of relative path literals and workspace package specifiers that leave a module
+ * (see extractPathLiterals). Rules:
  * 1. `src/<m>/src/**` never references another module (packages compose only through the root).
  * 2. A reference to `src/<s>/dist` from module m requires s in m's build closure, otherwise
  *    `--module m` would test a stale or missing sibling build.
  * 3. Only Shell may reference the composition root.
  * 4. A file the compiler cannot read unambiguously is reported (`unreadable-source`, see unreadableAt).
- * `.ts`/`.tsx`/`.mts`/`.cts` sources are parsed as TypeScript, the others as JavaScript.
+ * Directory checks are case-insensitive for Windows/macOS compatibility; `.ts`/`.tsx`/`.mts`/`.cts`
+ * sources are parsed as TypeScript, the others as JavaScript.
  * Limits: paths assembled at run time (path.join of single segments, substitutions) are not seen.
  * Throws `MODULE_GRAPH_TYPESCRIPT_MISSING` when no installed typescript is found (see loadTypescript).
  */
@@ -211,13 +273,16 @@ export function scanModuleDependencies(repositoryRoot, options = {}) {
   const ts = loadTypescript({ repositoryRoot, ...options });
   const dependencies = options.dependencies ?? MODULE_DEPENDENCIES;
   const modules = Object.keys(dependencies);
+  const moduleByLower = new Map(modules.map((name) => [name.toLowerCase(), name]));
+  const packages = readWorkspacePackages(repositoryRoot, modules, fs, options.packageNames);
+  const compositionRootLower = COMPOSITION_ROOT.toLowerCase();
   const violations = [];
   for (const moduleName of modules) {
     const moduleRoot = join(repositoryRoot, 'src', moduleName);
     const closure = buildClosure([moduleName], dependencies);
     for (const file of listSourceFiles(moduleRoot, fs)) {
       const rel = relative(repositoryRoot, file).split(sep).join('/');
-      const production = rel.startsWith(`src/${moduleName}/src/`);
+      const production = rel.toLowerCase().startsWith(`src/${moduleName.toLowerCase()}/src/`);
       const typescript = /\.(?:[cm]?ts|tsx)$/.test(file);
       const sourceFile = parseSource(ts, fs.readFileSync(file, 'utf8'), { typescript, fileName: file });
       const unreadable = unreadableAt(ts, sourceFile, typescript);
@@ -226,20 +291,19 @@ export function scanModuleDependencies(repositoryRoot, options = {}) {
         violations.push({ rule: 'unreadable-source', where, target: unreadable.target, kind: 'syntax' });
       }
       for (const literal of literalsOf(ts, sourceFile)) {
-        const targets = new Set([literal.value, literal.raw].filter((value) => typeof value === 'string')
-          .map((value) => resolveRelativeLiteral(rel, value)).filter(Boolean));
-        for (const target of targets) {
+        for (const target of targetsOfLiteral(rel, literal, packages)) {
           const parts = target.split('/');
-          if (parts[0] !== 'src' || !modules.includes(parts[1]) || parts[1] === moduleName) continue;
-          const sibling = parts[1];
+          const lowerParts = parts.map((segment) => segment.toLowerCase());
+          const sibling = lowerParts[0] === 'src' ? moduleByLower.get(lowerParts[1]) : undefined;
+          if (!sibling || sibling === moduleName) continue;
           const where = `${rel}:${literal.line}`;
           const finding = { where, target, kind: literal.kind };
           if (production) {
             violations.push({ rule: 'production-isolation', ...finding });
-          } else if (parts[2] === 'dist' && !closure.has(sibling)) {
+          } else if (lowerParts[2] === 'dist' && !closure.has(sibling)) {
             violations.push({ rule: 'build-closure', ...finding, detail: `${sibling} not in ${moduleName} closure` });
           }
-          if (parts.slice(0, 3).join('/') === COMPOSITION_ROOT) {
+          if (lowerParts.slice(0, 3).join('/') === compositionRootLower) {
             violations.push({ rule: 'reverse-layer', ...finding });
           }
         }

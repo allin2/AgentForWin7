@@ -1089,3 +1089,27 @@ Shell 仍位于 `resources/app/dist`。其余六个模块各在 `resources/app/<
 D-02 继续等待对可见输出行为的裁决。Shell 历史搜索的首次超时已保留，基线和当前的定向复验均通过。
 后续如再现该超时，先定位夹具执行耗时。其余候选保留既有风险说明，等待实际调用证据或更明确的收益。
 Win10、Win7 实机、真实 Electron 启动、托管 CI 与正式门 A/B 为 `NOT_PERFORMED`。交付保留在 R3 本地分支。
+
+## 9. R4 收尾修复（跨平台测试、依赖守卫与夹具时序）
+
+基线为 `staging/main`（`272049c60ff61a8a27bdae42a672aa0cfa102db6`），实际分支 `gov/arch-governance-r4-closeout`。
+背景：本地 `main`（`4b38cfc1…`）与远程 `staging/main`（R3 合入点 `1715ef35…`、A9-79 合入点 `272049c6…`）在托管 CI #20/#21/#22 中，Ubuntu 与 macOS 均 `PASS`，Windows Server 2022 均因 `a9-office-kernel.test.ts:103` 退出 `1`。
+随后按负责人指令由 GPT-6.2 Sol（`max`）独立核查 `/goal` 完结状态（参考 `main` 与 `staging/main`），裁定 `NOT_COMPLETED_ACTION_REQUIRED`：除上述 Windows CI 阻断外，确认 `module_graph.mjs` 存在大小写目录变体与 npm 工作区别名（`@win7-agent/*`）两条 P2 漏检，`.github/workflows/ci.yml:37` 残留已删除基线的注释，以及 J5 尾部 SQLite 未关闭和 `a9-66` 历史搜索夹具的 5 秒计时超时隐患。
+
+### 9.1 修复内容与根因定位
+
+1. **Office 内核 Windows 缺失检查夹具（`src/workspace/tests/unit/a9-office-kernel.test.ts`）**：
+   `fs.lstatSync(path.join(file, 'child'))` 在 POSIX 返回 `ENOTDIR`，而在 Windows NTFS 映射为 `ENOENT` 并被 `assertAbsent` 吸收。改为在 `win32` 断言 `assertAbsent` 对该子路径不抛错、非 `win32` 保留 `ENOTDIR` 断言；`ENOTDIR`/`EACCES` 原样传播继续由下方跨平台 `lstatFailure` 注入用例验证。
+2. **模块依赖守卫与 CI 注释（`scripts/lib/module_graph.mjs`、`scripts/test_module_graph.mjs`、`scripts/test_verify_integration.mjs`、`scripts/README.md`、`.github/workflows/ci.yml`）**：
+   - 目录层级与 `node_modules`/`dist`/`.git`/`COMPOSITION_ROOT`/`src/<m>/src/` 判定改用大小写不敏感匹配；
+   - 解析 `src/<m>/package.json`（及缺省 `@win7-agent/<模块>`）工作区别名，对 `module` 说明符和相对 `node_modules/<包名>` 路径统一映射到 `src/<模块>/<入口或子路径>`；非 `module` 普通字符串字面量与同包前缀不误报；
+   - `test_module_graph.mjs` 与 `test_verify_integration.mjs` 新增大小写变体与 `@win7-agent/*` 红绿对照及真实构建拦截验证；移除 `.github/workflows/ci.yml:37` 中过时的 R1 冻结基线注释。
+3. **Shell 历史搜索夹具计时定位与 J5 SQLite 句柄清理**：
+   - 在 `src/shell/tests/product/a9-66-history-search-async.test.ts` 分别计量 `setupMs`、`legacyMs` 与协作搜索 `ms`：Linux 开发机实测 `setupMs=221`、`legacyMs=2201`、协作搜索 `ms=292`。证明 `searchRetainedHistoryAsync` 本身仅耗时 292 ms（快于旧单语句路径 `legacy` 的 2201 ms），5 秒超时源自单测内串联运行 `setup(1500)` + `legacy` + `cooperative` 对宿主负载敏感。保留全部行为与分页/ticks 断言，显式设 Jest 超时为 `30_000` ms。
+   - 在 `src/shell/tests/product/a9-05-j5-runtime-recovery.test.ts` 的 `finally` 关闭末尾 `A9PersistenceManager` 打开的 `db` 句柄。
+
+### 9.2 停批与待负责人决策
+
+本收尾分支提交与本地全量验证见本次汇报与后续独立复审记录。待新修复提交取得独立复审 `PASS` 后，由负责人决策：
+1. 将本收尾分支快进/合入 `main` 并推送 `staging/main`（同步包含 R2、R3 与 A9-79），并在 GitHub Actions 上验证 Windows 作业恢复 `PASS`。
+2. 既定待决策行为事项 `P-01`/`D-01`（Office 保留前缀）、`P-02`（凭据脱敏统一）、`D-02`（Runner 截断预览合同）与 `G-10`（未来版本完整性清单方式）仍需负责人裁定；其余高收敛项可停批收口。

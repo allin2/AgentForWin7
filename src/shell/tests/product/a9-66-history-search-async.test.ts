@@ -62,10 +62,14 @@ async function allPages(search: (before?: any) => Promise<any> | any): Promise<a
 }
 
 it('returns the identical complete page sequence as the legacy search while yielding between SQL windows', async () => {
+  const setupStarted = Date.now();
   const f = setup(1500);
+  const setupMs = Date.now() - setupStarted;
   const writes = f.store.db.prepare('SELECT total_changes() AS n').get();
+  const legacyStarted = Date.now();
   const legacy = await allPages((before) => f.store.searchRetainedHistory(f.workspace,
     { query: 'needle 多字节', limit: 50, ...(before ? { before } : {}) }, project));
+  const legacyMs = Date.now() - legacyStarted;
   let ticks = 0, running = true;
   const tick = () => { if (!running) return; ticks += 1; setImmediate(tick); };
   setImmediate(tick);
@@ -84,8 +88,8 @@ it('returns the identical complete page sequence as the legacy search while yiel
   expect(total).toBe(2 * Math.ceil(1500 / 7));
   expect(ticks).toBeGreaterThan(legacy.length * 4);
   expect(f.store.db.prepare('SELECT total_changes() AS n').get()).toEqual(writes);
-  process.stdout.write(`[a9-66-evidence] history rows=${1500 * 2 * 2} pages=${legacy.length} matches=${total} ticks=${ticks} ms=${elapsed}\n`);
-});
+  process.stdout.write(`[a9-66-evidence] history rows=${1500 * 2 * 2} pages=${legacy.length} matches=${total} ticks=${ticks} setupMs=${setupMs} legacyMs=${legacyMs} ms=${elapsed}\n`);
+}, 30_000);
 
 it('honours cancellation and a database closed between windows with stable codes', async () => {
   const f = setup(600);

@@ -321,3 +321,60 @@ try {
   rmSync(fixture, { recursive: true, force: true });
 }
 console.log('PASS: isolation, closure and reverse-layer rules fire with file:line for ./, \\, .., import(), export from, String.raw and .cts/.mts/.tsx sources; comments, node_modules and dist are skipped');
+
+// Case-insensitive directory matching and npm workspace package aliases (`@win7-agent/*`).
+const aliasFixture = mkdtempSync(join(tmpdir(), 'module-graph-alias-'));
+try {
+  const write = (relative, text) => {
+    const file = join(aliasFixture, relative);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+  };
+  const dependencies = { a: ['b'], b: [], c: [], git: [], 'git-adapter': [], shell: ['a', 'b', 'c', 'git', 'git-adapter'] };
+  write('src/c/package.json', JSON.stringify({ name: '@win7-agent/c', main: 'dist/index.js' }));
+  write('src/shell/package.json', JSON.stringify({ name: '@win7-agent/shell', main: 'jest.config.js' }));
+  write('src/git-adapter/package.json', JSON.stringify({ name: '@win7-agent/git-adapter' }));
+  write('src/a/SRC/case-prod.ts', "const c = require('../../C/dist');\n");
+  write('src/a/src/pkg-prod.ts', "import '@win7-agent/c/src/helper';\n");
+  write('src/a/tests/case-closure.test.ts', "const c = require('..\\\\..\\\\C\\\\Dist');\nconst s = require('../../C/SRC/ok');\n");
+  write('src/a/tests/pkg-alias.test.ts', [
+    "import { c } from '@win7-agent/c';",
+    "import { d } from '@WIN7-AGENT/c/dist';",
+    "require.resolve('@win7-agent/shell/Product/runtime');",
+    "const label = '@win7-agent/c';",
+    "import { helper } from '@win7-agent/c/src/helper';",
+    "const nm = require('../../node_modules/@win7-agent/c/dist');",
+    "const sh = require('@win7-agent/shell');",
+  ].join('\n'));
+  write('src/b/tests/case-reverse.test.ts', "import r from '../../SHELL/Product/runtime';\n");
+  write('src/git/tests/prefix.test.ts', [
+    "import '@win7-agent/git';",
+    "import '@win7-agent/git-adapter';",
+  ].join('\n'));
+  write('src/c/src/helper.ts', 'export const helper = 1;\n');
+  write('src/shell/src/ok.ts', 'export const ok = 1;\n');
+  const { violations } = scanModuleDependencies(aliasFixture, { dependencies });
+  assert.deepEqual(violations, [
+    { rule: 'production-isolation', where: 'src/a/SRC/case-prod.ts:1', target: 'src/C/dist', kind: 'module' },
+    { rule: 'production-isolation', where: 'src/a/src/pkg-prod.ts:1', target: 'src/c/src/helper', kind: 'module' },
+    { rule: 'build-closure', where: 'src/a/tests/case-closure.test.ts:1', target: 'src/C/Dist', kind: 'module', detail: 'c not in a closure' },
+    { rule: 'build-closure', where: 'src/a/tests/pkg-alias.test.ts:1', target: 'src/c/dist/index.js', kind: 'module', detail: 'c not in a closure' },
+    { rule: 'build-closure', where: 'src/a/tests/pkg-alias.test.ts:2', target: 'src/c/dist', kind: 'module', detail: 'c not in a closure' },
+    { rule: 'reverse-layer', where: 'src/a/tests/pkg-alias.test.ts:3', target: 'src/shell/Product/runtime', kind: 'module' },
+    { rule: 'build-closure', where: 'src/a/tests/pkg-alias.test.ts:6', target: 'src/c/dist', kind: 'module', detail: 'c not in a closure' },
+    { rule: 'build-closure', where: 'src/a/tests/pkg-alias.test.ts:7', target: 'src/shell/dist', kind: 'module', detail: 'shell not in a closure' },
+    { rule: 'reverse-layer', where: 'src/b/tests/case-reverse.test.ts:1', target: 'src/SHELL/Product/runtime', kind: 'module' },
+    { rule: 'build-closure', where: 'src/git/tests/prefix.test.ts:2', target: 'src/git-adapter/dist', kind: 'module', detail: 'git-adapter not in git closure' },
+  ]);
+  const escaped = scanModuleDependencies('/repo', {
+    fs: { readdirSync: (d) => (/[\\/]a$/.test(d) ? [{ name: 'x.test.ts', isDirectory: () => false }] : []),
+      readFileSync: () => "import '@win7-agent/shell/../c/dist';\nimport '@win7-agent/c/../../outside';\n" },
+    dependencies: { a: [], c: [], shell: ['a', 'c'] }, repositoryRoot,
+  }).violations;
+  assert.deepEqual(escaped, [
+    { rule: 'build-closure', where: 'src/a/x.test.ts:1', target: 'src/c/dist', kind: 'module', detail: 'c not in a closure' },
+  ]);
+} finally {
+  rmSync(aliasFixture, { recursive: true, force: true });
+}
+console.log('PASS: case-insensitive directories and workspace package aliases (@win7-agent/*) are enforced across all guard rules');

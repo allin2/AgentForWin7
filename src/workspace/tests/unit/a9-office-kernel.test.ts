@@ -100,7 +100,13 @@ describe('office kernel rules', () => {
     fs.writeFileSync(file, 'x');
     expect(() => assertAbsent(path.join(root, 'missing.txt'), guard, reject('EXISTS'))).not.toThrow();
     expect(() => assertAbsent(file, guard, reject('EXISTS'))).toThrow(new Rejected('EXISTS'));
-    expect(() => assertAbsent(path.join(file, 'child'), guard, reject('EXISTS'))).toThrow(expect.objectContaining({ code: 'ENOTDIR' }));
+    if (process.platform === 'win32') {
+      // NTFS maps a regular-file child path to ENOENT rather than ENOTDIR; ENOTDIR/EACCES
+      // propagation is covered across platforms by the injected lstat tests below.
+      expect(() => assertAbsent(path.join(file, 'child'), guard, reject('EXISTS'))).not.toThrow();
+    } else {
+      expect(() => assertAbsent(path.join(file, 'child'), guard, reject('EXISTS'))).toThrow(expect.objectContaining({ code: 'ENOTDIR' }));
+    }
   });
 
   it('absent check uses the caller predicate: default needs the string ENOENT, a stringifying predicate accepts boxed codes', () => {

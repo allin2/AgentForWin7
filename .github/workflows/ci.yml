@@ -34,9 +34,9 @@ jobs:
       # package is installed and no lifecycle script runs.
       - name: Install the locked TypeScript parser
         run: npm ci --prefix src/runner --no-audit --no-fund --ignore-scripts
-      # Entry and guard self-tests, including the R1 frozen reverse-layer baseline in
-      # test_module_graph.mjs, which the build guard alone cannot see. test:local in the jobs
-      # below does not run them.
+      # Entry and guard self-tests (including module dependency rules and counterexamples in
+      # test_module_graph.mjs), which the build guard alone cannot see. test:local below does not
+      # run them.
       - name: Tool self-tests
         run: npm run verify:tools
 

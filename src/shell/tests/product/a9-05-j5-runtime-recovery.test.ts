@@ -146,6 +146,7 @@ describe('J5 (FIXTURE MODEL): product runtime undo and restart recovery with rea
     });
     const stall = await startStallFixture();
     const markerFile = path.join(root, 'crash.marker');
+    let persistence: ReturnType<typeof A9PersistenceManager.open> | undefined;
     try {
       // 第一段进程：模式、Provider、已完成任务与 checkpoint。
       const runtime1 = makeRuntime();
@@ -211,7 +212,7 @@ describe('J5 (FIXTURE MODEL): product runtime undo and restart recovery with rea
 
       // A9PersistenceManager 直接打开同一数据库可读取 checkpoint 事实（真实 SQLite）。
       const a9SessionId = snapshot.activeConversationId;
-      const persistence = A9PersistenceManager.open({
+      persistence = A9PersistenceManager.open({
         databasePath: path.join(dataRoot, 'a9-state.db'),
         openDatabase: (p: string, o?: { readonly?: boolean }) => new Database(p, o?.readonly ? { readonly: true } : {}),
         dataRoot,
@@ -221,6 +222,9 @@ describe('J5 (FIXTURE MODEL): product runtime undo and restart recovery with rea
         expect(persistence.manager.listCheckpoints(a9SessionId).length).toBeGreaterThanOrEqual(1);
       }
     } finally {
+      if (persistence?.status === 'ready' && (persistence.manager.db as any).open) {
+        persistence.manager.db.close();
+      }
       stall.release();
       await model.close();
       await stall.close();
