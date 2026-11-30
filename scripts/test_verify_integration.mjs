@@ -15,7 +15,7 @@ const names = ['workspace', 'state', 'runner', 'git-adapter', 'gateway', 'core',
 const selectedOrder = ['gateway', 'workspace', 'state', 'core', 'runner', 'git-adapter', 'shell'];
 function run({ quick = false, failBuild = false, failTest = false, missingDependency = false, customLint = false, nativeBroken = false, args = [],
   platform = 'linux', env = {}, execPath = '/usr/bin/node', caseInsensitiveFs = false,
-  dependencyScan = { violations: [], staleBaseline: [] }, scanFixtureRoot = null } = {}) {
+  dependencyScan = { violations: [] }, scanFixtureRoot = null } = {}) {
   const calls = [];
   const scans = [];
   const created = [];
@@ -174,17 +174,17 @@ console.log('PASS: Windows runs npm-cli.js with the current Node and preserves c
 assert.deepEqual(full.scans, ['/repo']);
 assert.deepEqual(quick.scans, ['/repo']);
 for (const dependencyScan of [
-  { violations: [{ rule: 'build-closure', where: 'src/runner/tests/x.test.ts:3', target: 'src/state/dist' }], staleBaseline: [] },
-  { violations: [], staleBaseline: ['src/state/tests/gone.test.ts'] },
+  { violations: [{ rule: 'build-closure', where: 'src/runner/tests/x.test.ts:3', target: 'src/state/dist' }] },
+  { violations: [{ rule: 'reverse-layer', where: 'src/gateway/tests/x.test.ts:1', target: 'src/shell/product/a9-agent-runtime' }] },
 ]) {
   for (const quickMode of [false, true]) {
     const guarded = run({ quick: quickMode, dependencyScan });
     assert.equal(guarded.exitCode, 1);
     assert.ok(guarded.calls.every(({ args }) => args[1] !== 'build' && args[0] !== 'test'));
-    assert.ok(guarded.errors.some((line) => line.includes('模块依赖方向') && (line.includes('src/runner/tests/x.test.ts:3') || line.includes('gone.test.ts'))));
+    assert.ok(guarded.errors.some((line) => line.includes('模块依赖方向') && line.includes(dependencyScan.violations[0].where)));
   }
 }
-console.log('PASS: dependency-direction guard runs before any build and fails on new violations or stale baseline entries');
+console.log('PASS: dependency-direction guard runs before any build and fails on closure and reverse-layer violations');
 
 // Real scanner, real coordinator: a fixture repository whose runner test references state/dist
 // (runner's closure is runner only). `npm run build` is `verify_integration.mjs --quick`.
@@ -195,9 +195,7 @@ const fixture = mkdtempSync(join(tmpdir(), 'verify-dependency-guard-'));
 try {
   for (const file of ['scripts/verify_integration.mjs', 'scripts/lib/module_graph.mjs', 'src/core/src/state-machine.ts',
     'src/core/src/runtime.ts', 'src/core/src/loop-control.ts', 'src/core/src/policy.ts', 'src/workspace/src/apply.ts',
-    'src/runner/src/runner.ts', 'src/git-adapter/src/adapter.ts',
-    // The real reverse-layer baseline applies to the fixture, so its source files come along.
-    ...moduleGraph.REVERSE_TEST_DEPENDENCY_BASELINE.map((edge) => edge.split(' -> ')[0])]) {
+    'src/runner/src/runner.ts', 'src/git-adapter/src/adapter.ts']) {
     mkdirSync(dirname(join(fixture, file)), { recursive: true });
     copyFileSync(join(repositoryRoot, file), join(fixture, file));
   }
@@ -278,6 +276,27 @@ try {
     assert.equal(blocked.built, false, file);
     assert.ok(blocked.stderr.includes(`production-isolation ${file}:1 -> src/state/dist`), blocked.stderr);
   }
+  // Test all five previously exempt edges through the real build entry point.
+  const formerExceptions = [
+    ['src/gateway/tests/a9-05-journeys.test.ts', 'a9-agent-runtime'],
+    ['src/state/tests/a9-66-history-scope-and-keyset.test.ts', 'a9-history'],
+    ['src/state/tests/a9-66-history-search-async.test.ts', 'a9-history'],
+    ['src/state/tests/a9-66-provider-context-async.test.ts', 'a9-agent-runtime'],
+    ['src/state/tests/a9-history-search.test.ts', 'a9-history'],
+  ];
+  for (const [file, entry] of formerExceptions) {
+    mkdirSync(dirname(join(fixture, file)), { recursive: true });
+    writeFileSync(join(fixture, file), "require('../../shell/product/" + entry + "');\n");
+  }
+  const reverseBlocked = verify('export {};\n');
+  assert.equal(reverseBlocked.status, 1);
+  assert.equal(reverseBlocked.built, false);
+  for (const [file, entry] of formerExceptions) {
+    assert.ok(reverseBlocked.stderr.includes('reverse-layer ' + file + ':1 -> src/shell/product/' + entry), reverseBlocked.stderr);
+    rmSync(join(fixture, file));
+  }
+  console.log('PASS: the real build guard rejects all five formerly exempt reverse references');
+
   // Without an installed typescript nothing is checked, so nothing is built.
   rmSync(typescriptLink);
   const unchecked = verify('export {};\n');

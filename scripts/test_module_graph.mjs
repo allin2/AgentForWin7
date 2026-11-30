@@ -4,7 +4,7 @@ import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import {
-  BUILD_ORDER, MODULES, MODULE_DEPENDENCIES, REVERSE_TEST_DEPENDENCY_BASELINE, buildClosure, edgeTarget,
+  BUILD_ORDER, MODULES, MODULE_DEPENDENCIES, buildClosure,
   extractPathLiterals, resolveRelativeLiteral, scanModuleDependencies,
 } from './lib/module_graph.mjs';
 
@@ -27,17 +27,9 @@ assert.deepEqual([...buildClosure(['git-adapter'])].sort(), ['git-adapter', 'run
 assert.deepEqual([...buildClosure(['gateway'])].sort(), ['core', 'gateway', 'git-adapter', 'runner', 'state', 'workspace']);
 console.log('PASS: module graph is complete, ordered and closes transitively');
 
-// The reverse-layer baseline was frozen at five edges in R1 and emptied in R2 (G-09 moved those tests
-// into src/shell/tests). It stays empty: a lower-module test that needs the composition root belongs in
-// src/shell/tests, so any edge added to module_graph.mjs fails here even when the build guard accepts it.
-assert.deepEqual([...REVERSE_TEST_DEPENDENCY_BASELINE], [],
-  'reverse-layer baseline must stay empty (R2 G-09); move the test into src/shell/tests instead');
-
-// The current tree has no violation and its reverse-layer baseline is exact.
 const current = scanModuleDependencies(repositoryRoot);
 assert.deepEqual(current.violations, []);
-assert.deepEqual(current.staleBaseline, []);
-console.log('PASS: repository tree has no dependency-direction violation; reverse-layer baseline is empty (R2 G-09)');
+console.log('PASS: repository tree has no dependency-direction violation');
 
 // Literals: comments are skipped; strings, templates and regex literals keep their slashes.
 const lexed = extractPathLiterals([
@@ -77,12 +69,6 @@ for (const spec of ['../../c/dist', './../../c/dist', '..\\..\\c\\dist', '.\\..\
 }
 for (const spec of ['c/dist', '/abs/c/dist', 'C:\\c\\dist', '../../../../outside', '.hidden']) {
   assert.equal(resolveRelativeLiteral('src/a/tests/x.test.ts', spec), null, spec);
-}
-assert.equal(edgeTarget('src/shell/product/a9-history.js'), 'src/shell/product/a9-history');
-assert.equal(edgeTarget('src/shell/product/a9-history'), 'src/shell/product/a9-history');
-assert.equal(edgeTarget('src/shell/product/types.d.ts'), 'src/shell/product/types');
-for (const suffix of ['.cts', '.mts', '.cjs', '.mjs', '.tsx', '.jsx', '.d.cts', '.d.mts', '.json']) {
-  assert.equal(edgeTarget(`src/shell/product/a9-history${suffix}`), 'src/shell/product/a9-history', suffix);
 }
 console.log('PASS: literals skip comments, keep string/regex slashes and normalize ./, \\ and .. segments');
 
@@ -205,7 +191,7 @@ console.log(`PASS: ${reviewCases.length} review counterexamples (rounds 1-9, P2-
 // Fail closed: what the compiler cannot read exactly as the engine runs it is a finding of its own.
 const scanText = (text, name = 'x.test.js') => scanModuleDependencies('/repo', {
   fs: { readdirSync: (directory) => (/[\\/]a$/.test(directory) ? [{ name, isDirectory: () => false }] : []), readFileSync: () => text },
-  dependencies: { a: [], c: [] }, baseline: [], repositoryRoot,
+  dependencies: { a: [], c: [] }, repositoryRoot,
 }).violations.map(({ rule, where, target, kind }) => `${rule} ${where} ${target} ${kind}`);
 for (const [text, where, name] of [
   ["f(\n  a b c", '2 TS1005'], ["(async <b, c> (/'/)); require('../c/dist')", '1 TS1138'], ["x\n--> /*\nrequire('../c/dist')\n--> */", '2 TS1109'],
@@ -285,22 +271,15 @@ try {
   write('src/a/node_modules/pkg/index.js', "require('../../../c/dist');\n");
   write('src/a/dist/index.js', "require('../../c/dist');\n");
   write('src/b/tests/root.test.ts', "const r = require(\"../../shell/product/runtime\");\n");
-  write('src/b/tests/allowed.test.ts', 'const r = require(`../../shell/product/history`);\n');
-  write('src/b/tests/allowed-js.test.ts', "const r = require('../../shell/product/history.js');\n");
+  write('src/b/tests/history-template.test.ts', 'const r = require(`../../shell/product/history`);\n');
+  write('src/b/tests/history-js.test.ts', "const r = require('../../shell/product/history.js');\n");
   write('src/b/tests/widened.test.ts', "const h = require('../../shell/product/history');\nconst o = require('../../shell/product/other');\n");
   write('src/c/tests/c.test.ts', "import '../src/own';\n");
   write('src/shell/product/main.js', "require('../../a/dist');\nrequire('../dist/ipc');\n");
   write('src/shell/src/ipc.ts', "export {};\n");
 
-  const baseline = [
-    'src/b/tests/allowed.test.ts -> src/shell/product/history',
-    'src/b/tests/allowed-js.test.ts -> src/shell/product/history',
-    'src/b/tests/widened.test.ts -> src/shell/product/history',
-    'src/b/tests/removed.test.ts -> src/shell/product/history',
-    'src/b/tests/allowed.test.ts -> src/shell/product/vanished',
-    'src/b/tests/root.test.mts -> src/shell/product/history',
-  ];
-  const result = scanModuleDependencies(fixture, { dependencies, baseline });
+  write('src/shell/tests/product/own.test.ts', "require('../../product/history');\n");
+  const result = scanModuleDependencies(fixture, { dependencies });
   const closureViolation = (file, line, target, kind = 'module') => ({
     rule: 'build-closure', where: `src/a/tests/${file}:${line}`, target, kind, detail: 'c not in a closure',
   });
@@ -323,36 +302,22 @@ try {
     closureViolation('re-export.test.ts', 1, 'src/c/dist'),
     closureViolation('stale.test.ts', 3, 'src/c/dist/index.js'),
     closureViolation('static-import.test.ts', 1, 'src/c/dist'),
+    { rule: 'reverse-layer', where: 'src/b/tests/history-js.test.ts:1', target: 'src/shell/product/history.js', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/b/tests/history-template.test.ts:1', target: 'src/shell/product/history', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/b/tests/root.test.mts:1', target: 'src/shell/product/history.cjs', kind: 'module' },
     { rule: 'reverse-layer', where: 'src/b/tests/root.test.mts:2', target: 'src/shell/product/other.mjs', kind: 'module' },
     { rule: 'reverse-layer', where: 'src/b/tests/root.test.ts:1', target: 'src/shell/product/runtime', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/b/tests/widened.test.ts:1', target: 'src/shell/product/history', kind: 'module' },
     { rule: 'reverse-layer', where: 'src/b/tests/widened.test.ts:2', target: 'src/shell/product/other', kind: 'module' },
   ]);
   // A regex after a statement head is not a path literal.
   assert.ok(!result.violations.some(({ where }) => where.startsWith('src/a/tests/statement-head.test.ts')));
-  // Comment-only references produce nothing; a baselined file gains no allowance for a new target;
-  // an edge whose file or target disappeared is stale.
   assert.ok(!result.violations.some(({ where }) => where.startsWith('src/a/tests/comments.test.ts')));
-  assert.deepEqual(result.staleBaseline, [
-    'src/b/tests/removed.test.ts -> src/shell/product/history',
-    'src/b/tests/allowed.test.ts -> src/shell/product/vanished',
-  ]);
 
-  // Declaring the dependency and baselining the exact edges clears exactly those findings.
-  const fixed = scanModuleDependencies(fixture, {
-    dependencies: { ...dependencies, a: ['b', 'c'] },
-    baseline: [
-      'src/b/tests/allowed.test.ts -> src/shell/product/history',
-      'src/b/tests/allowed-js.test.ts -> src/shell/product/history',
-      'src/b/tests/root.test.mts -> src/shell/product/history',
-      'src/b/tests/root.test.mts -> src/shell/product/other',
-      'src/b/tests/root.test.ts -> src/shell/product/runtime',
-      'src/b/tests/widened.test.ts -> src/shell/product/history',
-      'src/b/tests/widened.test.ts -> src/shell/product/other',
-    ],
-  });
-  assert.deepEqual(fixed.violations.map(({ rule }) => rule), Array(5).fill('production-isolation'));
-  assert.deepEqual(fixed.staleBaseline, []);
+  // Declaring a build dependency clears closure findings only.
+  const fixed = scanModuleDependencies(fixture, { dependencies: { ...dependencies, a: ['b', 'c'] } });
+  assert.deepEqual(fixed.violations, result.violations.filter(({ rule }) => rule !== 'build-closure'));
 } finally {
   rmSync(fixture, { recursive: true, force: true });
 }
-console.log('PASS: isolation, closure and exact-edge reverse rules fire with file:line for ./, \\, .., import(), export from, String.raw and .cts/.mts/.tsx sources; comments, node_modules and dist are skipped');
+console.log('PASS: isolation, closure and reverse-layer rules fire with file:line for ./, \\, .., import(), export from, String.raw and .cts/.mts/.tsx sources; comments, node_modules and dist are skipped');

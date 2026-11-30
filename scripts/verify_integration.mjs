@@ -263,10 +263,9 @@ function runDesignGuards() {
     reportFailure('design-guards', `${dependencyGuard}: ${error.message}`);
     return;
   }
-  const { violations, staleBaseline } = scan;
-  if (violations.length > 0 || staleBaseline.length > 0) {
+  const { violations } = scan;
+  if (violations.length > 0) {
     const details = violations.slice(0, 10).map((item) => `${item.rule} ${item.where} -> ${item.target}（${item.kind}）`);
-    if (staleBaseline.length > 0) details.push(`基线已无对应引用，请删除：${staleBaseline.join(', ')}`);
     reportFailure('design-guards', `${dependencyGuard}: ${details.join('；')}`);
   } else {
     console.log(`[verify] design-guards 通过：${dependencyGuard}`);

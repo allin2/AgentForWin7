@@ -90,8 +90,7 @@ assert.deepEqual(JSON.parse(list.stdout).groups, GROUPS);
 assert.equal(spawnSync(process.execPath, [cli, '--group', 'unknown'], { encoding: 'utf8' }).status, 1);
 console.log('PASS: groups, real CLI, release discovery, single build, failure and downstream barriers');
 
-// Default CI runs the tools group on push and pull_request. The build guard alone does not see an
-// edge added to both the source and REVERSE_TEST_DEPENDENCY_BASELINE; test_module_graph.mjs does.
+// Default CI runs the tools group on push and pull_request, including the module-graph contract tests.
 const repositoryRoot = fileURLToPath(new URL('..', import.meta.url));
 const packageScripts = JSON.parse(readFileSync(join(repositoryRoot, 'package.json'), 'utf8')).scripts;
 assert.equal(packageScripts['verify:tools'], 'node scripts/verify_project.mjs --group tools');
@@ -114,4 +113,4 @@ const runnerLock = JSON.parse(readFileSync(join(repositoryRoot, 'src', 'runner',
 const lockedTypescript = runnerLock.packages['node_modules/typescript'];
 assert.match(lockedTypescript.version, /^5\.3\.\d+$/);
 assert.match(lockedTypescript.integrity, /^sha512-/);
-console.log('PASS: default CI runs verify:tools (module graph freeze included) with only the locked src/runner packages and no lifecycle script');
+console.log('PASS: default CI runs verify:tools (module graph checks included) with only the locked src/runner packages and no lifecycle script');

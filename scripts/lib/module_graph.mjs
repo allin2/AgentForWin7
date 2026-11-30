@@ -28,14 +28,6 @@ export const BUILD_ORDER = Object.freeze(['workspace', 'state', 'runner', 'git-a
 /** The only production code allowed to load sibling modules (Electron main-process composition root). */
 export const COMPOSITION_ROOT = 'src/shell/product';
 
-/**
- * Edges from lower-module tests into the shell composition root, as
- * `<source file> -> <target without extension>`. Empty since R2 G-09 moved the last five such tests into
- * src/shell/tests (ledger G-09): every lower-module test reference to the composition root now fails the
- * guard, and scripts/test_module_graph.mjs fails if an edge is added here.
- */
-export const REVERSE_TEST_DEPENDENCY_BASELINE = Object.freeze([]);
-
 export function buildClosure(selected, dependencies = MODULE_DEPENDENCIES) {
   const closure = new Set(selected);
   const visit = (name) => {
@@ -184,9 +176,6 @@ export function resolveRelativeLiteral(fileRel, value) {
   return target.startsWith('../') ? null : target;
 }
 
-/** Baseline target form: a module entry without its `.js`/`.ts`/`.cjs`/`.mts`/`.tsx`/`.d.ts`/`.json` suffix. */
-export const edgeTarget = (target) => target.replace(/(?:\.d)?\.(?:[cm]?[jt]s|[jt]sx|json)$/, '');
-
 // Every suffix tsc compiles under the packages' `include: ["src/**/*"]` (.ts/.tsx/.mts/.cts and their
 // .d.* forms) plus the JavaScript that Node, Jest helpers and the composition root load.
 const SOURCE_FILE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
@@ -211,8 +200,7 @@ function listSourceFiles(directory, fs) {
  * 1. `src/<m>/src/**` never references another module (packages compose only through the root).
  * 2. A reference to `src/<s>/dist` from module m requires s in m's build closure, otherwise
  *    `--module m` would test a stale or missing sibling build.
- * 3. A lower module referencing the composition root must be an exact baseline edge
- *    (`<file> -> <target>`); a baseline edge no longer present in the source is reported stale.
+ * 3. Only Shell may reference the composition root.
  * 4. A file the compiler cannot read unambiguously is reported (`unreadable-source`, see unreadableAt).
  * `.ts`/`.tsx`/`.mts`/`.cts` sources are parsed as TypeScript, the others as JavaScript.
  * Limits: paths assembled at run time (path.join of single segments, substitutions) are not seen.
@@ -222,10 +210,8 @@ export function scanModuleDependencies(repositoryRoot, options = {}) {
   const fs = options.fs ?? { readdirSync, readFileSync };
   const ts = loadTypescript({ repositoryRoot, ...options });
   const dependencies = options.dependencies ?? MODULE_DEPENDENCIES;
-  const baseline = new Set(options.baseline ?? REVERSE_TEST_DEPENDENCY_BASELINE);
   const modules = Object.keys(dependencies);
   const violations = [];
-  const edgesSeen = new Set();
   for (const moduleName of modules) {
     const moduleRoot = join(repositoryRoot, 'src', moduleName);
     const closure = buildClosure([moduleName], dependencies);
@@ -253,15 +239,12 @@ export function scanModuleDependencies(repositoryRoot, options = {}) {
           } else if (parts[2] === 'dist' && !closure.has(sibling)) {
             violations.push({ rule: 'build-closure', ...finding, detail: `${sibling} not in ${moduleName} closure` });
           }
-          if (`${parts.slice(0, 3).join('/')}` === COMPOSITION_ROOT) {
-            const edge = `${rel} -> ${edgeTarget(target)}`;
-            edgesSeen.add(edge);
-            if (!baseline.has(edge)) violations.push({ rule: 'reverse-layer', ...finding });
+          if (parts.slice(0, 3).join('/') === COMPOSITION_ROOT) {
+            violations.push({ rule: 'reverse-layer', ...finding });
           }
         }
       }
     }
   }
-  const staleBaseline = [...baseline].filter((edge) => !edgesSeen.has(edge));
-  return { violations, staleBaseline };
+  return { violations };
 }

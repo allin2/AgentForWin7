@@ -53,7 +53,8 @@ node scripts/test_audit_tool_tokens.mjs
 `import`、`export … from`、`import x = require()`、`import('…')` 类型、`import()`、`require()`、`require.resolve()` 的说明符记为 `module`，其他相对路径字面量记为 `path`，两类都检查。历轮反例见 `test_module_graph.mjs`。
 `\` 视为分隔符，`./`、`..` 按 POSIX 折叠后，判断是否落入兄弟 `src/<模块>/`。
 扫描执行三条规则。各包 `src/` 不引用兄弟模块。引用兄弟 `dist` 时，被引用模块必须在当前模块的构建闭包内。下层模块测试不能引用 `src/shell/product`。
-新增依赖先改 `MODULE_DEPENDENCIES`。反向基线自 R2 G-09 起为空：下层测试需要组合根时，放入 `src/shell/tests`；`test_module_graph.mjs` 要求基线保持为空，新增条目即失败。该检查不在构建守卫内，默认 CI 的 docs job 先执行 `npm ci --prefix src/runner --ignore-scripts`，再通过 `npm run verify:tools` 执行。运行期拼接的路径不在扫描范围内。
+新增依赖先改 `MODULE_DEPENDENCIES`。需要组合根的测试放入 `src/shell/tests`。构建守卫直接拒绝下层模块对组合根的引用。
+默认 CI 的 docs job 先执行 `npm ci --prefix src/runner --ignore-scripts`，再通过 `npm run verify:tools` 执行守卫反例测试。运行期拼接的路径不在扫描范围内。
 每次从源码构建所选消费者的依赖闭包；拒绝未知模块、缺失测试文件和编译失败，Jest 无测试仍非零退出。
 每步输出真实命令、退出码和耗时；`[verify-timing]` 区分构建与测试。无需为小改动运行全部模块。
 现有各包 `lint` 为 `tsc --noEmit`，构建已执行同类类型检查，因此不重复编译；Shell lint 还检查 JS 入口，保留。
