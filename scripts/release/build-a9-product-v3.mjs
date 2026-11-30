@@ -27,6 +27,10 @@ import { extractZip, getZipEntry, readZipEntries, readZipEntry, writeDeterminist
 import { verifyV26ReturnReview } from './a9-v26-return-evidence.mjs';
 import { applyHelperRecoveryToSbom, loadRecoveredHelper, validateRunnerInputSelection, verifyHelperRecoveryManifest } from './a9-helper-recovery.mjs';
 import { candidateIdentity, createCandidateContract, renderCandidateSuiteFile } from './a9-candidate-suite.mjs';
+import {
+  isOfficeDeveloperLock, officeDeveloperLockId, officePdfDeveloperLockId, officePdfR2DeveloperLockId, stageOfficeDeveloperInputs,
+  validateOfficePdfPin, validateOfficePdfRunner, verifyOfficeDeveloperInputs, verifyOfficeZipBindings,
+} from './a9-78-office-package.mjs';
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, '..', '..');
@@ -46,6 +50,24 @@ const RELEASE_PROFILES = {
     smokeScript: 'a9-batch2-smoke.cjs', fixturesScript: 'a9-batch2-fixtures.cjs',
     requestScript: 'a9-batch2-desktop-request.cjs', controllerScript: 'a9-batch2-desktop-controller.ps1',
     driverFile: 'a9-batch2-driver.cjs', evidenceDirectory: 'a9-batch2-evidence',
+  },
+  [officeDeveloperLockId]: {
+    task: 'A9-78', developmentOnly: true,
+    releaseId: 'WIN7-CODING-AGENT-A9-78-DEV', version: '0.3.0-a9.78.dev.1',
+    taskBook: 'docs/tasks/A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md',
+    lockFile: 'a9-78-dev-input-lock.json', kitFile: 'A9_78_DEVELOPER_CHECK.json',
+  },
+  [officePdfDeveloperLockId]: {
+    task: 'A9-78', developmentOnly: true, officePdf: true,
+    releaseId: 'WIN7-CODING-AGENT-A9-78-DEV', version: '0.3.0-a9.78.dev.2',
+    taskBook: 'docs/tasks/A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md',
+    lockFile: 'a9-78-pdf-dev-input-lock.json', kitFile: 'A9_78_DEVELOPER_CHECK.json',
+  },
+  [officePdfR2DeveloperLockId]: {
+    task: 'A9-78', developmentOnly: true, officePdf: true, officePdfCandidateSource: true,
+    releaseId: 'WIN7-CODING-AGENT-A9-78-DEV', version: '0.3.0-a9.78.dev.3',
+    taskBook: 'docs/tasks/A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md',
+    lockFile: 'a9-78-pdf-r2-dev-input-lock.json', kitFile: 'A9_78_DEVELOPER_CHECK.json',
   },
   'A9-ALPHA10-INPUTS-D013-V26-MANAGED': {
     task: 'A9-73', candidate: 'WIN7-64', candidateTentative: true, batch2: true,
@@ -368,12 +390,15 @@ function manifestStatus(profile) {
 // 协议 v3 流式 helper 的包：A9-30/31/32 开发包与正式 batch2 候选。
 function usesStreamingProtocol(profile) { return Boolean(profile.developmentOnly || profile.batch2); }
 // 新 Profile 在描述符与 manifest 中写入锁身份，运行时据此区分开发包与正式 batch2；旧 Profile 的字节不变。
-function stampsLockIdentity(profile) { return profile.task === 'A9-32' || profile.task === 'A9-59' || Boolean(profile.batch2); }
+function stampsLockIdentity(profile) { return ['A9-32', 'A9-59', 'A9-78'].includes(profile.task) || Boolean(profile.batch2); }
 function developerCases(profile) {
+  if (profile.task === 'A9-78') return ['PACKAGED-OFFICE-INPUTS', 'RUN-PYTHON', 'BUSYBOX', 'XLS-EXTRACTION', 'EXCEL-RECONCILIATION',
+    ...(profile.officePdf ? ['PDF-EXTRACTION', 'PDF-DIFF', 'PDF-SEARCH', 'PDF-SCANNED-REJECTION'] : [])];
   if (profile.task === 'A9-59') return ['HISTORY-PAGING', 'DELIVERY-METADATA', 'CHAT-ENTRY', 'BROWSE-ISOLATION', 'RESTART-NO-REPLAY'];
   return profile.task === 'A9-32' ? ['CONT-01', 'CONT-02', 'CONT-03'] : ['S01', 'S02', 'S03', 'S04', 'S05', 'S06'];
 }
 function helperDeliveryNote(profile) {
+  if (profile.task === 'A9-78') return 'D-013 protocol v3 with pinned portable Python and BusyBox; Job Object provides process-tree cleanup';
   return profile.task === 'A9-30'
     ? 'v26 protocol v3 current-user streaming; Job containment is not a security sandbox'
     : 'v26 managed revision protocol v3 output and explicit Job ownership release; not a security sandbox';
@@ -638,7 +663,12 @@ export function buildA9ProductCandidate(options) {
   const lockPath = path.resolve(options.lockPath);
   const lock = loadJson(lockPath);
   const profile = validateA9Lock(lock);
+  const officeDeveloper = isOfficeDeveloperLock(lock.lock_id);
   validateRunnerInputSelection(options, profile);
+  if (officeDeveloper && (!options.officeArtifacts || options.runnerProductZip)) throw new Error('A9_78_OFFICE_INPUTS_REQUIRED');
+  if (!officeDeveloper && options.officeArtifacts) throw new Error('A9_OFFICE_DEVELOPER_LOCK_REQUIRED');
+  if (profile.officePdf && !options.pdfArtifacts) throw new Error('A9_78_PDF_ARTIFACTS_REQUIRED');
+  if (!profile.officePdf && options.pdfArtifacts) throw new Error('A9_PDF_DEVELOPER_LOCK_REQUIRED');
   const currentHead = git(root, ['rev-parse', 'HEAD']).trim();
   const sourceCommit = options.sourceCommit || currentHead;
   if (!/^[a-f0-9]{40}$/.test(sourceCommit)) throw new Error('A9_SOURCE_COMMIT_INVALID');
@@ -648,7 +678,8 @@ export function buildA9ProductCandidate(options) {
   const sourceStatus = git(root, ['status', '--porcelain', '--untracked-files=all']).trim();
   if (profile.developmentOnly) {
     if (sourceStatus || options.allowUncommitted) throw new Error('A9_V26_CLEAN_SOURCE_REQUIRED');
-    verifyV26CommittedInputs(root, lock);
+    if (officeDeveloper) verifyOfficeDeveloperInputs(root, lockPath, lock, git);
+    else verifyV26CommittedInputs(root, lock);
   }
   // 正式 batch2 与开发包使用同一批已核验 v26 原生输入，因此同样核对批准注册表、构建包和锁定源码；
   // 预演构建允许 allowUncommitted，但其 manifest 标 external_acceptance_eligible=false。
@@ -708,7 +739,7 @@ export function buildA9ProductCandidate(options) {
         electron_abi: lock.inputs.storage_return_zip.electron_abi,
         state_schema: 4,
         native_root: '../native',
-        trusted_shell: 'POWERSHELL_5_1_PREFERRED_CMD_FALLBACK',
+        trusted_shell: officeDeveloper ? 'PACKAGED_BUSYBOX_PREFERRED_WINDOWS_SHELL_FALLBACK' : 'POWERSHELL_5_1_PREFERRED_CMD_FALLBACK',
         interactive_terminal: 'DISABLED',
         browser: 'DISABLED_DENY_BY_DEFAULT',
       },
@@ -720,6 +751,8 @@ export function buildA9ProductCandidate(options) {
     if (usesStreamingProtocol(profile)) runnerManifest.streaming_profile = { id: 'a9-trusted-shell-current-user-v2', protocol_version: 3, token: 'current_user', security_sandbox: false };
     writeJson(path.join(nativeRoot, 'runner', 'runner-manifest.json'), runnerManifest);
     extractStorageRuntime(storageZip, nativeRoot);
+    const officeInput = officeDeveloper
+      ? stageOfficeDeveloperInputs(root, stage, nativeRoot, appRoot, lock, options.officeArtifacts, options.pdfArtifacts) : null;
     assertNativeOutsideApp(stage);
     verifyPackagedJavaScript(appRoot);
 
@@ -737,7 +770,9 @@ export function buildA9ProductCandidate(options) {
       state_schema: 4,
       data_root: '%LOCALAPPDATA%\\Win7CodingAgent\\a9',
       portable_flag: '--portable',
-      unsupported: ['interactive-terminal', 'browser-automation', 'automatic-update', 'office-specialized-editing'],
+      unsupported: ['interactive-terminal', 'browser-automation', 'automatic-update',
+        ...(officeDeveloper ? [...(profile.officePdf ? [] : ['pdf-text-extraction']),
+          'ocr', 'excel-formula-recalculation', 'office-macros'] : ['office-specialized-editing'])],
     });
 
     const licensesRoot = path.join(stage, 'licenses');
@@ -746,6 +781,24 @@ export function buildA9ProductCandidate(options) {
     if (!fs.existsSync(path.join(stage, 'LICENSE'))) throw new Error('A9_ELECTRON_LICENSE_MISSING');
     fs.copyFileSync(path.join(stage, 'LICENSE'), path.join(licensesRoot, 'ELECTRON-MIT.txt'));
     const sbom = buildSbom(lock, sourceCommit, electronZip, runnerZip, storageZip, runtimeDependencies);
+    if (officeInput) {
+      for (const [name, type, item] of [
+        ['CPython', 'application', { ...officeInput.python.archive, version: officeInput.python.version }],
+        ['BusyBox-w32', 'application', officeInput.busybox],
+        ...officeInput.python.wheels.map((wheel) => [wheel.filename, 'library', wheel]),
+      ]) {
+        sbom.components.push({ name, type, version: item.version, hashes: [{ alg: 'SHA-256', content: item.sha256 }],
+          licenses: [{ license: { name: item.license } }], externalReferences: [{ type: 'distribution', url: item.source }] });
+      }
+    }
+    if (profile.officePdf) {
+      const pdf = loadJson(path.join(stage, 'a9-78-pdfium-source-lock.json')).upstream;
+      sbom.components.push({ name: 'A9 PDFium text extractor', type: 'application', version: pdf.commit,
+        hashes: [{ alg: 'SHA-256', content: lock.office.pdf.sha256 }],
+        licenses: [{ license: { name: pdf.license } }],
+        externalReferences: [{ type: 'vcs', url: pdf.repository }],
+        properties: [{ name: 'win7:notices', value: 'resources/native/office/pdf/notices-manifest.json' }] });
+    }
     if (recovered) applyHelperRecoveryToSbom(sbom, recovered.recovery);
     if (usesStreamingProtocol(profile)) {
       sbom.components.find((c) => c.name === 'D-013 native helper').properties = [{ name: 'win7:delivery_note', value: helperDeliveryNote(profile) }];
@@ -755,8 +808,15 @@ export function buildA9ProductCandidate(options) {
     const licenses = usesStreamingProtocol(profile)
       ? licenseInventory(lock).replace('Process containment compatibility input', 'v26 protocol v3 current-user streaming; not a security sandbox')
       : licenseInventory(lock);
-    fs.writeFileSync(path.join(stage, 'THIRD_PARTY_LICENSES.md'), licenses, 'utf8');
-    fs.writeFileSync(path.join(stage, 'INSTALLATION.md'), profile.developmentOnly
+    fs.writeFileSync(path.join(stage, 'THIRD_PARTY_LICENSES.md'), licenses + (officeInput
+      ? '\nPortable Office licenses are in `resources/native/office`: CPython and wheel notices under `python`, and GPL-2.0, source archive and upstream identity under `busybox`.\n'
+      : '') + (profile.officePdf
+      ? '\nPDFium and its static third-party notices are in `resources/native/office/pdf/notices`. The adjacent notices manifest binds them to the shipped extractor.\n'
+      : ''), 'utf8');
+    fs.writeFileSync(path.join(stage, 'INSTALLATION.md'), officeDeveloper
+      ? '# A9-78 developer check package\n\nExtract into a fresh local directory. From that directory, run `electron.exe resources\\app --portable` as a standard user. Keep the package on a local disk. Portable Office uses the bundled Python and BusyBox. On Win7, the Python runtime assumes the required DLL loader updates (KB2533623 or equivalent) and UCRT.\n\nWindows product validation and formal acceptance are NOT_PERFORMED. ' +
+        (profile.officePdf ? 'Text PDF extraction uses the bundled D-013 and PDFium. Scanned PDFs are unsupported.\n' : 'PDF extraction is not included.\n')
+      : profile.developmentOnly
       ? '# ' + profile.task + ' developer check package\n\nOffline Windows x64 / Electron 22 / protocol v3. Extract to a new directory and use an isolated test data root. This package has no formal candidate identity or authority. Win7, Alpha ' + (profile.version ? profile.version.split('alpha.')[1] : '2') + ' and RC are NOT_PERFORMED.\n'
       : profile.batch2 ? batch2InstallationGuide(lock, profile) : installationGuide(lock), 'utf8');
     fs.copyFileSync(lockPath, path.join(stage, profile.lockFile));
@@ -837,6 +897,13 @@ export function buildA9ProductCandidate(options) {
         runner_helper_protocol: lock.inputs.runner_return_zip.protocol_version,
         better_sqlite3_node: lock.inputs.storage_return_zip.required_entry_sha256,
         electron_abi: lock.inputs.storage_return_zip.electron_abi,
+        ...(officeDeveloper ? {
+          office_manifest: lock.office.manifest_sha256,
+          office_excel_script: lock.office.excel_script_sha256,
+          office_python: lock.office.python,
+          office_busybox: lock.office.busybox,
+          ...(profile.officePdf ? { office_pdf: lock.office.pdf } : {}),
+        } : {}),
       },
       ...(profile.developmentOnly ? { development_inputs: { native_input_lock_sha256: sha256File(lockPath),
         ...(recovered ? { helper_recovery: recovered.recovery } : {}) } } : { release_authority: {
@@ -910,8 +977,11 @@ export function verifyA9ProductZip(zipPath, lockOrPath) {
     sbomEntry ? JSON.parse(readZipEntry(sbomEntry).toString('utf8')) : undefined);
   if (manifest.development_inputs?.helper_recovery && !sbomEntry) throw new Error('A9_HELPER_RECOVERY_SBOM_MISMATCH');
   const expected = new Set([`${rootPrefix}release-manifest.json`]);
+  const officePaths = isOfficeDeveloperLock(lock.lock_id) ? new Set([`${rootPrefix}release-manifest.json`.toLowerCase()]) : null;
   for (const file of manifest.files || []) {
     const name = `${rootPrefix}${file.path}`;
+    if (officePaths?.has(name.toLowerCase())) throw new Error(`A9_78_OFFICE_ZIP_DUPLICATE_FILE:${file.path}`);
+    officePaths?.add(name.toLowerCase());
     const entry = byName.get(name);
     if (!entry) throw new Error(`A9_ZIP_MANIFEST_FILE_MISSING:${file.path}`);
     const bytes = readZipEntry(entry);
@@ -919,6 +989,11 @@ export function verifyA9ProductZip(zipPath, lockOrPath) {
     expected.add(name);
   }
   for (const entry of entries) if (!expected.has(entry.name)) throw new Error(`A9_ZIP_UNMANIFESTED_FILE:${entry.name}`);
+  if (officePaths) verifyOfficeZipBindings(lock, manifest, (relative) => {
+    const entry = byName.get(rootPrefix + relative);
+    if (!entry) throw new Error(`A9_ZIP_CLOSURE_MISSING:${relative}`);
+    return readZipEntry(entry);
+  });
   const commonClosure = [
     'resources/app/product/main.js',
     'resources/app/product/active-workspace-store.js',
@@ -995,6 +1070,7 @@ function batch2InstallationGuide(lock, profile) {
 }
 
 export function packageApplicationName(profile) {
+  if (profile.task === 'A9-78') return 'win7-coding-agent-a9-78-developer';
   if (profile.task === 'A9-59') return 'win7-coding-agent-a9-alpha8-developer';
   return profile.developmentOnly ? 'win7-coding-agent-a9-alpha2-developer'
     : profile.batch2 ? `win7-coding-agent-a9-alpha${profile.version.split('alpha.')[1]}` : 'win7-coding-agent-a9-alpha1';
@@ -2535,6 +2611,23 @@ function scanSensitivePayload(stage) {
 }
 
 export function validateA9Lock(lock) {
+  if (isOfficeDeveloperLock(lock?.lock_id)) {
+    const profile = RELEASE_PROFILES[lock.lock_id];
+    const runnerProfile = profile.officePdf ? 'D-013-a9-78-office-pdf-a9-trusted-shell-current-user'
+      : 'D-013-a9-78-office-a9-trusted-shell-current-user';
+    if (lock.schema_version !== 1 || lock.release_id !== profile.releaseId || lock.version !== profile.version ||
+        lock.provenance?.task !== profile.task || lock.provenance.development_only !== true ||
+        lock.gates?.win10 !== 'PASS_D013_A9_78_RETURN_REVIEWED' || lock.gates.win7 !== 'NOT_PERFORMED' ||
+        lock.inputs?.runner_return_zip?.profile !== runnerProfile ||
+        lock.inputs.runner_return_zip.protocol_version !== 3 || lock.inputs.storage_return_zip?.electron_abi !== 110 ||
+        lock.inputs.storage_return_zip.sqlite !== '3.43.1' || !lock.office || typeof lock.office !== 'object' ||
+        (profile.officePdf
+          ? !validateOfficePdfPin(lock.office.pdf, profile.officePdfCandidateSource) || !validateOfficePdfRunner(lock.inputs.runner_return_zip)
+          : 'pdf' in lock.office)) {
+      throw new Error('A9_78_DEVELOPER_LOCK_INVALID');
+    }
+    return profile;
+  }
   if (['A9-30-DEVELOPER-INPUTS-D013-V26','A9-31-DEVELOPER-INPUTS-D013-V26-MANAGED','A9-32-DEVELOPER-INPUTS-D013-V26-MANAGED','A9-ALPHA8-DEVELOPER-INPUTS-D013-V26-MANAGED'].includes(lock?.lock_id)) return validateV26DeveloperLock(lock);
   if (RELEASE_PROFILES[lock?.lock_id]?.batch2) return validateBatch2Lock(lock);
   const profile = lock && RELEASE_PROFILES[lock.lock_id];
@@ -2731,6 +2824,8 @@ function parseArguments(argv) {
     else if (key === '--runner-zip') values.runnerZip = value;
     else if (key === '--runner-product-zip') values.runnerProductZip = value;
     else if (key === '--storage-zip') values.storageZip = value;
+    else if (key === '--office-artifacts') values.officeArtifacts = value;
+    else if (key === '--pdf-artifacts') values.pdfArtifacts = value;
     else if (key === '--output') values.outputRoot = value;
     else if (key === '--source-commit') values.sourceCommit = value;
     else if (key === '--formal-input-lock') values.lockPath = value;

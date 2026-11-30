@@ -86,6 +86,12 @@ function exactObject(value, keys, code, optionalKeys = []) {
   }
 }
 
+function validateToolScenario(scenario) {
+  if (scenario !== undefined && !['general', 'development', 'office'].includes(scenario)) {
+    throw Object.assign(new Error('A9_PAYLOAD_INVALID: invalid tool scenario'), { code: 'A9_PAYLOAD_INVALID' });
+  }
+}
+
 // A9-49 restricted runtimes hold no conversation; their snapshot scope carries only the workspace.
 const A9_RESTRICTED_STATUSES = Object.freeze(['electron_sqlite_unavailable', 'diagnostics', 'schema_refused']);
 
@@ -148,7 +154,8 @@ function createA9ProductRequestHandler(options) {
       }
       if (request.action === A9_ACTIONS.WORKDIR_START) {
         if (!registry || request.schemaVersion !== 9 || request.scope) throw Object.assign(new Error('A9_SCOPE_INVALID'), { code: 'A9_SCOPE_INVALID' });
-        exactObject(request.payload, ['prompt'], 'A9_PAYLOAD_INVALID', ['mode']);
+        exactObject(request.payload, ['prompt'], 'A9_PAYLOAD_INVALID', ['mode', 'toolScenario']);
+        validateToolScenario(request.payload.toolScenario);
         if (request.payload.mode !== undefined && !['full_access', 'read_only'].includes(request.payload.mode)) throw Object.assign(new Error('A9_PAYLOAD_INVALID'), { code: 'A9_PAYLOAD_INVALID' });
         if (typeof request.payload.prompt !== 'string' || !request.payload.prompt.trim() || request.payload.prompt.length > 1_000_000) {
           throw Object.assign(new Error('A9_PAYLOAD_INVALID'), { code: 'A9_PAYLOAD_INVALID' });
@@ -170,7 +177,10 @@ function createA9ProductRequestHandler(options) {
         finally { selectionInFlight = false; }
         const { runtime, scope, workdir } = prepared;
         try {
-          const result = await runtime.submitTurn(request.payload.prompt, { acceptOnly: true });
+          const toolScenario = request.payload.toolScenario;
+          const result = await runtime.submitTurn(request.payload.prompt, {
+            acceptOnly: true, ...(toolScenario !== undefined ? { toolScenario } : {}),
+          });
           return { ...result, scope, workdir };
         } catch (error) {
           return { ok: false, error: serializeError(error), scope, workdir };
@@ -364,7 +374,11 @@ function createA9ProductRequestHandler(options) {
           return await runtime.setMode(payload.mode);
         }
         case A9_ACTIONS.PROVIDER_CONFIGURE: {
-          const allowed = ['baseUrl', 'model', 'apiKey', 'rememberApiKey', 'customHeaders', 'caBundle', 'proxy', 'imageInputEnabled', 'contextBudgetChars', 'composerMaxChars', 'contextWindowTokens', 'requestTimeoutMs', 'idleTimeoutMs', 'thinkingEnabled', 'reasoningEffort'];
+          if (Object.prototype.hasOwnProperty.call(payload, 'quickSwitch')) {
+            exactObject(payload, ['quickSwitch', 'baseUrl', 'model'], 'A9_PAYLOAD_INVALID');
+            if (payload.quickSwitch !== true) throw Object.assign(new Error('A9_PAYLOAD_INVALID: invalid quick switch'), { code: 'A9_PAYLOAD_INVALID' });
+          }
+          const allowed = ['baseUrl', 'model', 'apiKey', 'rememberApiKey', 'customHeaders', 'caBundle', 'proxy', 'imageInputEnabled', 'contextBudgetChars', 'composerMaxChars', 'contextWindowTokens', 'requestTimeoutMs', 'idleTimeoutMs', 'thinkingEnabled', 'reasoningEffort', 'quickModels', 'quickSwitch'];
           for (const key of Object.keys(payload)) {
             if (!allowed.includes(key)) throw Object.assign(new Error(`A9_PAYLOAD_INVALID: unknown '${key}'`), { code: 'A9_PAYLOAD_INVALID' });
           }
@@ -393,8 +407,10 @@ function createA9ProductRequestHandler(options) {
           }
           return await runtime.continueTask(payload);
         case A9_ACTIONS.TURN_SUBMIT: {
-          exactObject(payload, ['prompt'], 'A9_PAYLOAD_INVALID');
-          return await runtime.submitTurn(payload.prompt);
+          exactObject(payload, ['prompt'], 'A9_PAYLOAD_INVALID', ['toolScenario']);
+          validateToolScenario(payload.toolScenario);
+          return payload.toolScenario === undefined ? await runtime.submitTurn(payload.prompt)
+            : await runtime.submitTurn(payload.prompt, { toolScenario: payload.toolScenario });
         }
         case A9_ACTIONS.TURN_STEER: {
           exactObject(payload, ['turnId', 'text'], 'A9_PAYLOAD_INVALID');

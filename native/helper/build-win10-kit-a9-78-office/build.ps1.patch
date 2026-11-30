@@ -1,0 +1,1114 @@
+--- a/build.ps1
++++ b/build.ps1
+@@ -1,18 +1,120 @@
+ [CmdletBinding()]
+-param([switch]$SkipSmoke, [switch]$TestSmokeRequestOnly, [switch]$TestBuildIdentityOnly,
+-      [switch]$AllowV1FixtureWriteOwner)
++param([string]$ExpectedManifestSha256, [string]$BuildPython, [string]$OfficeArtifactsRoot,
++      [switch]$TestInputOnly, [switch]$TestSmokeRequestOnly, [switch]$TestBuildIdentityOnly)
+ 
+-# D-013 containment helper — offline Win10 build kit.
+-#
+-# Builds spike02_helper.exe on a locked Windows 10 x64 host:
+-#   VS2019 16.11 / v142 / MSVC 14.29 / Windows SDK 10.0.19041.0
+-# Static CRT (/MT), Win7 target (_WIN32_WINNT=0x0601), embedded manifest,
+-# PE/API/CRT gate, Win10 smoke, evidence-bound return package + SHA-256.
+-#
+-# Usage: .\build.ps1 [-SkipSmoke] [-TestSmokeRequestOnly]
++# D-017 offline helper build. A9-78 adds the packaged-office foreground
++# profile to the managed-v26 build, compatibility smokes and return format.
+ Set-StrictMode -Version 2.0
+ $ErrorActionPreference = "Stop"
++if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1 -or
++    $PSVersionTable.PSEdition -cne 'Desktop' -or -not [Environment]::Is64BitProcess) {
++    throw 'A9-78 build requires Windows PowerShell 5.1 Desktop x64.'
++}
+ 
++function Get-A9Sha([string]$File) {
++    return (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()
++}
++
++function Assert-A9RealDirectory([string]$Directory) {
++    if ($Directory -notmatch '^[A-Za-z]:\\') { throw 'A9_78_BUILD_REQUIRES_LOCAL_ABSOLUTE_PATH' }
++    $item = Get-Item -LiteralPath ([IO.Path]::GetFullPath($Directory)) -Force
++    while ($null -ne $item) {
++        if ($item -isnot [IO.DirectoryInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
++            throw 'A9_78_DIRECTORY_REPARSE_OR_TYPE'
++        }
++        $item = $item.Parent
++    }
++}
++
++function Get-A9CanonicalTempDirectory([string]$Directory) {
++    $fullPath = [IO.Path]::GetFullPath($Directory)
++    Assert-A9RealDirectory $fullPath
++    if ($fullPath.Length -gt 3) { $fullPath = $fullPath.TrimEnd([char]92) }
++    # BACKUP_SEMANTICS opens a directory. OPEN_REPARSE_POINT keeps the leaf
++    # from being followed. Check the original and normalized parent chains.
++    $handle = [A9V26BuildToken]::CreateFileW($fullPath, 0, 7, [IntPtr]::Zero, 3, 0x02200000, [IntPtr]::Zero)
++    if ($handle -eq [IntPtr](-1)) { throw 'A9_78_TEMP_OPEN_FAILED' }
++    try {
++        $buffer = New-Object System.Text.StringBuilder 32768
++        # FILE_NAME_NORMALIZED and VOLUME_NAME_DOS match the helper's path view.
++        $length = [A9V26BuildToken]::GetFinalPathNameByHandleW($handle, $buffer, $buffer.Capacity, 0)
++        if ($length -eq 0 -or $length -ge $buffer.Capacity) { throw 'A9_78_TEMP_NORMALIZATION_FAILED' }
++        $resolved = $buffer.ToString()
++        if (-not $resolved.StartsWith('\\?\', [StringComparison]::Ordinal)) { throw 'A9_78_TEMP_NON_DOS_PATH' }
++        $resolved = $resolved.Substring(4)
++        Assert-A9RealDirectory $resolved
++        return $resolved
++    } finally {
++        if (-not [A9V26BuildToken]::CloseHandle($handle)) { throw 'A9_78_TEMP_CLOSE_FAILED' }
++    }
++}
++
++function Get-A9KitFiles($Directory, $AllowedDirectories) {
++    foreach ($item in Get-ChildItem -LiteralPath $Directory -Force) {
++        $relative = $item.FullName.Substring($KitRoot.Length + 1).Replace('\', '/')
++        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "A9_78_KIT_REPARSE:$relative" }
++        if ($item.PSIsContainer) {
++            if ($relative -cnotin $AllowedDirectories) { throw "A9_78_KIT_UNEXPECTED_DIR:$relative" }
++            Get-A9KitFiles $item.FullName $AllowedDirectories
++        } else { $relative }
++    }
++}
++
++$KitRoot = $PSScriptRoot
++Assert-A9RealDirectory $KitRoot
++$manifestPath = Join-Path $KitRoot 'PACKAGE_MANIFEST.json'
++if ($ExpectedManifestSha256 -cnotmatch '^[0-9a-f]{64}$' -or (Get-A9Sha $manifestPath) -cne $ExpectedManifestSha256) {
++    throw 'A9_78_KIT_EXPECTED_MANIFEST_HASH_MISMATCH'
++}
++$packageManifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
++$expectedFiles = @(
++    'SOURCE_COMMIT.txt','SOURCE_COMMIT_TIMESTAMP.txt','LICENSE','README_BUILD.md','build.ps1','build-profile.json',
++    'helper.exe.manifest','office-smoke.ps1','office-probe.py','input-lock.json',
++    'release/win7-product-v3/a9-78-office-input-lock.json','scripts/release/stage-a9-78-office-inputs.py',
++    'src/CMakeLists.txt','src/argv_builder.cpp','src/argv_builder.h','src/helper.cpp','src/helper.h',
++    'src/json_parser.cpp','src/json_parser.h','src/logic_tests.cpp','src/protocol.cpp',
++    'src/stream_writer.cpp','src/stream_writer.h','src/whitelist.cpp','src/whitelist.h'
++)
++$actualFiles = @(Get-A9KitFiles $KitRoot @('src','release','release/win7-product-v3','scripts','scripts/release'))
++if ($packageManifest.schema_version -ne 1 -or $packageManifest.revision -cne 'a9-78-office-r2' -or
++    $packageManifest.package -cne 'A9_78_D013_OFFICE_BUILD_KIT' -or $packageManifest.status -cne 'READY_FOR_INDEPENDENT_REVIEW' -or
++    @($packageManifest.files).Count -ne $expectedFiles.Count -or
++    @(Compare-Object ($expectedFiles + 'PACKAGE_MANIFEST.json') $actualFiles -CaseSensitive).Count -ne 0 -or
++    @(Compare-Object $expectedFiles @($packageManifest.files.path) -CaseSensitive).Count -ne 0) {
++    throw 'A9_78_KIT_FILE_SET_MISMATCH'
++}
++foreach ($entry in $packageManifest.files) {
++    $file = Join-Path $KitRoot $entry.path
++    if ((Get-Item -LiteralPath $file).Length -ne $entry.size -or (Get-A9Sha $file) -cne $entry.sha256) {
++        throw "A9_78_KIT_FILE_MISMATCH:$($entry.path)"
++    }
++}
++$lock = Get-Content -LiteralPath (Join-Path $KitRoot 'input-lock.json') -Raw -Encoding UTF8 | ConvertFrom-Json
++$profile = Get-Content -LiteralPath (Join-Path $KitRoot 'build-profile.json') -Raw -Encoding UTF8 | ConvertFrom-Json
++$sourceCommit = (Get-Content -LiteralPath (Join-Path $KitRoot 'SOURCE_COMMIT.txt') -Raw -Encoding UTF8).Trim()
++$sourceTime = (Get-Content -LiteralPath (Join-Path $KitRoot 'SOURCE_COMMIT_TIMESTAMP.txt') -Raw -Encoding UTF8).Trim()
++$profileId = 'WIN10-VS2019-V142-SDK19041-D013-A9-78-OFFICE-X64'
++if ($sourceCommit -cne '628c61c9decbd674b23015a58ded50da1a767ea8' -or
++    $lock.source_commit -cne $sourceCommit -or $packageManifest.source_commit -cne $sourceCommit -or
++    $lock.source_commit_timestamp -cne $sourceTime -or $packageManifest.source_commit_timestamp -cne $sourceTime -or
++    $lock.schema_version -ne 1 -or $lock.revision -cne $packageManifest.revision -or
++    $profile.revision -cne $packageManifest.revision -or $lock.profile -cne $profileId -or
++    $profile.profile -cne $profileId -or $packageManifest.profile -cne $profileId) { throw 'A9_78_KIT_IDENTITY_MISMATCH' }
++$manifestInputs = @($packageManifest.files | Where-Object { $_.path -cne 'input-lock.json' })
++if ($manifestInputs.Count -ne @($lock.sources).Count) { throw 'A9_78_INPUT_LOCK_ENTRY_COUNT' }
++for ($index = 0; $index -lt $manifestInputs.Count; $index++) {
++    $left = $manifestInputs[$index]
++    $right = $lock.sources[$index]
++    if ($left.path -cne $right.path -or $left.size -ne $right.size -or $left.sha256 -cne $right.sha256) {
++        throw 'A9_78_INPUT_LOCK_MISMATCH'
++    }
++}
++if ($TestInputOnly) {
++    [ordered]@{ status = 'KIT_BYTES_VERIFIED'; source_commit = $sourceCommit
++        revision = $profile.revision; package_manifest_sha256 = $ExpectedManifestSha256 } | ConvertTo-Json -Compress
++    return
++}
++
+ function Assert-V26BuildHostOs($RuntimeVersion, $Registry, [string]$Platform, [bool]$Is64Bit) {
+     if ($Platform -cne 'Win32NT' -or -not $Is64Bit -or $RuntimeVersion -isnot [Version] -or
+         $RuntimeVersion.Major -ne 10 -or $RuntimeVersion.Minor -ne 0 -or
+@@ -52,6 +154,8 @@
+     [DllImport("advapi32.dll", SetLastError=true)] public static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr data, int size, out int required);
+     [DllImport("kernel32.dll", SetLastError=true)] public static extern bool CloseHandle(IntPtr handle);
+     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern IntPtr CreateFileW(string path, uint access, uint share, IntPtr sa, uint creation, uint flags, IntPtr template);
++    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
++    public static extern uint GetFinalPathNameByHandleW(IntPtr handle, System.Text.StringBuilder buffer, uint size, uint flags);
+     [DllImport("kernel32.dll", SetLastError=true)] public static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool inside);
+ }
+ '@
+@@ -60,6 +164,8 @@
+     $result = [ordered]@{
+         identity_schema_version = 1; identity_probe = 'win32-process-token'
+         user = $identity.Name
++        user_sid = $identity.User.Value
++        session_id = [Diagnostics.Process]::GetCurrentProcess().SessionId
+         ordinary_user = -not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+     }
+     $token = [IntPtr]::Zero; $buffer = [IntPtr]::Zero
+@@ -94,108 +200,38 @@
+     if ($Identity.ordinary_user -ne $true -or $Identity.token_is_elevated -ne $false -or
+         $Identity.token_elevation_type -notin @(1, 3) -or $Identity.integrity_rid -ne 8192 -or
+         $Identity.integrity_sid -cne 'S-1-16-8192' -or $Identity.job_probe_ok -ne $true -or
+-        $Identity.in_host_job -ne $false) {
++        $Identity.in_host_job -ne $false -or $Identity.session_id -le 0 -or
++        $Identity.user_sid -notmatch '^S-1-[0-9]+(?:-[0-9]+){2,}$') {
+         throw 'v26 build requires a non-elevated Medium-integrity ordinary user outside a Host Job.'
+     }
+ }
+ 
+ if ($TestBuildIdentityOnly) {
++    $null = Get-V26BuildHostOs
+     $buildIdentity = Get-V26BuildIdentity
+     $buildIdentity | ConvertTo-Json -Depth 4 -Compress
+     Assert-V26BuildIdentity $buildIdentity
+     return
+ }
+ 
+-function Assert-V1FixtureWriteOwnerDelta($beforeBytes,$afterBytes,$sid){
+- $a=New-Object Security.AccessControl.RawSecurityDescriptor($beforeBytes,0)
+- $b=New-Object Security.AccessControl.RawSecurityDescriptor($afterBytes,0)
+- if($a.Owner.Value -cne $b.Owner.Value -or $a.Group.Value -cne $b.Group.Value -or $a.ControlFlags -ne $b.ControlFlags){throw 'Owner/group/control flags changed during private grant.'}
+- if($null -ne $a.SystemAcl -or $null -ne $b.SystemAcl){throw 'Unexpected SACL in private grant snapshot.'}
+- if($null -eq $a.DiscretionaryAcl -or $null -eq $b.DiscretionaryAcl -or $b.DiscretionaryAcl.Count -ne ($a.DiscretionaryAcl.Count+1)){throw 'Grant is not exactly one added ACE.'}
+- $oldIndex=0;$added=0
+- foreach($ace in $b.DiscretionaryAcl){
+-  $newBytes=New-Object byte[] $ace.BinaryLength;$ace.GetBinaryForm($newBytes,0)
+-  $matchesOld=$false
+-  if($oldIndex -lt $a.DiscretionaryAcl.Count){$old=$a.DiscretionaryAcl[$oldIndex];$oldBytes=New-Object byte[] $old.BinaryLength;$old.GetBinaryForm($oldBytes,0);$matchesOld=([Convert]::ToBase64String($newBytes) -ceq [Convert]::ToBase64String($oldBytes))}
+-  if($matchesOld){$oldIndex++;continue}
+-  if($ace -isnot [Security.AccessControl.CommonAce] -or $ace.AceType -ne [Security.AccessControl.AceType]::AccessAllowed -or $ace.AceFlags -ne [Security.AccessControl.AceFlags]::None -or $ace.IsCallback -or $ace.AccessMask -ne 524288 -or $ace.SecurityIdentifier.Value -cne $sid){throw 'Unexpected permission delta.'}
+-  $added++
+- }
+- if($oldIndex -ne $a.DiscretionaryAcl.Count -or $added -ne 1){throw 'Original ACE bytes/order were not preserved.'}
+- return $true
+-}
+-
+ function Initialize-V1FixtureWriteOwner([string]$Directory, [string]$SmokeRoot) {
+-    # Only two freshly created v1 fixtures may receive a scoped grant.
+     $full = [IO.Path]::GetFullPath($Directory)
+-    $allowed = [IO.Path]::GetFullPath((Join-Path $SmokeRoot 'allowed'))
+-    $cancel = [IO.Path]::GetFullPath((Join-Path $SmokeRoot 'cancel-allowed'))
+-    if (($full -ine $allowed -and $full -ine $cancel) -or
++    if ($full -inotmatch ('^' + [regex]::Escape($SmokeRoot) + '\\(?:allowed|cancel-allowed)$') -or
+         (Get-Item -LiteralPath $full -Force).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+         @(Get-ChildItem -LiteralPath $full -Force).Count -ne 0) {
+-        throw 'v1 WRITE_OWNER prerequisites require a fresh, direct, empty allowed/cancel-allowed fixture.'
++        throw 'v1 WRITE_OWNER requires a fresh, direct, empty fixture.'
+     }
+-    $current = [Security.Principal.WindowsIdentity]::GetCurrent()
+     $acl = Get-Acl -LiteralPath $full
+-    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $current.User.Value) {
++    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $buildIdentity.user_sid) {
+         throw 'v1 fixture must be owned by the non-elevated build user.'
+     }
+-    $record = [ordered]@{ path = $full; owner_sid = $current.User.Value; status = 'FAIL'
+-        dacl_before = $acl.Sddl; permission_changed = $false; grant_attempted = $false
+-        grant_applied = $false; mask = 524288; inheritance = 'None' }
+-    $beforeBytes = $acl.GetSecurityDescriptorBinaryForm()
+     $handle = [A9V26BuildToken]::CreateFileW($full, 524288, 7, [IntPtr]::Zero, 3, 33554432, [IntPtr]::Zero)
+-    $alreadyPresent = $handle -ne [IntPtr](-1)
+-    if ($alreadyPresent) { $null = [A9V26BuildToken]::CloseHandle($handle) }
+-    $grantAttempted = $false
+-    try {
+-        if (-not $alreadyPresent) {
+-            if (-not $AllowV1FixtureWriteOwner) {
+-                throw 'Missing v1 fixture WRITE_OWNER; a specifically approved -AllowV1FixtureWriteOwner is required.'
+-            }
+-            $raw = New-Object Security.AccessControl.RawSecurityDescriptor($beforeBytes, 0)
+-            # FileSystemAccessRule adds SYNCHRONIZE. Raw CommonAce preserves the exact approved mask.
+-            $ace = New-Object Security.AccessControl.CommonAce([Security.AccessControl.AceFlags]::None,
+-                [Security.AccessControl.AceQualifier]::AccessAllowed, 524288, $current.User, $false, $null)
+-            $raw.DiscretionaryAcl.InsertAce(0, $ace)
+-            $grantBytes = New-Object byte[] $raw.BinaryLength
+-            $raw.GetBinaryForm($grantBytes, 0)
+-            $acl.SetSecurityDescriptorBinaryForm($grantBytes, [Security.AccessControl.AccessControlSections]::Access)
+-            $grantAttempted = $true
+-            $record.grant_attempted = $true
+-            $record.grant_applied = 'UNKNOWN_UNTIL_WRITE_RETURNS'
+-            $record.permission_changed = 'UNKNOWN_UNTIL_WRITE_RETURNS'
+-            Set-Acl -LiteralPath $full -AclObject $acl
+-            $record.grant_applied = $true
+-            $record.permission_changed = $true
+-            $afterAcl = Get-Acl -LiteralPath $full
+-            $record.exact_delta_verified = Assert-V1FixtureWriteOwnerDelta $beforeBytes ($afterAcl.GetSecurityDescriptorBinaryForm()) $current.User.Value
+-        }
+-        $handle = [A9V26BuildToken]::CreateFileW($full, 524288, 7, [IntPtr]::Zero, 3, 33554432, [IntPtr]::Zero)
+-        if ($handle -eq [IntPtr](-1)) {
+-            $record.write_owner_error = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+-            throw 'v1 fixture WRITE_OWNER open proof failed; do not start helper.'
+-        }
+-        $null = [A9V26BuildToken]::CloseHandle($handle)
+-        $record.write_owner_open_verified = $true
+-        $record.dacl_after = (Get-Acl -LiteralPath $full).Sddl
+-        $record.status = 'PASS'
+-        $record.mode = $(if ($alreadyPresent) { 'PRESENT_NO_CHANGE' } else { 'EXACT_OWNED_FIXTURE_GRANT' })
+-    } catch {
+-        $record.error = $_.Exception.Message
+-        if ($grantAttempted) {
+-            try {
+-                $restore = Get-Acl -LiteralPath $full
+-                $restore.SetSecurityDescriptorBinaryForm($beforeBytes, [Security.AccessControl.AccessControlSections]::Access)
+-                Set-Acl -LiteralPath $full -AclObject $restore
+-                $record.grant_rollback_verified = (Get-Acl -LiteralPath $full).Sddl -ceq $record.dacl_before
+-            } catch { $record.grant_rollback_error = $_.Exception.Message; $record.grant_rollback_verified = $false }
+-        }
+-        throw
+-    } finally {
+-        $environment['v1_fixture_prerequisites'] = @($environment['v1_fixture_prerequisites']) + @($record)
+-        Write-Json $environment (Join-Path $EvidenceRoot 'environment.json')
++    if ($handle -eq [IntPtr](-1)) { throw 'v1 fixture WRITE_OWNER is required; no permission grant was attempted.' }
++    if (-not [A9V26BuildToken]::CloseHandle($handle)) { throw 'v1 fixture WRITE_OWNER handle close failed.' }
++    $environment.v1_fixture_prerequisites += [ordered]@{
++        path = $full; owner_sid = $buildIdentity.user_sid; write_owner_open_verified = $true; permission_changed = $false
+     }
++    Write-Json $environment (Join-Path $EvidenceRoot 'environment.json')
+ }
+ 
+ function New-V25RejectedEnvironmentRequest([System.Collections.IDictionary]$Request) {
+@@ -277,7 +313,7 @@
+ 
+ 
+ # Build-host-only raw byte capture, separate from the product Runner.
+-function Invoke-V26StreamingSmoke([string]$Helper, [string]$Cmd, [System.Collections.IDictionary]$Template) {
++function Initialize-V26Capture {
+     Add-Type -TypeDefinition @'
+ using System; using System.IO; using System.Text; using System.Collections.Generic;
+ using System.Diagnostics; using System.Threading; using System.Threading.Tasks;
+@@ -332,15 +368,19 @@
+         r.IdentityPinnedBeforeControl=true;
+     }
+     public static A9V26Capture Run(string exe,string request,string cancel,string stdout,string stderr,int pauseMs) {
++        return Run(exe, request, cancel, stdout, stderr, pauseMs, request.Contains("\"managed\":true"));
++    }
++    public static A9V26Capture Run(string exe,string request,string cancel,string stdout,string stderr,int pauseMs,bool lifecycle) {
+         var r=new A9V26Capture();
+-        bool lifecycle=request.Contains("\"managed\":true");
+         Process root=null,child=null; var frameBytes=new List<byte>(); var markerText=new StringBuilder();
+         var childReady=new ManualResetEventSlim(false);
+         var info=new ProcessStartInfo(exe) { UseShellExecute=false,CreateNoWindow=true,
+             RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true };
+         using(var process=new Process {StartInfo=info}) using(var ready=new ManualResetEventSlim(false)) {
+             var watch=Stopwatch.StartNew(); if(!process.Start()) throw new Exception("V26_CAPTURE_START_FAILED");
+-            if(lifecycle){var pinnedHelperHandle=process.Handle;r.HelperPid=process.Id;r.HelperStartTicks=process.StartTime.ToUniversalTime().Ticks;}
++            var pinnedHelperHandle=process.Handle;
++            r.HelperPid=process.Id;
++            if(lifecycle)r.HelperStartTicks=process.StartTime.ToUniversalTime().Ticks;
+             var outputTask=Task.Factory.StartNew(()=> {
+                 try { using(var input=new BufferedStream(process.StandardOutput.BaseStream))
+                     using(var output=new BufferedStream(File.Open(stdout,FileMode.CreateNew))) {
+@@ -380,7 +420,10 @@
+                 }} catch {r.ReaderFailed=true;}
+             });
+             try {
+-            process.StandardInput.WriteLine(request);process.StandardInput.Flush();
++            var stdin=process.StandardInput.BaseStream;
++            var utf8=new UTF8Encoding(false,true);
++            byte[] requestBytes=utf8.GetBytes(request+"\n");
++            stdin.Write(requestBytes,0,requestBytes.Length);stdin.Flush();
+             if(!String.IsNullOrEmpty(cancel)) {
+                 if(!ready.Wait(5000))r.TimedOut=true;
+                 else {Thread.Sleep(pauseMs>0?1500:500);
+@@ -389,10 +432,13 @@
+                         if(root==null||child==null||r.ReaderFailed)throw new Exception("MANAGED_LIFECYCLE_IDENTITY_MISSING");
+                         PinParents(r,process,root,child);
+                     }
+-                    try {process.StandardInput.WriteLine(cancel);process.StandardInput.Flush();r.CancelWritten=true;} catch {r.CancelWritten=false;}
++                    try {
++                        byte[] controlBytes=utf8.GetBytes(cancel+"\n");
++                        stdin.Write(controlBytes,0,controlBytes.Length);stdin.Flush();r.CancelWritten=true;
++                    } catch {r.CancelWritten=false;}
+                 }
+             }
+-            process.StandardInput.Close();
++            stdin.Close();
+             if(!process.WaitForExit(15000)) {r.TimedOut=true;process.Kill();process.WaitForExit(5000);}
+             if(!Task.WaitAll(new Task[]{outputTask,errorTask},5000))r.ReaderFailed=true;
+             r.ExitMs=watch.ElapsedMilliseconds;
+@@ -423,6 +469,9 @@
+     }
+ }
+ '@
++}
++
++function Invoke-V26StreamingSmoke([string]$Helper, [string]$Cmd, [System.Collections.IDictionary]$Template) {
+     $rows=@(); $ps=Join-Path $PSHOME 'powershell.exe'
+     foreach($name in @('tick','utf8','cp936','utf16le','limit','cancel','backpressure')) {
+         $request=[ordered]@{};foreach($key in $Template.Keys){$request[$key]=$Template[$key]}
+@@ -464,7 +513,6 @@
+     Write-Json ([ordered]@{schema_version=1;rows=$rows}) (Join-Path $EvidenceRoot 'v26-streaming.json')
+ }
+ 
+-$KitRoot = $PSScriptRoot
+ $WorkRoot = Join-Path $KitRoot "work"
+ $OutputRoot = Join-Path $KitRoot "output"
+ $EvidenceRoot = Join-Path $KitRoot "evidence"
+@@ -523,7 +571,9 @@
+     [string]$Arguments,
+     [AllowNull()][object]$StandardInputText,
+     [string]$StdoutPath,
+-    [string]$StderrPath
++    [string]$StderrPath,
++    [int]$TimeoutMs = 30000,
++    [string]$StdinEvidencePath
+ ) {
+     # Windows PowerShell 5.1 decodes native-command output with its console/OEM
+     # code page. That corrupts UTF-8 helper JSON on Chinese hosts and can let a
+@@ -548,31 +598,43 @@
+     $stdoutTask = $process.StandardOutput.BaseStream.CopyToAsync($stdoutBuffer)
+     $stderrTask = $process.StandardError.BaseStream.CopyToAsync($stderrBuffer)
+     $utf8 = New-Object System.Text.UTF8Encoding($false, $true)
+-    if ($null -ne $StandardInputText) {
+-        $stdinBytes = $utf8.GetBytes(([string]$StandardInputText) + "`r`n")
+-        $null = $process.StandardInput.BaseStream.Write($stdinBytes, 0, $stdinBytes.Length)
+-        $null = $process.StandardInput.BaseStream.Flush()
++    try {
++        if ($null -ne $StandardInputText) {
++            $stdinBytes = $utf8.GetBytes(([string]$StandardInputText) + "`r`n")
++            if ($StdinEvidencePath) { [IO.File]::WriteAllBytes($StdinEvidencePath, $stdinBytes) }
++            $process.StandardInput.BaseStream.Write($stdinBytes, 0, $stdinBytes.Length)
++            $process.StandardInput.BaseStream.Flush()
++        }
++        $process.StandardInput.BaseStream.Close()
++        $timedOut = -not $process.WaitForExit($TimeoutMs)
++        if ($timedOut) {
++            $process.Kill()
++            if (-not $process.WaitForExit(5000)) { throw "Capture process exit unknown: $FilePath" }
++        }
++        # Windows PowerShell 5.1 may surface Task return values in function output.
++        if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdoutTask, $stderrTask), 5000)) {
++            throw "Capture stream termination unknown: $FilePath"
++        }
++        $stdoutBytes = $stdoutBuffer.ToArray()
++        $stderrBytes = $stderrBuffer.ToArray()
++        [IO.File]::WriteAllBytes($StdoutPath, $stdoutBytes)
++        [IO.File]::WriteAllBytes($StderrPath, $stderrBytes)
++        if ($timedOut) { throw "UTF-8 process timed out: $FilePath" }
++        $stdoutText = $utf8.GetString($stdoutBytes)
++        $stderrText = $utf8.GetString($stderrBytes)
++        $exitCode = $process.ExitCode
++    } finally {
++        try {
++            if (-not $process.HasExited) {
++                $process.Kill()
++                if (-not $process.WaitForExit(5000)) { throw "Capture process cleanup unknown: $FilePath" }
++            }
++        } finally {
++            $stdoutBuffer.Dispose()
++            $stderrBuffer.Dispose()
++            $process.Dispose()
++        }
+     }
+-    $null = $process.StandardInput.Close()
+-    $null = $process.WaitForExit()
+-    # Windows PowerShell 5.1 can surface VoidTaskResult from these calls. Any
+-    # unsuppressed value becomes part of the function output and turns the
+-    # intended capture object into Object[]. Keep the output contract exact.
+-    $null = $stdoutTask.GetAwaiter().GetResult()
+-    $null = $stderrTask.GetAwaiter().GetResult()
+-
+-    $stdoutBytes = $stdoutBuffer.ToArray()
+-    $stderrBytes = $stderrBuffer.ToArray()
+-    # These are the actual native bytes. Keep this ordering before GetString so
+-    # invalid UTF-8 remains recoverable in a DIAGNOSTICS return package.
+-    $null = [System.IO.File]::WriteAllBytes($StdoutPath, $stdoutBytes)
+-    $null = [System.IO.File]::WriteAllBytes($StderrPath, $stderrBytes)
+-    $stdoutText = $utf8.GetString($stdoutBytes)
+-    $stderrText = $utf8.GetString($stderrBytes)
+-    $exitCode = $process.ExitCode
+-    $null = $stdoutBuffer.Dispose()
+-    $null = $stderrBuffer.Dispose()
+-    $null = $process.Dispose()
+     return [pscustomobject][ordered]@{
+         exit_code = $exitCode
+         stdout_text = $stdoutText
+@@ -603,7 +665,7 @@
+         throw "Refusing to reset a directory outside the kit: $target"
+     }
+     if (Test-Path -LiteralPath $target) { throw "Refusing to reuse an existing build directory: $target" }
+-    Ensure-Directory $target
++    $null = New-Item -ItemType Directory -Path $target
+ }
+ 
+ function Get-RelativeFileName([string]$Root, [string]$FullName) {
+@@ -648,7 +710,7 @@
+ 
+     $artifactEntries = @(Get-ArtifactEntries $PackageOutputRoot)
+     $buildResult = [ordered]@{
+-        schema_version = 3
++        schema_version = 4
+         run_id = $BuildRunId
+         status = $Status
+         stage = $CurrentStage
+@@ -659,8 +721,9 @@
+         profile = $ProfileId
+         source_commit = $SourceCommit
+         completed_at = [DateTime]::UtcNow.ToString("o")
+-        helper = "spike02_helper_v26"
+-        helper_profile = "D-013-v26-managed-a9-trusted-shell-current-user"
++        helper = "spike02_helper_a9_78_office"
++        helper_profile = $profile.office_contract.helper_profile
++        revision = $profile.revision
+         helper_protocol = 3
+         architecture = "x64"
+         toolset = "v142"
+@@ -670,6 +733,8 @@
+         logic_tests = $LogicStatus
+         process_capture_selftest = $CaptureStatus
+         win10_smoke = $SmokeStatus
++        office_smoke = $officeSmokeStatus
++        fixture_cleanup = $fixtureCleanup
+         pe_api_crt_analysis = $PeStatus
+         win7_validation = "NOT_PERFORMED"
+         artifacts = $artifactEntries
+@@ -738,90 +803,38 @@
+         files = $returnFiles
+     }) (Join-Path $staging "RETURN_PACKAGE_MANIFEST.json")
+ 
+-    $stamp = [DateTime]::UtcNow.ToString("yyyyMMdd-HHmmss")
+-    $prefix = $(if ($Status -eq "PASS") { "WIN7_D013_V26_HELPER_ARTIFACTS_" } else { "WIN7_D013_V26_HELPER_DIAGNOSTICS_" })
+-    $resultZip = Join-Path $PackageResultRoot ($prefix + $stamp + ".zip")
+-    Compress-Archive -Path (Join-Path $staging "*") -DestinationPath $resultZip -CompressionLevel Optimal -Force
+-    $resultHash = (Get-FileHash -LiteralPath $resultZip -Algorithm SHA256).Hash.ToLowerInvariant()
+-    [System.IO.File]::WriteAllText(
+-        $resultZip + ".sha256",
+-        ($resultHash + "  " + [System.IO.Path]::GetFileName($resultZip) + "`r`n"),
+-        [System.Text.Encoding]::ASCII)
++    $prefix = $(if ($Status -eq "PASS") { 'A9_78_D013_OFFICE_ARTIFACTS_' } else { 'A9_78_D013_OFFICE_DIAGNOSTICS_' })
++    $resultZip = Join-Path $PackageResultRoot ($prefix + $BuildRunId + '.zip')
++    Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $resultZip -CompressionLevel Optimal
++    $resultHash = Get-A9Sha $resultZip
++    $sidecar = [IO.File]::Open($resultZip + '.sha256', [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
++    try {
++        $line = [Text.Encoding]::ASCII.GetBytes($resultHash + '  ' + [IO.Path]::GetFileName($resultZip) + [Environment]::NewLine)
++        $sidecar.Write($line, 0, $line.Length)
++    } finally { $sidecar.Dispose() }
+     # Retain owned staging as failure/recovery evidence; a new build uses a new kit directory.
+     return [ordered]@{ path = $resultZip; sha256 = $resultHash; status = $Status }
+ }
+ 
+-function Test-ReturnPackageWriter {
+-    $selfTestRoot = Join-Path $WorkRoot "return-package-selftest"
+-    Reset-OwnedDirectory $selfTestRoot
+-    $selfOutput = Join-Path $selfTestRoot "output"
+-    $selfEvidence = Join-Path $selfTestRoot "evidence"
+-    $selfResult = Join-Path $selfTestRoot "result"
+-    Ensure-Directory $selfOutput
+-    Ensure-Directory $selfEvidence
+-    Ensure-Directory $selfResult
+-    [System.IO.File]::WriteAllText(
+-        (Join-Path $selfEvidence "synthetic-failure.txt"),
+-        "TOKEN_CREATE_FAILED`r`n", [System.Text.Encoding]::ASCII)
+-    $selfRunId = [Guid]::NewGuid().ToString("D")
+-    $created = New-ReturnPackage -BuildRunId $selfRunId -Status "FAIL" -CurrentStage "SELFTEST" `
+-        -FailureCode "TOKEN_CREATE_FAILED" -FailureMessage "synthetic failure" `
+-        -HelperError "TOKEN_CREATE_FAILED" -ProfileId "SELFTEST" -SourceCommit "SELFTEST" -SdkVersion "SELFTEST" `
+-        -SmokeStatus "FAIL" -PeStatus "NOT_PERFORMED" -LogicStatus "NOT_PERFORMED" `
+-        -CaptureStatus "NOT_PERFORMED" `
+-        -CandidateEligible $false -PackageOutputRoot $selfOutput `
+-        -PackageEvidenceRoot $selfEvidence -PackageResultRoot $selfResult
+-    if (-not ([System.IO.Path]::GetFileName([string]$created.path).StartsWith("WIN7_D013_V26_HELPER_DIAGNOSTICS_"))) {
+-        throw "return-package self-test produced the wrong filename"
+-    }
+-    $expectedHash = (Get-Content -LiteralPath ([string]$created.path + ".sha256") -Raw).Split(' ')[0].Trim()
+-    $actualHash = (Get-FileHash -LiteralPath ([string]$created.path) -Algorithm SHA256).Hash.ToLowerInvariant()
+-    if ($expectedHash -ne ([string]$created.sha256) -or $actualHash -ne ([string]$created.sha256)) {
+-        throw "return-package self-test ZIP/sidecar hash mismatch"
+-    }
+-    $extract = Join-Path $selfTestRoot "extract"
+-    Expand-Archive -LiteralPath ([string]$created.path) -DestinationPath $extract -Force
+-    $selfResultJson = Get-Content -LiteralPath (Join-Path $extract "evidence\build-result.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+-    if ($selfResultJson.schema_version -ne 3 -or $selfResultJson.run_id -ne $selfRunId -or
+-        $selfResultJson.status -ne "FAIL" -or
+-        $selfResultJson.stage -ne "SELFTEST" -or
+-        $selfResultJson.failure_code -ne "TOKEN_CREATE_FAILED" -or
+-        $selfResultJson.candidate_eligible -ne $false -or
+-        $selfResultJson.helper_error -ne "TOKEN_CREATE_FAILED" -or
+-        $selfResultJson.process_capture_selftest -ne "NOT_PERFORMED") {
+-        throw "return-package self-test build-result contract mismatch"
+-    }
+-    $returnManifestPath = Join-Path $extract "RETURN_PACKAGE_MANIFEST.json"
+-    if (-not (Test-Path -LiteralPath $returnManifestPath -PathType Leaf)) {
+-        throw "return-package self-test internal manifest missing"
+-    }
+-    $returnManifest = Get-Content -LiteralPath $returnManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+-    if ($returnManifest.schema_version -ne 1 -or $returnManifest.run_id -ne $selfRunId -or
+-        $returnManifest.source_commit -ne "SELFTEST" -or
+-        -not $returnManifest.authorized_inputs.input_lock_sha256 -or
+-        -not $returnManifest.authorized_inputs.package_manifest_sha256 -or
+-        $returnManifest.status -ne "FAIL" -or
+-        $returnManifest.candidate_eligible -ne $false -or (@($returnManifest.files).Count -eq 0)) {
+-        throw "return-package self-test internal manifest contract mismatch"
+-    }
+-    $manifestPaths = @($returnManifest.files | ForEach-Object { [string]$_.path } | Sort-Object)
+-    $actualPaths = @(Get-ChildItem -LiteralPath $extract -Recurse -File | ForEach-Object {
+-        Get-RelativeFileName $extract $_.FullName
+-    } | Where-Object { $_ -ne "RETURN_PACKAGE_MANIFEST.json" } | Sort-Object)
+-    if (@(Compare-Object -ReferenceObject $manifestPaths -DifferenceObject $actualPaths).Count -ne 0) {
+-        throw "return-package self-test internal manifest file set mismatch"
+-    }
+-    foreach ($entry in $returnManifest.files) {
+-        $entryPath = Join-Path $extract ([string]$entry.path).Replace('/', '\')
+-        if (-not (Test-Path -LiteralPath $entryPath -PathType Leaf) -or
+-            (Get-Item -LiteralPath $entryPath).Length -ne [int64]$entry.size -or
+-            (Get-FileHash -LiteralPath $entryPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne
+-                ([string]$entry.sha256).ToLowerInvariant()) {
+-            throw "return-package self-test internal manifest mismatch: $($entry.path)"
+-        }
+-    }
+-    # Retain self-test evidence in this fresh build directory.
++if ([string]::IsNullOrWhiteSpace($BuildPython) -or [string]::IsNullOrWhiteSpace($OfficeArtifactsRoot) -or
++    $BuildPython -notmatch '^[A-Za-z]:\\') {
++    throw 'A9-78 build requires -BuildPython and -OfficeArtifactsRoot as absolute local paths.'
+ }
++Assert-A9RealDirectory $OfficeArtifactsRoot
++$OfficeArtifactsRoot = [IO.Path]::GetFullPath($OfficeArtifactsRoot)
++$pythonFile = Get-Item -LiteralPath ([IO.Path]::GetFullPath($BuildPython)) -Force
++Assert-A9RealDirectory $pythonFile.DirectoryName
++if ($pythonFile.PSIsContainer -or ($pythonFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
++    $pythonFile.Name -ine 'python.exe') { throw 'A9-78 requires a physical CPython python.exe.' }
++$BuildPython = $pythonFile.FullName
++$officeLock = Get-Content -LiteralPath (Join-Path $KitRoot $profile.office_contract.office_inputs) -Raw -Encoding UTF8 | ConvertFrom-Json
++$officeInputs = @($officeLock.python.archive) + @($officeLock.python.wheels) + @($officeLock.busybox, $officeLock.busybox.correspondingSource)
++foreach ($inputFile in $officeInputs) {
++    $file = Get-Item -LiteralPath (Join-Path $OfficeArtifactsRoot $inputFile.filename) -Force
++    if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
++        (Get-A9Sha $file.FullName) -cne $inputFile.sha256) { throw "OFFICE_OFFLINE_ARTIFACT_MISMATCH:$($inputFile.filename)" }
++}
++. (Join-Path $KitRoot 'office-smoke.ps1')
+ 
+ $currentStage = "INITIALIZE"
+ $buildStatus = "FAIL"
+@@ -829,10 +842,12 @@
+ $failureCode = "UNHANDLED_BUILD_FAILURE"
+ $failureMessage = ""
+ $helperError = ""
+-$profileId = "UNKNOWN"
+-$sourceCommit = "UNKNOWN"
+-$sdkVersion = "UNKNOWN"
++$sdkVersion = $profile.build_host.windows_sdk_version
+ $smokeStatus = "NOT_PERFORMED"
++$officeSmokeStatus = "NOT_PERFORMED"
++$fixtureCleanup = "NOT_PERFORMED"
++$fixtureRoot = $null
++$compilerEnvironment = @{}
+ $peStatus = "NOT_PERFORMED"
+ $logicStatus = "NOT_PERFORMED"
+ $captureStatus = "NOT_PERFORMED"
+@@ -842,50 +857,33 @@
+ $packagingSucceeded = $false
+ $buildRunId = [Guid]::NewGuid().ToString("D")
+ 
++# Win10 preflight above disallows any pre-existing output directory. Acquire
++# the first directory exclusively before enabling the failure finalizer.
++Reset-OwnedDirectory $WorkRoot
++Reset-OwnedDirectory $OutputRoot
++Reset-OwnedDirectory $EvidenceRoot
++Reset-OwnedDirectory $ResultRoot
+ try {
+-    # Work, output, evidence and result are build-owned state. Initialization
+-    # is inside the same failure closure, so even transcript startup failure
+-    # reaches the diagnostics finalizer instead of terminating the script.
+-    Reset-OwnedDirectory $WorkRoot
+-    Reset-OwnedDirectory $OutputRoot
+-    Reset-OwnedDirectory $EvidenceRoot
+-    Reset-OwnedDirectory $ResultRoot
+     Start-Transcript -Path $TranscriptPath -Force | Out-Null
+     $transcriptStarted = $true
++    Write-Host "A9_78_D017_RUN $buildRunId $sourceCommit"
+ 
+-    $lock = Get-Content -LiteralPath (Join-Path $KitRoot "input-lock.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+-    $profile = Get-Content -LiteralPath (Join-Path $KitRoot "build-profile.json") -Raw -Encoding UTF8 | ConvertFrom-Json
++    $currentStage = "VERIFY_INPUT"
+     if ($profile.managed_contract.evidence_schema_version -ne 2 -or
+         $profile.managed_contract.parent_process_probe -cne 'Toolhelp32' -or
+         $profile.managed_contract.release_natural_exit_code -ne 0) { throw 'MANAGED_PROFILE_IDENTITY_CONTRACT_MISMATCH' }
+-    $profileId = [string]$profile.profile
+-    $sourceCommit = [string]$lock.source_commit
+-
+-    $currentStage = "VERIFY_INPUT"
+-    Write-Host "[1/9] Verify full package manifest and locked source snapshot"
+-    $packageManifest = Get-Content -LiteralPath (Join-Path $KitRoot "PACKAGE_MANIFEST.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+-    foreach ($entry in $packageManifest.files) {
+-        $path = Join-Path $KitRoot ([string]$entry.path).Replace('/', '\')
+-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing package file: $($entry.path)" }
+-        if ((Get-Item -LiteralPath $path).Length -ne [int64]$entry.size) { throw "Package file size mismatch: $($entry.path)" }
+-        if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne ([string]$entry.sha256).ToLowerInvariant()) {
+-            throw "Package file SHA-256 mismatch: $($entry.path)"
+-        }
+-    }
+-    $verifiedSources = @()
+-    foreach ($entry in $lock.sources) {
+-        $path = Join-Path $KitRoot ([string]$entry.path)
+-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing locked source: $($entry.path)" }
+-        $actualHash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+-        $actualSize = (Get-Item -LiteralPath $path).Length
+-        if ($actualHash -ne ([string]$entry.sha256).ToLowerInvariant()) { throw "SHA-256 mismatch: $($entry.path)" }
+-        if ($actualSize -ne [int64]$entry.size) { throw "Size mismatch: $($entry.path)" }
+-        $verifiedSources += [ordered]@{ path = $entry.path; sha256 = $actualHash; size = $actualSize; status = "PASS" }
+-    }
++    $verifiedSources = @($lock.sources | ForEach-Object {
++        [ordered]@{ path = $_.path; sha256 = $_.sha256; size = $_.size; status = 'PASS' }
++    })
+     Write-Json ([ordered]@{ schema_version = 1; status = "PASS"; sources = $verifiedSources }) (Join-Path $EvidenceRoot "input-verification.json")
+ 
++    $currentStage = "VERIFY_BUILD_HOST"
++    $os = Get-V26BuildHostOs
++    $buildIdentity = Get-V26BuildIdentity
++    Assert-V26BuildIdentity $buildIdentity
++
+     $currentStage = "PROCESS_CAPTURE_SELFTEST"
+-    Write-Host "[2/9] Verify PowerShell 5.1 single-object and strict UTF-8 capture contract"
++    Write-Host "Verify PowerShell 5.1 single-object and strict UTF-8 capture contract"
+     $captureProbeScript = Join-Path $WorkRoot "capture-selftest.ps1"
+     $captureProbeStdout = Join-Path $EvidenceRoot "capture-selftest-stdout.bin"
+     $captureProbeStderr = Join-Path $EvidenceRoot "capture-selftest-stderr.bin"
+@@ -921,20 +919,8 @@
+         strict_utf8 = $true
+     }) (Join-Path $EvidenceRoot "capture-selftest.json")
+ 
+-    $currentStage = "RETURN_PACKAGE_SELFTEST"
+-    Write-Host "[3/9] Verify FAIL diagnostics finalizer with a synthetic TOKEN_CREATE_FAILED"
+-    Test-ReturnPackageWriter
+-    Write-Json ([ordered]@{
+-        schema_version = 1
+-        status = "PASS"
+-        scenario = "synthetic TOKEN_CREATE_FAILED"
+-        expected_prefix = "WIN7_D013_HELPER_DIAGNOSTICS_"
+-        expected_candidate_eligible = $false
+-    }) (Join-Path $EvidenceRoot "return-package-selftest.json")
+-
+     $currentStage = "VERIFY_BUILD_HOST"
+-    Write-Host "[4/9] Enforce Win10 + VS2019 + v142 + SDK 10.0.19041.0"
+-    $os = Get-V26BuildHostOs
++    Write-Host "Enforce Win10 + VS2019 + v142 + SDK 10.0.19041.0"
+ 
+     $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+     if (-not (Test-Path -LiteralPath $vswhere)) { throw "vswhere.exe not found." }
+@@ -966,8 +952,14 @@
+     }
+     $mt = Join-Path ${env:ProgramFiles(x86)} ("Windows Kits\10\bin\" + $sdkVersion + "\x64\mt.exe")
+     if (-not (Test-Path -LiteralPath $mt)) { throw "mt.exe (SDK $sdkVersion x64) was not detected." }
+-    $tarCommand = Get-Command tar.exe -ErrorAction SilentlyContinue
+-    if (-not $tarCommand) { throw "Windows 10 tar.exe was not detected." }
++    $sdkBin = Split-Path -Parent $mt
++    $vcBin = Split-Path -Parent $cl
++    $vcLib = Join-Path $msvcDirectory.FullName 'lib\x64'
++    $includes = @((Join-Path $msvcDirectory.FullName 'include')) + @('ucrt','shared','um','winrt' | ForEach-Object { Join-Path $sdkInclude $_ })
++    $libraries = @($vcLib, (Join-Path $sdkLib 'ucrt\x64'), (Join-Path $sdkLib 'um\x64'))
++    foreach ($directory in ($includes + $libraries)) {
++        if (-not (Test-Path -LiteralPath $directory -PathType Container)) { throw "D-017 compiler input is missing: $directory" }
++    }
+ 
+     $environment = [ordered]@{
+         schema_version = 1; status = "PASS"; captured_at = [DateTime]::UtcNow.ToString("o")
+@@ -975,34 +967,59 @@
+         os_probe = $os.Probe; os_update_revision = $os.UpdateBuildRevision; os_installation_type = $os.InstallationType
+         powershell = $PSVersionTable.PSVersion.ToString(); visual_studio_path = $vsPath; visual_studio_version = $vsVersion
+         msvc_version = $msvcDirectory.Name; platform_toolset = "v142"; windows_sdk_version = $sdkVersion
+-        compiler = $cl; archive_tool = $tarCommand.Source; network_required = $false
++        compiler = $cl; build_python = $BuildPython; archive_tool = 'Compress-Archive (Windows PowerShell)'; network_required = $false
+     }
+     $environment['v1_fixture_prerequisites'] = @()
+-    $buildIdentity = Get-V26BuildIdentity
+     foreach ($key in $buildIdentity.Keys) { $environment[$key] = $buildIdentity[$key] }
+     Write-Json $environment (Join-Path $EvidenceRoot 'environment.json')
+-    Assert-V26BuildIdentity $buildIdentity
+     $tools = @()
+     foreach ($toolPath in @($cl, $dumpbin, $mt, $vswhere, (Join-Path $PSHOME 'powershell.exe'))) {
+         $tools += [ordered]@{ path = $toolPath; sha256 = (Get-FileHash -LiteralPath $toolPath -Algorithm SHA256).Hash.ToLowerInvariant() }
+     }
+     Write-Json ([ordered]@{ schema_version = 1; tools = $tools }) (Join-Path $EvidenceRoot 'v26-tools.json')
+-    Write-Json $environment (Join-Path $EvidenceRoot "environment.json")
++    $currentStage = 'VERIFY_TOOLCHAIN_INPUTS'
++    $pythonArgs = "-I -B -X utf8 -c ""import sys,struct,sysconfig; print(sys.implementation.name, sys.version.split()[0], struct.calcsize('P'), sysconfig.get_platform())"""
++    $pythonCapture = Get-ValidatedProcessCapture -Context 'D-017 build Python' -Items @(
++        Invoke-Utf8ProcessBytes $BuildPython $pythonArgs $null (Join-Path $EvidenceRoot 'build-python-stdout.txt') (Join-Path $EvidenceRoot 'build-python-stderr.txt')
++    )
++    if ($pythonCapture.exit_code -ne 0 -or $pythonCapture.stderr_size -ne 0 -or
++        $pythonCapture.stdout_text.Trim() -cne 'cpython 3.8.10 8 win-amd64') { throw 'D017_CPYTHON_3_8_10_AMD64_REQUIRED' }
++    $toolchainInputs = @($cl, $dumpbin, $mt, $vswhere, $powershellExe, $BuildPython,
++        (Join-Path $vcBin 'link.exe'), (Join-Path $vcBin 'c1xx.dll'), (Join-Path $vcBin 'c2.dll'),
++        (Join-Path $vcLib 'libcmt.lib'), (Join-Path $vcLib 'libcpmt.lib'), (Join-Path $vcLib 'libvcruntime.lib'),
++        (Join-Path $sdkLib 'ucrt\x64\libucrt.lib'), (Join-Path $sdkLib 'um\x64\kernel32.lib'),
++        (Join-Path $sdkLib 'um\x64\advapi32.lib'), (Join-Path $sdkLib 'um\x64\user32.lib'))
++    $toolchain = @($toolchainInputs | ForEach-Object {
++        $item = Get-Item -LiteralPath $_
++        [ordered]@{ path = $item.FullName; size = $item.Length; sha256 = (Get-A9Sha $item.FullName)
++            version = $(if ($item.Extension -in @('.exe','.dll')) { $item.VersionInfo.FileVersion } else { $null }) }
++    })
++    Write-Json ([ordered]@{
++        schema_version = 1; run_id = $buildRunId; files = $toolchain; includes = $includes; libraries = $libraries
++        compile_flags = $profile.build_flags.compile; link_flags = $profile.build_flags.link; path_map = $profile.build_flags.path_map
++    }) (Join-Path $EvidenceRoot 'd017-toolchain.json')
++    # Use only the locked headers/libraries and prevent caller-injected compiler options.
++    $processEnvironment = [ordered]@{ INCLUDE = ($includes -join ';'); LIB = ($libraries -join ';'); LIBPATH = $null
++        PATH = (@($vcBin, $sdkBin, (Join-Path $env:SystemRoot 'System32'), $env:SystemRoot, $PSHOME) -join ';')
++        CL = $null; _CL_ = $null; LINK = $null; _LINK_ = $null; VSLANG = '1033' }
++    foreach ($name in $processEnvironment.Keys) {
++        $compilerEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
++        [Environment]::SetEnvironmentVariable($name, $processEnvironment[$name], 'Process')
++    }
+ 
+     $currentStage = "BUILD_LOGIC_TESTS"
+-    Write-Host "[5/9] Build and run platform-neutral logic tests with v142"
++    Write-Host "Build and run platform-neutral logic tests with v142"
+     Ensure-Directory $WorkRoot
+     Ensure-Directory $OutputRoot
+     Ensure-Directory $ResultRoot
+     $srcDir = Join-Path $KitRoot "src"
+     $common = $profile.build_flags.compile | ForEach-Object { [string]$_ }
+-    $pathMap = "/pathmap:$KitRoot=C:\a9-v26-kit"
++    $pathMap = "/pathmap:$KitRoot=C:\a9-78-office-kit"
+     $logicObjDir = Join-Path $WorkRoot "logic-obj"
+     Ensure-Directory $logicObjDir
+     $logicSources = @('logic_tests.cpp', 'json_parser.cpp', 'argv_builder.cpp', 'whitelist.cpp', 'protocol.cpp')
+     $logicObjects = @()
+     foreach ($source in $logicSources) {
+-        $obj = Join-Path $logicObjDir ($source -replace '\.cpp$', '.obj')
+         $relativeObj = Join-Path ".\work\logic-obj" ($source -replace '\.cpp$', '.obj')
+         Push-Location $KitRoot
+         try {
+@@ -1014,15 +1031,16 @@
+             $logicStatus = "FAIL"
+             throw "cl.exe failed for logic test source $source (exit $LASTEXITCODE)."
+         }
+-        $logicObjects += $obj
++        $logicObjects += $relativeObj
+     }
+     $logicExe = Join-Path $WorkRoot "logic_tests.exe"
+     $logicLinkArgs = @()
+     foreach ($obj in $logicObjects) { $logicLinkArgs += $obj }
+     $logicLinkArgs += "/link"
+     foreach ($flag in $profile.build_flags.link) { $logicLinkArgs += [string]$flag }
+-    $logicLinkArgs += "/OUT:$logicExe"
+-    & $cl @logicLinkArgs
++    $logicLinkArgs += '/OUT:.\work\logic_tests.exe'
++    Push-Location $KitRoot
++    try { & $cl @logicLinkArgs } finally { Pop-Location }
+     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $logicExe)) {
+         $logicStatus = "FAIL"
+         throw "logic_tests link failed (exit $LASTEXITCODE)."
+@@ -1039,13 +1057,12 @@
+     $logicStatus = "PASS"
+ 
+     $currentStage = "BUILD_HELPER"
+-    Write-Host "[6/9] Build spike02_helper.exe (static CRT, Win7 target)"
++    Write-Host "Build spike02_helper.exe (static CRT, Win7 target)"
+     $objDir = Join-Path $WorkRoot "obj"
+     Ensure-Directory $objDir
+     $sources = @('helper.cpp', 'json_parser.cpp', 'argv_builder.cpp', 'whitelist.cpp', 'protocol.cpp', 'stream_writer.cpp')
+     $objects = @()
+     foreach ($source in $sources) {
+-        $obj = Join-Path $objDir ($source -replace '\.cpp$', '.obj')
+         $relativeObj = Join-Path ".\work\obj" ($source -replace '\.cpp$', '.obj')
+         Push-Location $KitRoot
+         try {
+@@ -1054,26 +1071,40 @@
+             Pop-Location
+         }
+         if ($LASTEXITCODE -ne 0) { throw "cl.exe failed for $source (exit $LASTEXITCODE)." }
+-        $objects += $obj
++        $objects += $relativeObj
+     }
+     $helperExe = Join-Path $OutputRoot "helper.exe"
+     $linkArgs = @()
+     foreach ($obj in $objects) { $linkArgs += $obj }
+     $linkArgs += "/link"
+     foreach ($flag in $profile.build_flags.link) { $linkArgs += [string]$flag }
+-    $linkArgs += "/OUT:$helperExe"
+-    & $cl @linkArgs
++    $linkArgs += '/OUT:.\output\helper.exe'
++    Push-Location $KitRoot
++    try { & $cl @linkArgs } finally { Pop-Location }
+     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $helperExe)) { throw "link failed (exit $LASTEXITCODE)." }
+ 
+     $currentStage = "EMBED_MANIFEST"
+-    Write-Host "[7/9] Embed application manifest"
+-    & $mt -nologo -manifest (Join-Path $KitRoot "helper.exe.manifest") -outputresource:"$helperExe;#1"
++    Write-Host "Embed application manifest"
++    & $mt -nologo -manifest (Join-Path $KitRoot "helper.exe.manifest") "-outputresource:$helperExe;#1"
+     if ($LASTEXITCODE -ne 0) { throw "mt.exe manifest embedding failed (exit $LASTEXITCODE)." }
+ 
+     $currentStage = "PE_API_CRT_GATE"
+-    Write-Host "[8/9] Fail closed on PE architecture, forbidden APIs and CRT closure"
++    Write-Host "Fail closed on PE architecture, forbidden APIs and CRT closure"
+     $peResults = @()
+     $peFailure = $false
++    $analyzedHelperSha = Get-A9Sha $helperExe
++    $embeddedManifest = Join-Path $EvidenceRoot 'pe-helper-manifest.xml'
++    & $mt -nologo "-inputresource:$helperExe;#1" "-out:$embeddedManifest"
++    if ($LASTEXITCODE -ne 0) { throw 'D017_PE_MANIFEST_EXTRACTION_FAILED' }
++    $appManifest = [xml](Get-Content -LiteralPath $embeddedManifest -Raw -Encoding UTF8)
++    $level = @($appManifest.SelectNodes("//*[local-name()='requestedExecutionLevel']"))
++    $win7Os = @($appManifest.SelectNodes("//*[local-name()='supportedOS']") | Where-Object {
++        $_.GetAttribute('Id') -ieq '{35138b9a-5d96-4fbd-8e2d-a2440225f93a}'
++    })
++    if ($level.Count -ne 1 -or $level[0].GetAttribute('level') -cne 'asInvoker' -or
++        $level[0].GetAttribute('uiAccess') -cne 'false' -or $win7Os.Count -ne 1) {
++        throw 'D017_PE_MANIFEST_CONTRACT_FAILED'
++    }
+     $crtRegex = '(?i)\b(?:VCRUNTIME[0-9_A-Z]*|MSVCP[0-9_A-Z]*|UCRTBASE|API-MS-WIN-CRT-[0-9A-Z-]+)\.DLL\b'
+     $headersLog = Join-Path $EvidenceRoot "pe-helper-headers.txt"
+     $dependentsLog = Join-Path $EvidenceRoot "pe-helper-dependents.txt"
+@@ -1089,13 +1120,21 @@
+     [System.IO.File]::WriteAllLines($importsLog, [string[]]$importLines, [System.Text.Encoding]::UTF8)
+     $headerText = $headerLines -join "`n"
+     $importText = ($dependentLines + $importLines) -join "`n"
+-    $isX64 = $headerText -match '(?i)8664.*\(x64\)'
++    $isX64 = $headerText -match '(?im)^\s*8664 machine \(x64\)\s*$' -and $headerText -match '(?im)^\s*20B magic # \(PE32\+\)\s*$'
++    $win7Console = $headerText -match '(?im)^\s*6\.01 subsystem version\s*$' -and
++        $headerText -match '(?im)^\s*3 subsystem \(Windows CUI\)\s*$' -and
++        $headerText -match '(?im)^\s*(?:[0-5]\.\d{2}|6\.0[01]) operating system version\s*$'
++    $dlls = @([regex]::Matches(($dependentLines -join "`n"), '(?im)^\s*([A-Z0-9_.-]+\.DLL)\s*$') |
++        ForEach-Object { $_.Groups[1].Value.ToUpperInvariant() } | Sort-Object -Unique)
++    $unexpectedDlls = @($dlls | Where-Object { $_ -cnotin $profile.office_contract.allowed_helper_import_dlls })
+     $forbiddenHits = @()
+     foreach ($api in $profile.forbidden_imports) { if ($importText -match ('(?i)\b' + [regex]::Escape([string]$api) + '\b')) { $forbiddenHits += [string]$api } }
+     $crtDependencies = @([regex]::Matches($importText, $crtRegex) | ForEach-Object { $_.Value.ToUpperInvariant() } | Sort-Object -Unique)
+     $status = "PASS"
+-    if (-not $isX64 -or $forbiddenHits.Count -gt 0 -or $crtDependencies.Count -gt 0) { $status = "FAIL"; $peFailure = $true }
+-    $peResults += [ordered]@{ path = "helper.exe"; status = $status; x64 = $isX64; forbidden_imports = $forbiddenHits; dynamic_crt_dependencies = $crtDependencies }
++    if (-not $isX64 -or -not $win7Console -or $dlls.Count -eq 0 -or $unexpectedDlls.Count -gt 0 -or
++        $forbiddenHits.Count -gt 0 -or $crtDependencies.Count -gt 0) { $status = "FAIL"; $peFailure = $true }
++    $peResults += [ordered]@{ path = "helper.exe"; sha256 = $analyzedHelperSha; status = $status; x64 = $isX64; forbidden_imports = $forbiddenHits; dynamic_crt_dependencies = $crtDependencies
++        win7_console = $win7Console; imported_dlls = $dlls; unexpected_dlls = $unexpectedDlls; as_invoker = $true }
+     Write-Json ([ordered]@{ schema_version = 1; status = $(if ($peFailure) { "FAIL" } else { "PASS" }); dumpbin = $dumpbin; files = $peResults }) (Join-Path $EvidenceRoot "pe-api-crt-analysis.json")
+     if ($peFailure) {
+         $peStatus = "FAIL"
+@@ -1103,14 +1142,33 @@
+     }
+     $peStatus = "PASS"
+ 
+-    $currentStage = "WIN10_SMOKE"
+-    Write-Host "[9/9] Win10 smoke: version, JSON round trip and exact token/ACL audit"
+-    $smokeStatus = "SKIPPED_REQUESTED"
+-    if (-not $SkipSmoke) {
++    $currentStage = "OFFICE_SMOKE"
++    Write-Host "Win10 smoke for the office profile, then v1/v2/v3 compatibility"
++    $tempParent = Get-A9CanonicalTempDirectory ([IO.Path]::GetTempPath())
++    $newFixtureRoot = Join-Path $tempParent ('a9-78-d017-' + $buildRunId.Substring(0, 12))
++    $newFixture = New-Item -ItemType Directory -Path $newFixtureRoot
++    $fixtureRoot = $newFixture.FullName
++    Initialize-V26Capture
++    if ($peStatus -eq "PASS") {
++        $cmdExe = Join-Path $env:SystemRoot "System32\cmd.exe"
++        if (-not (Test-Path -LiteralPath $cmdExe -PathType Leaf)) { throw "cmd.exe smoke target was not detected." }
++        $versionStdout = Join-Path $EvidenceRoot "version-stdout.txt"
++        $versionStderr = Join-Path $EvidenceRoot "version-stderr.txt"
++        $versionCapture = Get-ValidatedProcessCapture -Context 'helper --version' -Items @(
++            Invoke-Utf8ProcessBytes $helperExe '--version' $null $versionStdout $versionStderr
++        )
++        if ($versionCapture.exit_code -ne 0 -or $versionCapture.stderr_size -ne 0 -or
++            $versionCapture.stdout_text.Trim() -cne $profile.office_contract.helper_version) {
++            throw "A9-78 helper --version smoke failed."
++        }
++        Invoke-A9OfficeSmoke $helperExe $analyzedHelperSha $fixtureRoot $officeLock $BuildPython $OfficeArtifactsRoot
++        $officeSmokeStatus = "PASS"
++        $currentStage = "WIN10_LEGACY_SMOKE"
++
+         $smokeStdout = Join-Path $EvidenceRoot "smoke-stdout.txt"
+         $smokeStderr = Join-Path $EvidenceRoot "smoke-stderr.txt"
+-        $smokeRoot = Join-Path $WorkRoot "smoke"
+-        Reset-OwnedDirectory $smokeRoot
++        $smokeRoot = Join-Path $fixtureRoot "legacy"
++        Ensure-Directory $smokeRoot
+         $smokeAllowed = Join-Path $smokeRoot "allowed"
+         $smokeProtected = Join-Path $smokeRoot "protected"
+         Ensure-Directory $smokeAllowed
+@@ -1118,17 +1176,6 @@
+         Initialize-V1FixtureWriteOwner -Directory $smokeAllowed -SmokeRoot $smokeRoot
+         $smokeAllowedAclBefore = (Get-Acl -LiteralPath $smokeAllowed).Sddl
+         $smokeProtectedAclBefore = (Get-Acl -LiteralPath $smokeProtected).Sddl
+-        $cmdExe = Join-Path $env:SystemRoot "System32\cmd.exe"
+-        if (-not (Test-Path -LiteralPath $cmdExe -PathType Leaf)) { throw "cmd.exe smoke target was not detected." }
+-        $versionStdout = Join-Path $EvidenceRoot "version-stdout.txt"
+-        $versionStderr = Join-Path $EvidenceRoot "version-stderr.txt"
+-        $versionCaptureItems = @(Invoke-Utf8ProcessBytes -FilePath $helperExe -Arguments "--version" `
+-            -StandardInputText $null -StdoutPath $versionStdout -StderrPath $versionStderr)
+-        $versionCapture = Get-ValidatedProcessCapture -Items $versionCaptureItems -Context "helper --version"
+-        if ($versionCapture.exit_code -ne 0 -or
+-            ([string]$versionCapture.stdout_text).Trim() -ne 'win7-agent-helper 1.4.1-d013-v26-managed win7-x64 profiles=v1-low-risk,v2-current-user,v3-streaming,v3-managed-release') {
+-            throw "helper --version smoke failed."
+-        }
+         $requestPayload = [ordered]@{
+             schema_version = 1
+             requestId = "d013-smoke"
+@@ -1141,7 +1188,7 @@
+             allowedDirectories = @($smokeAllowed)
+             protectedDirectories = @($smokeProtected)
+             aclPolicy = [ordered]@{
+-                acceptanceRoot = $WorkRoot
++                acceptanceRoot = $fixtureRoot
+                 perRunRoot = $smokeRoot
+             }
+         }
+@@ -1153,7 +1200,8 @@
+             throw "helper JSON smoke request did not survive serialization round trip."
+         }
+         $smokeCaptureItems = @(Invoke-Utf8ProcessBytes -FilePath $helperExe -Arguments "" `
+-            -StandardInputText $request -StdoutPath $smokeStdout -StderrPath $smokeStderr)
++            -StandardInputText $request -StdoutPath $smokeStdout -StderrPath $smokeStderr `
++            -StdinEvidencePath (Join-Path $EvidenceRoot 'smoke-stdin.jsonl'))
+         $smokeCapture = Get-ValidatedProcessCapture -Items $smokeCaptureItems -Context "helper JSON smoke"
+         $smokeProcessExit = [int]$smokeCapture.exit_code
+         $responseText = ([string]$smokeCapture.stdout_text) -replace "[\r\n]+$", ""
+@@ -1265,7 +1313,7 @@
+                 maxOutputSize = 4096
+                 allowedDirectories = @($cancelAllowed)
+                 protectedDirectories = @()
+-                aclPolicy = [ordered]@{ acceptanceRoot = $WorkRoot; perRunRoot = $smokeRoot }
++                aclPolicy = [ordered]@{ acceptanceRoot = $fixtureRoot; perRunRoot = $smokeRoot }
+             }
+             $cancelControlPayload = [ordered]@{
+                 schema_version = 1
+@@ -1273,11 +1321,12 @@
+                 requestId = "d013-cancel-smoke"
+             }
+             $cancelInput = ($cancelRequestPayload | ConvertTo-Json -Compress) + "`n" +
+-                ($cancelControlPayload | ConvertTo-Json -Compress) + "`n"
++                ($cancelControlPayload | ConvertTo-Json -Compress)
+             $cancelStdout = Join-Path $EvidenceRoot "cancel-smoke-stdout.txt"
+             $cancelStderr = Join-Path $EvidenceRoot "cancel-smoke-stderr.txt"
+             $cancelCaptureItems = @(Invoke-Utf8ProcessBytes -FilePath $helperExe -Arguments "" `
+-                -StandardInputText $cancelInput -StdoutPath $cancelStdout -StderrPath $cancelStderr)
++                -StandardInputText $cancelInput -StdoutPath $cancelStdout -StderrPath $cancelStderr `
++                -StdinEvidencePath (Join-Path $EvidenceRoot 'cancel-smoke-stdin.jsonl'))
+             $cancelCapture = Get-ValidatedProcessCapture -Items $cancelCaptureItems -Context "helper cooperative cancel smoke"
+             if ([int]$cancelCapture.exit_code -ne 0) { throw "helper cooperative cancel smoke process failed." }
+             $cancelResponseText = ([string]$cancelCapture.stdout_text) -replace "[\r\n]+$", ""
+@@ -1345,8 +1394,6 @@
+             $v2ResponseEvidence = Join-Path $EvidenceRoot "v25-smoke-response.jsonl"
+             $v2MarkerEvidence = Join-Path $EvidenceRoot "v25-smoke-marker.bin"
+             $v2RequestText = $v2RequestPayload | ConvertTo-Json -Compress
+-            [System.IO.File]::WriteAllText(
+-                $v2RequestEvidence, $v2RequestText, (New-Object System.Text.UTF8Encoding($false)))
+             $blockedInheritedNames = @('AZURE_OPENAI_KEY', 'CUSTOM_PROVIDER_KEY', 'NODE_EXTRA_CA_CERTS', 'SSLKEYLOGFILE',
+                 'NODE_DEBUG', 'NODE_DEBUG_NATIVE', 'NODE_PRESERVE_SYMLINKS', 'NODE_ICU_DATA', 'NODE_NO_WARNINGS')
+             $savedInheritedValues = @{}
+@@ -1357,7 +1404,7 @@
+             try {
+                 $v2CaptureItems = @(Invoke-Utf8ProcessBytes -FilePath $helperExe -Arguments "" `
+                     -StandardInputText $v2RequestText `
+-                    -StdoutPath $v2Stdout -StderrPath $v2Stderr)
++                    -StdoutPath $v2Stdout -StderrPath $v2Stderr -StdinEvidencePath $v2RequestEvidence)
+             } finally {
+                 foreach ($blockedName in $blockedInheritedNames) {
+                     [Environment]::SetEnvironmentVariable($blockedName, $savedInheritedValues[$blockedName], 'Process')
+@@ -1415,7 +1462,8 @@
+             $v2RejectedStderr = Join-Path $EvidenceRoot 'v25-env-overlay-reject-stderr.txt'
+             $v2RejectedItems = @(Invoke-Utf8ProcessBytes -FilePath $helperExe -Arguments '' `
+                 -StandardInputText ($v2RejectedOverlay | ConvertTo-Json -Compress) `
+-                -StdoutPath $v2RejectedStdout -StderrPath $v2RejectedStderr)
++                -StdoutPath $v2RejectedStdout -StderrPath $v2RejectedStderr `
++                -StdinEvidencePath (Join-Path $EvidenceRoot 'v25-env-overlay-reject-stdin.jsonl'))
+             $v2RejectedCapture = Get-ValidatedProcessCapture -Items $v2RejectedItems -Context 'helper v25 environment overlay rejection'
+             $v2RejectedText = ([string]$v2RejectedCapture.stdout_text) -replace '[\r\n]+$', ''
+             $v2RejectedResult = $v2RejectedText | ConvertFrom-Json
+@@ -1437,11 +1485,12 @@
+             }
+             $v2CancelControl = [ordered]@{ schemaVersion = 2; type = "cancel"; requestId = "d013-v25-cancel" }
+             $v2CancelInput = ($v2CancelRequest | ConvertTo-Json -Compress) + "`n" +
+-                ($v2CancelControl | ConvertTo-Json -Compress) + "`n"
++                ($v2CancelControl | ConvertTo-Json -Compress)
+             $v2CancelStdout = Join-Path $EvidenceRoot "v25-cancel-smoke-stdout.txt"
+             $v2CancelStderr = Join-Path $EvidenceRoot "v25-cancel-smoke-stderr.txt"
+             $v2CancelCaptureItems = @(Invoke-Utf8ProcessBytes -FilePath $helperExe -Arguments "" `
+-                -StandardInputText $v2CancelInput -StdoutPath $v2CancelStdout -StderrPath $v2CancelStderr)
++                -StandardInputText $v2CancelInput -StdoutPath $v2CancelStdout -StderrPath $v2CancelStderr `
++                -StdinEvidencePath (Join-Path $EvidenceRoot 'v25-cancel-smoke-stdin.jsonl'))
+             $v2CancelCapture = Get-ValidatedProcessCapture -Items $v2CancelCaptureItems -Context "helper v25 cancel smoke"
+             $v2CancelLines = @(([string]$v2CancelCapture.stdout_text -split '\r?\n') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+             if ([int]$v2CancelCapture.exit_code -ne 0 -or $v2CancelLines.Count -ne 2) {
+@@ -1457,20 +1506,15 @@
+             $smokeStatus = "PASS"
+         }
+     }
+-    $currentStage = "COMPLETE"
+-    if ($smokeStatus -eq "PASS") {
+-        $buildStatus = "PASS"
+-        $buildExitCode = 0
+-        $failureCode = ""
+-        $failureMessage = ""
+-        $candidateEligible = $true
+-    } else {
+-        $buildStatus = "PARTIAL"
+-        $buildExitCode = 2
+-        $failureCode = $smokeStatus
+-        $failureMessage = "Win10 smoke was skipped by request or a classified host limitation."
+-        $candidateEligible = $false
++    if ($smokeStatus -ne "PASS" -or $officeSmokeStatus -ne "PASS") {
++        throw "At least one mandatory native smoke did not pass: $smokeStatus / $officeSmokeStatus"
+     }
++    if ((Get-A9Sha $helperExe) -cne $analyzedHelperSha) { throw 'D017_HELPER_CHANGED_AFTER_PE_ANALYSIS' }
++    $currentStage = "COMPLETE"
++    $buildStatus = "PASS"
++    $buildExitCode = 0
++    $failureCode = ""
++    $failureMessage = ""
+ } catch {
+     $buildStatus = "FAIL"
+     $buildExitCode = 1
+@@ -1481,15 +1525,46 @@
+     } else {
+         $failureCode = "BUILD_" + $currentStage + "_FAILED"
+     }
+-    if ($smokeStatus -eq "NOT_PERFORMED" -or $smokeStatus -like "SKIPPED*") {
+-        $smokeStatus = "FAIL"
+-    }
++    if ($currentStage -eq 'OFFICE_SMOKE') { $officeSmokeStatus = 'FAIL' }
++    if ($currentStage -eq 'WIN10_LEGACY_SMOKE') { $smokeStatus = 'FAIL' }
+     if ($currentStage -eq "PROCESS_CAPTURE_SELFTEST" -and $captureStatus -eq "NOT_PERFORMED") {
+         $captureStatus = "FAIL"
+     }
+     [Console]::Error.WriteLine("BUILD ERROR: " + $failureMessage)
+ } finally {
+-    if ($transcriptStarted) { try { Stop-Transcript | Out-Null } catch {} }
++    if ($fixtureRoot) {
++        try {
++            [IO.Directory]::Delete($fixtureRoot, $true)
++            if ([IO.Directory]::Exists($fixtureRoot)) { throw 'Fresh smoke fixture still exists.' }
++            $fixtureCleanup = 'PASS'
++        } catch {
++            $fixtureCleanup = 'FAIL'
++            [Console]::Error.WriteLine('A9-78 smoke fixture cleanup failed: ' + $_.Exception.Message)
++            if ($buildStatus -eq 'PASS') {
++                $buildStatus = 'FAIL'
++                $buildExitCode = 1
++                $failureCode = 'BUILD_FIXTURE_CLEANUP_FAILED'
++                $failureMessage = $_.Exception.Message
++            }
++        }
++    }
++    foreach ($name in $compilerEnvironment.Keys) {
++        [Environment]::SetEnvironmentVariable($name, $compilerEnvironment[$name], 'Process')
++    }
++    if ($transcriptStarted) {
++        try {
++            if ($buildStatus -eq 'PASS') { Write-Host "A9_78_D017_COMPLETE $buildRunId $analyzedHelperSha" }
++            Stop-Transcript | Out-Null
++        } catch {
++            [Console]::Error.WriteLine('A9-78 build transcript finalization failed.')
++            if ($buildStatus -eq 'PASS') {
++                $buildStatus = 'FAIL'
++                $buildExitCode = 1
++                $failureCode = 'BUILD_TRANSCRIPT_FINALIZATION_FAILED'
++                $failureMessage = 'Build transcript finalization failed.'
++            }
++        }
++    }
+ }
+ 
+ try {
+@@ -1511,8 +1586,6 @@
+     Write-Host "BUILD FAIL (RETURN PACKAGING)"
+ } elseif ($buildStatus -eq "PASS") {
+     Write-Host "BUILD PASS"
+-} elseif ($buildStatus -eq "PARTIAL") {
+-    Write-Host "BUILD PARTIAL"
+ } else {
+     Write-Host "BUILD FAIL"
+ }

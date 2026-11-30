@@ -373,3 +373,11 @@
 | ADR-0369 | A9-77 补充接收计量的持久化与草稿消费 | Accepted |
 | ADR-0370 | Win7 开发通道 r2 期限续期至 2026-11-30 及 A9-76 预演授权 | Accepted |
 | ADR-0371 | Win7 总控局域网目标地址更新为 192.168.1.4 | Accepted |
+| ADR-0372 | A9-78 本地资料片段与只读文字差异 | Accepted |
+| ADR-0373 | A9-78 按需资料全文索引 | Accepted |
+| ADR-0374 | A9-78 Excel 对账的精确数值与预览 | Accepted |
+| ADR-0375 | A9-78 便携运行时的 D-013 固定身份前台执行 | Accepted |
+| ADR-0376 | A9-78 文字型 PDF 独立提取器与准入边界 | Proposed |
+| ADR-0377 | A9-78 工作区文件扫描筛选与聚合 | Accepted |
+| ADR-0378 | A9-78 按轮裁剪模型工具定义 | Accepted |
+| ADR-0379 | A9-78 同服务模型快捷切换 | Accepted |

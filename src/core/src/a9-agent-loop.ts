@@ -22,7 +22,8 @@ import { PolicyEngine } from './policy';
 import { ToolRegistry } from './tools';
 import { a9ToolSpecs, normalizeToolCallArgs } from './a9-tools';
 import { officeWorkflowToolSpecs, isOfficeRead, isOfficeWrite } from './a9-office-tools';
-import { buildA9SystemPrompt } from './system-prompt';
+import { A9_TOOL_SCENARIOS, A9ToolScenario, catalogEnableTool } from './a9-tool-scenarios';
+import { A9_SYSTEM_PROMPT_VERSION, buildA9SystemPrompt } from './system-prompt';
 import { LoopDetector, TurnOutcome } from './loop-control';
 import * as crypto from 'crypto';
 import * as path from 'path';
@@ -303,6 +304,7 @@ export interface A9AgentLoopConfig {
   provider: A9ModelPort;
   workspaceService: A9WorkspacePort;
   runner: A9RunnerPort;
+  runPython?: A9RunnerPort['execute'];
   /** Product-owned scope and persistence; model parameters never supply owner/PID. */
   managedProcesses?: {
     start(command: string, context: { cwd: string; turnId: string; toolCallId: string; signal?: AbortSignal }): Promise<A9RunnerExecutionResult>;
@@ -352,7 +354,7 @@ export interface A9AgentLoopConfig {
   officeWorkflow?: {
     supportedTools: readonly string[];
     read(name: string, args: Record<string, unknown>, turnId: string, signal?: AbortSignal): Promise<unknown>;
-    prepare(name: string, args: Record<string, unknown>, turnId: string): Promise<{ summary: string; bindingSha256: string; selection?: A9OfficeSelection }>;
+    prepare(name: string, args: Record<string, unknown>, turnId: string, signal?: AbortSignal): Promise<{ summary: string; bindingSha256: string; selection?: A9OfficeSelection }>;
     execute(name: string, args: Record<string, unknown>, turnId: string,
       grant: { approvalId: string; bindingSha256: string }, signal?: AbortSignal): Promise<unknown>;
   };
@@ -426,6 +428,7 @@ export function computeApprovalBindingDigest(callId: string, toolName: string, a
 }
 
 function buildApprovalSummary(toolName: string, args: Record<string, any>): string {
+  if (toolName === 'run_python') return `Python cwd=${String(args.cwd || '.')}\n${String(args.script)}`;
   if (toolName === 'delete') {
     return `delete path=${String(args.path)} permanent=${String(args.permanent === true)}`;
   }
@@ -490,7 +493,7 @@ export interface A9ContinuationContext {
   unknownPaths: string[];
   opaqueUnknown: boolean;
 }
-export interface A9TurnOptions { signal?: AbortSignal; continuation?: A9ContinuationContext }
+export interface A9TurnOptions { signal?: AbortSignal; continuation?: A9ContinuationContext; toolScenario?: A9ToolScenario }
 
 export interface A9TurnResult {
   turnId: string;
@@ -596,7 +599,17 @@ export class A9AgentLoop {
   }
 
   private cachedToolSchemaTokens: number | undefined;
-  /** 工具定义随每次请求发送，其 Token 成本必须计入预算；工具集在构造后不再变化，估算一次即可。 */
+  private toolScenario?: A9ToolScenario;
+  private extraTool?: string;
+
+  private visibleToolSpecs() {
+    const specs = this.toolRegistry.list();
+    if (!this.toolScenario) return specs.filter(spec => spec.name !== catalogEnableTool.name);
+    const allowed = new Set<string>(A9_TOOL_SCENARIOS[this.toolScenario]);
+    return specs.filter(spec => spec.name === catalogEnableTool.name || spec.name === this.extraTool || allowed.has(spec.name));
+  }
+
+  /** 工具定义随每次请求发送，场景或展开变化时重新估算 Token。 */
   private toolSchemaTokens(): number {
     if (this.cachedToolSchemaTokens === undefined) {
       this.cachedToolSchemaTokens = estimateToolSchemaTokens(this.modelToolDefinitions());
@@ -605,7 +618,7 @@ export class A9AgentLoop {
   }
 
   private modelToolDefinitions() {
-    return this.toolRegistry.list().map((t) => ({
+    return this.visibleToolSpecs().map((t) => ({
       name: t.name,
       description: t.description,
       parameters: t.inputSchema as unknown as Record<string, unknown>,
@@ -629,17 +642,18 @@ export class A9AgentLoop {
     this.maxToolResultChars = config.maxToolResultChars ?? DEFAULT_MAX_TOOL_RESULT_CHARS;
     // 工具目录按模式生成：Read Only 不注册写/删除/shell，模型不可见。
     this.toolRegistry = new ToolRegistry();
-    for (const spec of a9ToolSpecs(this.permissionMode, { images: Boolean(config.readImage), office: Boolean(config.office) })) {
+    for (const spec of a9ToolSpecs(this.permissionMode, { images: Boolean(config.readImage), office: Boolean(config.office), python: Boolean(config.runPython) })) {
       this.toolRegistry.register(spec);
     }
     for (const spec of officeWorkflowToolSpecs(this.permissionMode, config.officeWorkflow?.supportedTools ?? [])) {
       this.toolRegistry.register(spec);
     }
+    this.toolRegistry.register(catalogEnableTool);
   }
 
-  private async officeApproval(name: string, args: Record<string, unknown>, turnId: string) {
+  private async officeApproval(name: string, args: Record<string, unknown>, turnId: string, signal?: AbortSignal) {
     if (!this.config.officeWorkflow || !isOfficeWrite(name)) throw new Error('A9_OFFICE_UNAVAILABLE');
-    const prepared = await this.config.officeWorkflow.prepare(name, args, turnId);
+    const prepared = await this.config.officeWorkflow.prepare(name, args, turnId, signal);
     if (typeof prepared.summary !== 'string' || Buffer.byteLength(prepared.summary) > 128 * 1024 ||
         !/^[a-f0-9]{64}$/.test(prepared.bindingSha256)) throw new Error('A9_OFFICE_APPROVAL_INVALID');
     return { ...prepared, summary: `${name}\n${prepared.summary}\n绑定 SHA-256: ${prepared.bindingSha256}` };
@@ -651,7 +665,7 @@ export class A9AgentLoop {
 
   /** 当前对模型可见的工具名列表（Read Only 下不含写、删除和 shell）。 */
   getVisibleTools(): string[] {
-    return this.toolRegistry.list().map((spec) => spec.name);
+    return this.visibleToolSpecs().map((spec) => spec.name);
   }
 
   getCurrentPlan(): A9VisiblePlan | undefined {
@@ -680,6 +694,9 @@ export class A9AgentLoop {
   }
 
   private async runAuditedTurn(userPrompt: string, options: A9TurnOptions): Promise<A9TurnResult> {
+    this.toolScenario = options.toolScenario && Object.prototype.hasOwnProperty.call(A9_TOOL_SCENARIOS, options.toolScenario) ? options.toolScenario : undefined;
+    this.extraTool = undefined;
+    this.cachedToolSchemaTokens = undefined;
     this.pendingImages = [];
     this.imageReads = 0;
     this.suspended = undefined;
@@ -719,7 +736,9 @@ export class A9AgentLoop {
       projectInstructions = { status: 'decode_error', bytes: 0 };
     }
 
-    if (!this.conversationHistory.some((m) => m.role === 'system')) {
+    const generatedPromptIndex = this.conversationHistory.findIndex(message =>
+      message.role === 'system' && message.content.startsWith(`[${A9_SYSTEM_PROMPT_VERSION}] `));
+    if (generatedPromptIndex >= 0 || !this.conversationHistory.some((m) => m.role === 'system')) {
       const systemPromptContract = buildA9SystemPrompt({
         cwd: this.config.workspaceRoot,
         targetOs: this.config.targetOs,
@@ -727,8 +746,11 @@ export class A9AgentLoop {
         shell: this.config.shellOptions?.kind,
         ...(this.config.shellOptions?.version ? { shellVersion: this.config.shellOptions.version } : {}),
         visibleTools: this.getVisibleTools(),
+        scopedToolCatalog: this.toolScenario !== undefined,
       });
-      this.conversationHistory.push({ role: 'system', content: systemPromptContract.content });
+      const promptMessage: A9LoopMessage = { role: 'system', content: systemPromptContract.content };
+      if (generatedPromptIndex >= 0) this.conversationHistory[generatedPromptIndex] = promptMessage;
+      else this.conversationHistory.push(promptMessage);
     }
 
     const previousIndex = this.conversationHistory.findIndex(isProjectInstructionMessage);
@@ -962,7 +984,7 @@ export class A9AgentLoop {
     const currentArgs = this.normalizePendingArgs(suspended.pending);
     // Denial must remain possible even if the source/plan has become stale.
     const officePrepared = input.decision === 'approved' && isOfficeWrite(suspended.pending.name)
-      ? await this.officeApproval(suspended.pending.name, currentArgs, suspended.turnId) : undefined;
+      ? await this.officeApproval(suspended.pending.name, currentArgs, suspended.turnId, suspended.signal) : undefined;
     const currentSummary = isOfficeWrite(suspended.pending.name)
       ? officePrepared?.summary ?? suspended.approval.summary
       : buildApprovalSummary(suspended.pending.name, currentArgs as Record<string, any>);
@@ -1059,14 +1081,12 @@ export class A9AgentLoop {
 
     // 先消费审批挂起时未执行的同一批 tool call。
     if (leadingQueue.length > 0) {
-      const queueResult = await this.drainToolCallQueue(turnId, signal, leadingQueue, stepCount, toolCallsExecuted);
+      const queueResult = await this.drainToolCallQueue(turnId, signal, leadingQueue, stepCount, toolCallsExecuted, false);
       if (queueResult.kind === 'suspended') return queueResult.result;
       if (queueResult.kind === 'final') return queueResult.result;
       stepCount = queueResult.stepCount;
       toolCallsExecuted = queueResult.toolCallsExecuted;
     }
-
-    const openAITools = this.modelToolDefinitions();
 
     while (stepCount < maxSteps) {
       if (signal?.aborted) {
@@ -1106,6 +1126,7 @@ export class A9AgentLoop {
       };
 
       let chunkBytesThisResponse = 0;
+      const openAITools = this.modelToolDefinitions();
       try {
         const send = (scale: number) => {
           const assembled = this.assembleRequest(scale, supplement ? [...this.conversationHistory, supplement] : this.conversationHistory);
@@ -1395,12 +1416,14 @@ export class A9AgentLoop {
     queue: A9ModelToolCall[],
     stepCount: number,
     toolCallsExecuted: number,
+    freshModelBatch = true,
   ): Promise<
     | { kind: 'continue'; stepCount: number; toolCallsExecuted: number }
     | { kind: 'suspended'; result: A9TurnResult }
     | { kind: 'final'; result: A9TurnResult }
   > {
     let executed = toolCallsExecuted;
+    const advertisedTools = new Set(this.getVisibleTools());
     let index = 0;
     for (; index < queue.length; index++) {
       if (this.config.pendingSteering?.(turnId)) break;
@@ -1438,7 +1461,7 @@ export class A9AgentLoop {
 
       // The question tool was attempted in the suspended model batch. On answer
       // it completes as a successful information request.
-      if (tc.name !== 'ask_user') this.turnStats.attempted += 1;
+      if (tc.name !== 'ask_user' && tc.name !== catalogEnableTool.name) this.turnStats.attempted += 1;
 
       // 循环卡死检测（同一 Turn 内连续重复）。
       if (this.loopDetector.observe(tc.name, parsedArgs)) {
@@ -1457,6 +1480,7 @@ export class A9AgentLoop {
       // 未知工具：结构化回执，不执行。
       let specApprovalLevel: ApprovalLevel;
       try {
+        if (!advertisedTools.has(tc.name)) throw new Error('Tool was not advertised');
         specApprovalLevel = this.toolRegistry.resolve(tc.name).approvalLevel;
       } catch (_err) {
         this.conversationHistory.push({
@@ -1488,9 +1512,30 @@ export class A9AgentLoop {
         continue;
       }
 
+      if (tc.name === catalogEnableTool.name) {
+        const requested = validatedCall.args.name;
+        const hidden = this.toolRegistry.list().map(tool => tool.name).filter(name => !advertisedTools.has(name));
+        let result: Record<string, unknown>;
+        if (!freshModelBatch || queue.length !== 1) {
+          result = { code: 'A9_TOOL_CATALOG_REQUIRES_SOLO_CALL' };
+        } else if (requested === undefined) {
+          result = { available: hidden };
+        } else if (typeof requested === 'string' && hidden.includes(requested)) {
+          this.extraTool = requested;
+          this.cachedToolSchemaTokens = undefined;
+          result = { enabled: requested };
+        } else {
+          result = { code: 'A9_TOOL_CATALOG_UNAVAILABLE' };
+        }
+        this.conversationHistory.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, content: JSON.stringify(result) });
+        this.emitEvent({ type: 'tool_end', turnId, timestamp: new Date().toISOString(),
+          data: { toolName: tc.name, callId: tc.id, step: stepCount, ...result } });
+        continue;
+      }
+
       // A9-32: fresh policy/approval still applies after successful read-only recovery checks.
       if (this.recoveryCheck && (this.recoveryCheck.paths.size > 0 || this.recoveryCheck.opaque) &&
-          (['write','edit','copy','move','delete','shell','start_process','stop_process','document_write_copy'].includes(tc.name) || isOfficeWrite(tc.name))) {
+          (['write','edit','copy','move','delete','shell','run_python','start_process','stop_process','document_write_copy'].includes(tc.name) || isOfficeWrite(tc.name))) {
         this.conversationHistory.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name,
           content: 'A9_CONTINUE_READ_ONLY_CHECK_REQUIRED: prior side effects are result_unknown. Read the affected current files (or list current facts for an opaque operation) before proposing any new side effect. No prior tool or approval is authorized.' });
         continue;
@@ -1632,7 +1677,7 @@ export class A9AgentLoop {
         let selection: A9OfficeSelection | undefined;
         if (isOfficeWrite(tc.name)) {
           try {
-            const prepared = await this.officeApproval(tc.name, validatedCall.args, turnId);
+            const prepared = await this.officeApproval(tc.name, validatedCall.args, turnId, signal);
             preparedSummary = prepared.summary; selection = prepared.selection;
           }
           catch (error: any) {
@@ -1718,7 +1763,7 @@ export class A9AgentLoop {
     // Workspace write tools create their own pre/post mutation checkpoints.
     // Only opaque Shell execution needs the bounded whole-workspace baseline.
     // This also preserves Review mode's zero-write staging contract.
-    return name === 'shell' || name === 'start_process';
+    return name === 'shell' || name === 'run_python' || name === 'start_process';
   }
 
   private async collectExternal(turnId: string, signal: AbortSignal | undefined): Promise<void> {
@@ -1846,7 +1891,7 @@ export class A9AgentLoop {
     let imageProjection: Record<string, unknown> | undefined;
     let residueRisk: boolean | undefined;
     let logPaths: { stdout: string; stderr: string } | undefined;
-    const isShellTool = tc.name === 'shell';
+    const isShellTool = tc.name === 'shell' || tc.name === 'run_python';
     try {
       const outcome = await this.dispatchTool(tc.name, args, turnId, signal, tc.id, officeGrant);
       if (tc.name === 'read_image') imageProjection = outcome.payload;
@@ -1949,7 +1994,7 @@ export class A9AgentLoop {
         // 验证之后又发生源码修改 → 回到 unverified。
         this.turnStats.verifiedAfterMutation = false;
         this.verificationEvidence = undefined;
-      } else if (tc.name === 'start_process') {
+      } else if (tc.name === 'start_process' || tc.name === 'run_python') {
         this.turnStats.mutations = true;
         this.turnStats.verifiedAfterMutation = false;
         this.verificationEvidence = undefined;
@@ -2140,15 +2185,19 @@ export class A9AgentLoop {
       case 'stop_process':
         if (!this.config.managedProcesses) throw new Error('A9_MANAGED_RUNTIME_UNAVAILABLE');
         return { payload: await this.config.managedProcesses.stop(args.handleId) };
+      case 'run_python':
       case 'shell': {
+        const python = name === 'run_python';
+        if (python && (!this.config.runPython || this.permissionMode !== PermissionMode.FULL_ACCESS)) throw new Error('A9_OFFICE_RUNTIME_UNAVAILABLE');
+        const execute = python ? this.config.runPython! : this.config.runner.execute.bind(this.config.runner);
         // timeoutMs 为可选任务级 deadline；未提供时不施加固定硬超时（A9/C08 局部取代）。
         // background/shell kind/path/env 由产品级配置传入，不取自模型参数。
-        const shellResult = await this.config.runner.execute(args.command, {
+        const shellResult = await execute(python ? args.script : args.command, {
           cwd: args.cwd || this.config.workspaceRoot,
           onOutput: async (chunk) => {
             if (!toolCallId) throw new Error('A9_OUTPUT_TOOL_BINDING_MISSING');
             this.emitEvent({ type: 'tool_output', turnId, timestamp: new Date().toISOString(),
-              data: { schemaVersion: 1, toolName: 'shell', callId: toolCallId, toolCallId, ...chunk } });
+              data: { schemaVersion: 1, toolName: name, callId: toolCallId, toolCallId, ...chunk } });
           },
           ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
           ...(this.config.shellOptions?.kind !== undefined ? { shellKind: this.config.shellOptions.kind } : {}),

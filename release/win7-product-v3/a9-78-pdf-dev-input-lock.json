@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "target": {
+    "os": "Windows 7 SP1 build 7601",
+    "architecture": "x64",
+    "delivery": "SELF_CONTAINED_OFFLINE_WIN7_X64"
+  },
+  "inputs_are_not_a9_pass": true,
+  "runtime_profiles": {
+    "runner": {
+      "id": "win7-whoami",
+      "executable_path": "C:\\Windows\\System32\\whoami.exe",
+      "executable_sha256": "c36cf78f2257f606ab67b14afb02dca652a3fa6907c7805efbd2d47241ee609a",
+      "output_encoding": "cp936",
+      "working_directory_token": "${RC_RUNNER_WORK_ROOT}",
+      "argv_exact": [
+        [],
+        [
+          "/all"
+        ]
+      ]
+    }
+  },
+  "forbidden_payload_patterns": [
+    "node_modules/.cache/",
+    ".git/",
+    ".env",
+    "id_rsa",
+    "private.pem",
+    "winpty",
+    "node-pty",
+    "portable-data/",
+    "a9-provider-config",
+    "a9-state.db",
+    "-wal",
+    "-shm"
+  ],
+  "lock_id": "A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF",
+  "release_id": "WIN7-CODING-AGENT-A9-78-DEV",
+  "version": "0.3.0-a9.78.dev.2",
+  "source_date_epoch": 1795910400,
+  "inputs": {
+    "electron_zip": {
+      "filename": "electron-v22.3.27-win32-x64.zip",
+      "version": "22.3.27",
+      "sha256": "ad723ed7dad32f9459f7a9de1fd6d718cf713c4809c2431503bea62ce8f786e6",
+      "required_entry": "electron.exe",
+      "required_entry_sha256": "2ed9543796e0962bfcaae175794cfb1b3293f4f9e14fb1c3b37628f7cfd339cb"
+    },
+    "runner_return_zip": {
+      "filename": "A9_78_D013_OFFICE_PDF_ARTIFACTS_465001e8-d0b8-4b34-8333-8c1133a9a693.zip",
+      "version": "1.4.3-d013-a9-78-office-pdf",
+      "sha256": "55193cb8f7c7539e26b5f1186baef95e8cacbf35870fbd2d96201611bdad8fa0",
+      "required_entry": "output/helper.exe",
+      "required_entry_sha256": "de8d5f88294c9be88a01e969fcc2f1e25f66086fdf26df917fd01cc1282c5fd9",
+      "profile": "D-013-a9-78-office-pdf-a9-trusted-shell-current-user",
+      "protocol_version": 3,
+      "runtime_profile": "a9-trusted-shell-current-user-v2",
+      "source_commit": "287d8a3b5fb57ed6cfc08014eebb4d02f0e8752d",
+      "build_kit": {
+        "revision": "a9-78-office-pdf-r1",
+        "filename": "A9_78_D013_OFFICE_PDF_BUILDKIT_r1.zip",
+        "sha256": "3e3d5fc1e4bef3a0780e1e847b774a72132a6e649acd56c4f3690ae3f410ca37",
+        "input_lock_sha256": "04903f6371770a62c03d63374d20aea30c52a316ab757bef9310cab02307020c",
+        "package_manifest_sha256": "e39907c7fdf93d66536009aeeb01261551ecaa1b3b4a9a6299ad7d19ebda2dba"
+      },
+      "reproducible_builds": [
+        {
+          "filename": "A9_78_D013_OFFICE_PDF_ARTIFACTS_465001e8-d0b8-4b34-8333-8c1133a9a693.zip",
+          "sha256": "55193cb8f7c7539e26b5f1186baef95e8cacbf35870fbd2d96201611bdad8fa0",
+          "run_id": "465001e8-d0b8-4b34-8333-8c1133a9a693",
+          "evidence_binding_sha256": "3a943a5e495852f22b17a29fde01600701dd5a75ac52e8cb439ecb46a9976fc0"
+        },
+        {
+          "filename": "A9_78_D013_OFFICE_PDF_ARTIFACTS_6e16982a-5038-4293-ab9e-281599d44fa9.zip",
+          "sha256": "d634f2a73beeb68658e4edd794af6915afa25ea8d9f26814b234c0db436e3f6f",
+          "run_id": "6e16982a-5038-4293-ab9e-281599d44fa9",
+          "evidence_binding_sha256": "10189f34799cebdfdc50351823753508cbed48d0776fcaa5dbc76b53cd424fc4"
+        }
+      ],
+      "review": {
+        "status": "PASS",
+        "return_report_sha256": "38b4df5c521e947be8e74d9736c467522cc4b0912f64afb27f12a4288036d0f5",
+        "verifier_commit": "287d8a3b5fb57ed6cfc08014eebb4d02f0e8752d",
+        "reviewer": "AGY Gemini 4 Neon High",
+        "review_receipt_sha256": "9bd787ad1839a3102ef1d1d561c3a1b5d71aed67e09439bbe28fb12faf130552"
+      }
+    },
+    "storage_return_zip": {
+      "filename": "WIN7_A6_SQLITE_ARTIFACTS_20260806-172601.zip",
+      "version": "8.7.0",
+      "sha256": "2cb0cd324bb449fb5457549addd3e7f8f0610d6258415309ee748fb279a72794",
+      "required_entry": "output/runtime/node_modules/better-sqlite3/build/Release/better_sqlite3.node",
+      "required_entry_sha256": "7138aa2365e0027ced9bc8ae356097b31776d084a5a8f91cc2d3677785e915cc",
+      "sqlite": "3.43.1",
+      "electron_abi": 110,
+      "profile": "E22-SQLITE343-LOCAL-SSD"
+    }
+  },
+  "office": {
+    "input_lock_sha256": "1fb033d0247a24324d30ee7020b85f417a74a363884755aa0bc7c7549de447f4",
+    "manifest_sha256": "c866952f26ca63f41206af093f8fb1a7482c0f9c1e3683c881437f887211319d",
+    "excel_script_sha256": "9f3a0305bcf2cb869ff53098be706c557020b0b4f45ef570cd1a589b36f1fc1d",
+    "python": {
+      "version": "3.8.10",
+      "sha256": "5275c42f7359fa2c7ec473be3240e57d5ce5b9301a26bd2e98e89bb9db074581"
+    },
+    "busybox": {
+      "version": "FRP-6354-g5f09fb446",
+      "sha256": "95343c871869cc0ab57ecec26b2f9af0370eb9c954f7e5ddd017163e4e0d09a0"
+    },
+    "pdf": {
+      "version": "text-v1",
+      "bytes": 3359744,
+      "sha256": "2cedac87c936c5790f53a474f13d3282ca1e6014858cff71d6a8b85faf23a3be",
+      "notices_manifest_sha256": "e799bc0516dd56c675aba404a918cc04986f8181d9a08ee28704ec0bfa0d52d4",
+      "source_lock_sha256": "259c8c6f5fa0b3ddc5e0a54e1239b45787609016d645a33c99cc3368648d717d"
+    }
+  },
+  "gates": {
+    "win10": "PASS_D013_A9_78_RETURN_REVIEWED",
+    "win7": "NOT_PERFORMED",
+    "alpha": "NOT_PERFORMED"
+  },
+  "provenance": {
+    "task": "A9-78",
+    "development_only": true
+  }
+}

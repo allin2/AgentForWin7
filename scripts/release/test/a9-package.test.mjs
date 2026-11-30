@@ -1744,9 +1744,10 @@ test('WIN7-36 build rejects stale W35 candidate-scoped errors after driver deriv
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('WIN7-37 carries A9-19 on the immutable WIN7-36 with a 21-case current-candidate closure', () => {
+test('WIN7-37 carries A9-19 on the immutable WIN7-36 with a 21-case current-candidate closure', (t) => {
   const root = tempRoot('a9-win37-candidate-');
-  const sourceRepositoryRoot = cleanSourceFixture(root);
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const sourceRepositoryRoot = cleanSourceFixture(root, 'dd6cb1a9aeebb366478e155267996ea03653667b');
   const inputs = fixture(root, sourceRepositoryRoot, 'win37');
   const built = buildA9ProductCandidate({ repositoryRoot: sourceRepositoryRoot, ...inputs, outputRoot: path.join(root, 'out') });
   const stage = built.stage;
@@ -1793,11 +1794,10 @@ test('WIN7-37 carries A9-19 on the immutable WIN7-36 with a 21-case current-cand
   assert.ok(renderer.includes('function dismissNavigationDrawer()'));
   assert.ok(renderer.includes('function renderLivePreview(block, terminal)'));
   const runtime = fs.readFileSync(path.join(stage, 'resources', 'app', 'product', 'a9-agent-runtime.js'), 'utf8');
-  assert.ok(runtime.includes('liveModelPreview: computeLiveModelPreview(session)'));
+  assert.ok(runtime.includes('liveModelPreview: computeLiveModelPreview()'));
   assert.equal(manifest.source_dirty, false);
   assert.equal(manifest.external_acceptance_eligible, true);
   assert.equal(manifest.gates.win7, 'NOT_PERFORMED');
-  fs.rmSync(root, { recursive: true, force: true });
 });
 
 test('WIN7-37 build rejects stale W36 candidate-scoped tokens after driver derivation', () => {

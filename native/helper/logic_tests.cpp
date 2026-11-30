@@ -204,6 +204,31 @@ static void TestParseJsonConfig() {
     CHECK(v3.schemaVersion == 3 && v3.stdoutEncoding == L"utf-8");
     CHECK(!ParseJsonConfig(validV3.substr(0, validV3.size() - 1) + ",\"unknown\":true}", &v3, &error));
 
+    const auto replaced = [](std::string input, const std::string& prior, const std::string& next) {
+        return input.replace(input.find(prior), prior.size(), next);
+    };
+    const auto python = replaced(replaced(replaced(validV3, "\"shellKind\":\"cmd\"", "\"shellKind\":\"python\""),
+        "\"shellSource\":\"automatic\"", "\"shellSource\":\"package_fixed\""), "\"A9_MODE\":\"alpha\"", "");
+    ProcessConfig office;
+    CHECK(ParseJsonConfig(python, &office, &error));
+    CHECK(office.envOverlay.size() == 1 && office.envOverlay[0].first == L"PYTHONUTF8" && office.envOverlay[0].second == L"1");
+    CHECK(!ParseJsonConfig(replaced(python, "\"managed\":false", "\"managed\":true"), &office, &error));
+    CHECK(error == "packaged program requires foreground execution");
+    CHECK(!ParseJsonConfig(replaced(python, "\"envOverlay\":{}", "\"envOverlay\":{\"A9_MODE\":\"D013_FORBIDDEN_OVERLAY_VALUE\"}"), &office, &error));
+    CHECK(error == "packaged program requires an empty environment overlay");
+    CHECK(!ParseJsonConfig(replaced(python, "\"shellSource\":\"package_fixed\"", "\"shellSource\":\"workspace_explicit\""), &office, &error));
+    CHECK(error == "packaged program requires package_fixed shell source");
+    const auto v2Office = replaced(replaced(python.substr(0, python.find(",\"outputEncoding\"")) + "}",
+        "\"schemaVersion\":3", "\"schemaVersion\":2"), "current-user-v2", "current-user-v1");
+    CHECK(!ParseJsonConfig(v2Office, &office, &error));
+    CHECK(error == "packaged program requires protocol v3");
+    const auto pdf = replaced(replaced(python, "\"shellKind\":\"python\"", "\"shellKind\":\"pdf\""),
+        "\"stderr\":\"cp936\"", "\"stderr\":\"utf-8\"");
+    CHECK(ParseJsonConfig(pdf, &office, &error));
+    CHECK(office.envOverlay.empty());
+    CHECK(!ParseJsonConfig(replaced(pdf, "\"stdout\":\"utf-8\"", "\"stdout\":\"cp936\""), &office, &error));
+    CHECK(error == "packaged PDF requires UTF-8 output");
+
     // v2 is exact and fail-closed: downgrade spelling, unknown fields,
     // duplicate fields, deadline coercion and secret/control env are rejected.
     CHECK(!ParseJsonConfig("{\"schema_version\":2,\"requestId\":\"downgrade\"}", &config, &error));
@@ -384,6 +409,44 @@ static void TestWhitelist() {
     CHECK(CheckTrustedShellHost(
         L"C:\\Tools\\bash.exe", {L"-c", L"echo ok"}, L"echo ok", L"bash",
         L"workspace_explicit", false, config) == TrustedShellDecision::RejectBinding);
+
+    const std::wstring office = L"C:\\办公 包\\resources\\native\\office";
+    CHECK(PackagedOfficeRoot(L"C:\\办公 包\\resources\\native\\runner\\spike02_helper.exe") == office);
+    CHECK(PackagedOfficeRoot(L"C:\\办公 包\\resources\\native\\RUNNER\\spike02_helper.exe") == office);
+    CHECK(PackagedOfficeRoot(L"C:\\办公 包\\resources\\native\\wrong\\spike02_helper.exe").empty());
+    CHECK(PackagedOfficeRoot(L"C:\\spike02_helper.exe").empty());
+    const std::wstring python = office + L"\\python\\python.exe";
+    const std::wstring script = L"C:\\用户 目录\\Temp\\win7-agent-office-random\\a9-run.py";
+    const std::wstring pythonPin = L"5275c42f7359fa2c7ec473be3240e57d5ce5b9301a26bd2e98e89bb9db074581";
+    const std::vector<std::wstring> pythonArgs{L"-X", L"utf8", L"-B", script};
+    CHECK(CheckPackagedOfficeHost(python, pythonArgs, script, L"python", office, pythonPin) == TrustedShellDecision::Allow);
+    CHECK(CheckPackagedOfficeHost(python, pythonArgs, script, L"python", office, L"forged") == TrustedShellDecision::RejectBinding);
+    CHECK(CheckPackagedOfficeHost(L"C:\\Other\\python.exe", pythonArgs, script, L"python", office, pythonPin) == TrustedShellDecision::RejectExecutable);
+    CHECK(CheckPackagedOfficeHost(python, {L"-c", script}, script, L"python", office, pythonPin) == TrustedShellDecision::RejectArgv);
+    for (const std::wstring& invalidScript : {
+             L"C:\\work\\.\\a9-run.py", L"C:\\work\\..\\a9-run.py", L"C:\\work/a9-run.py",
+             L"C:\\work\\\\a9-run.py", L"C:\\work:stream\\a9-run.py", L"C:\\work\\other.py"}) {
+        CHECK(CheckPackagedOfficeHost(python, {L"-X", L"utf8", L"-B", invalidScript},
+            invalidScript, L"python", office, pythonPin) == TrustedShellDecision::RejectArgv);
+    }
+
+    const std::wstring busybox = office + L"\\busybox\\busybox64.exe";
+    const std::wstring busyboxPin = L"95343c871869cc0ab57ecec26b2f9af0370eb9c954f7e5ddd017163e4e0d09a0";
+    CHECK(CheckPackagedOfficeHost(busybox, {L"ash", L"-c", L"echo ok && pwd"}, L"echo ok && pwd",
+        L"busybox", office, busyboxPin) == TrustedShellDecision::Allow);
+    CHECK(CheckPackagedOfficeHost(busybox, {L"sh", L"-c", L"echo ok && pwd"}, L"echo ok && pwd",
+        L"busybox", office, busyboxPin) == TrustedShellDecision::RejectArgv);
+
+    const std::wstring pdf = office + L"\\pdf\\a9_pdf_text.exe";
+    const std::wstring pdfPin = L"c31290ce1d80108568809635c9b1005f77b09fd702ab09d4996afa032ae169d5";
+    const std::vector<std::wstring> pdfArgs{L"--text-v1"};
+    CHECK(CheckPackagedOfficeHost(pdf, pdfArgs, L"--text-v1", L"pdf", office, pdfPin) == TrustedShellDecision::Allow);
+    CHECK(CheckPackagedOfficeHost(pdf, {L"--text-v1", L"other.pdf"}, L"--text-v1", L"pdf", office, pdfPin) == TrustedShellDecision::RejectArgv);
+    CHECK(CheckPackagedOfficeHost(pdf, pdfArgs, L"other.pdf", L"pdf", office, pdfPin) == TrustedShellDecision::RejectArgv);
+    CHECK(CheckPackagedOfficeHost(pdf, pdfArgs, L"--text-v1", L"pdf", office, pythonPin) == TrustedShellDecision::RejectBinding);
+    CHECK(CheckPackagedOfficeHost(pdf, pdfArgs, L"--text-v1", L"pdf", office,
+        L"2cedac87c936c5790f53a474f13d3282ca1e6014858cff71d6a8b85faf23a3be") == TrustedShellDecision::RejectBinding);
+    CHECK(CheckPackagedOfficeHost(python, pdfArgs, L"--text-v1", L"pdf", office, pdfPin) == TrustedShellDecision::RejectExecutable);
 }
 
 static void TestPathShape() {

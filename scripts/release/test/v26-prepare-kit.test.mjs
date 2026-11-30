@@ -16,7 +16,9 @@ const {SOURCES,INPUTS}=req('../../../native/helper/build-win10-kit-v26/prepare-k
 const runIds=['318e27e4-ec82-4d65-9975-18fd28a904dc','b70f9534-6e7e-4f2f-a51d-26f035644bba'];
 function fixture(managed=false) {
   const dir=tempRoot('A9-V26-TEST_ONLY-');const helper=path.join(dir,'native/helper');const kit=path.join(helper,managed?'build-win10-kit-v26-managed':'build-win10-kit-v26');
-  fs.mkdirSync(kit,{recursive:true});for(const n of SOURCES)fs.writeFileSync(path.join(helper,n),managed?fs.readFileSync(path.join(root,'native/helper',n)):execFileSync('git',['show','c2b6356f83ef8502a34516010924547c57a3bec2:native/helper/'+n],{cwd:root}));
+  const sourceCommit=managed?'10114503a1e79706131ea4a11a5b96bd2958807a':'c2b6356f83ef8502a34516010924547c57a3bec2';
+  fs.mkdirSync(kit,{recursive:true});
+  for(const n of SOURCES)fs.writeFileSync(path.join(helper,n),execFileSync('git',['show',sourceCommit+':native/helper/'+n],{cwd:root}));
   for(const n of INPUTS.filter(n=>!managed||!n.startsWith('SOURCE_COMMIT')))fs.copyFileSync(path.join(root,'native/helper',managed?'build-win10-kit-v26-managed':'build-win10-kit-v26',n),path.join(kit,n));
   const git=(args)=>execFileSync('git',args,{cwd:dir,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
   git(['init','--quiet']);git(['add','native/helper']);git(['-c','user.name=A9 TEST_ONLY','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false','commit','--quiet','-m','TEST_ONLY committed fixture, not production source']);

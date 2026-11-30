@@ -80,12 +80,12 @@ async function setup(options: { mode?: string; steps?: Array<{ kind: 'tool'; nam
 }
 
 describe('A9-70 P6 UI, skills installer & full product closure', () => {
-  it('wires every Core office tool across P1-P6 in createOfficeWorkflow', () => {
+  it('wires each installed Core office tool and gates reference tools on the document port', () => {
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'a9-70-wf-')));
     try {
       const authority = createOfficeApprovalAuthority();
       const service = new A9WorkspaceService(tmp, { officeBatchApproval: authority.port });
-      const workflow = createOfficeWorkflow({
+      const options = {
         service,
         authority,
         identity: (turnId: string) => ({ workspaceId: 'w', conversationId: 'c', turnId }),
@@ -98,9 +98,15 @@ describe('A9-70 P6 UI, skills installer & full product closure', () => {
         templateAvailable: true,
         reportAvailable: true,
         mailAvailable: true,
-      });
+      };
+      const workflow = createOfficeWorkflow({ ...options, documents: { extract: jest.fn(), diff: jest.fn(), search: jest.fn() }, reconcileExcel: jest.fn() });
       const expectedAll = [...OFFICE_READ_TOOLS, ...OFFICE_WRITE_TOOLS].sort();
       expect([...workflow.supportedTools].sort()).toEqual(expectedAll);
+      expect(createOfficeWorkflow(options).supportedTools).toEqual(
+        workflow.supportedTools.filter((tool: string) => ![
+          'document_extract', 'document_diff', 'document_search', 'excel_reconcile_preview', 'excel_reconcile_write',
+        ].includes(tool)),
+      );
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -115,21 +121,21 @@ describe('A9-70 P6 UI, skills installer & full product closure', () => {
 
     const f = await setup({ mode: 'full_access' });
     const snapBefore = f.runtime.getSnapshot();
-    expect(snapBefore.builtinOfficeSkills).toHaveLength(3);
+    expect(snapBefore.builtinOfficeSkills).toHaveLength(4);
     expect(snapBefore.builtinOfficeSkills.every((s: any) => s.installed === false)).toBe(true);
 
     const scope = snapBefore.scope;
     const res = await f.ipc()({}, { schemaVersion: 9, scope, action: 'a9.office.installSkills', payload: { confirmed: true } });
     expect(res.ok).toBe(true);
     expect(res.result.status).toBe('completed');
-    expect(res.result.installed).toHaveLength(3);
+    expect(res.result.installed).toHaveLength(4);
     expect(typeof res.turnId).toBe('string');
 
     // Core loadSkillCatalog picks up all 3 skills immediately.
     const catalog = loadSkillCatalog(f.workspaceRoot, { containsSensitiveData: () => false });
     expect(catalog.status).toBe('loaded');
     expect(catalog.entries.map((e: any) => e.name).sort()).toEqual([
-      'office-file-organize', 'office-mail-triage', 'office-template-report',
+      'office-document-review', 'office-file-organize', 'office-mail-triage', 'office-template-report',
     ]);
 
     const snapAfter = f.runtime.getSnapshot();
@@ -144,7 +150,7 @@ describe('A9-70 P6 UI, skills installer & full product closure', () => {
     // Registered UI checkpoint supports real IPC diff & undoTurn cleanly!
     const diffRes = await f.ipc()({}, { schemaVersion: 9, scope, action: 'a9.diff.get', payload: { turnId: res.turnId } });
     expect(diffRes.ok).toBe(true);
-    expect(diffRes.review.files).toHaveLength(3);
+    expect(diffRes.review.files).toHaveLength(4);
     const undoRes = await f.ipc()({}, { schemaVersion: 9, scope, action: 'a9.checkpoint.undoTurn', payload: { turnId: res.turnId } });
     expect(undoRes.ok).toBe(true);
     expect(undoRes.outcome.errors).toEqual([]);

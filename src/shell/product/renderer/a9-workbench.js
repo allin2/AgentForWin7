@@ -355,7 +355,7 @@
   });
   function probeLabel(classification) { return PROBE_LABELS[classification] || String(classification || '未知'); }
   function shellDisplayName(kind) {
-    return { powershell: 'PowerShell', cmd: 'CMD', bash: 'Bash' }[String(kind || '').toLowerCase()] || (kind ? String(kind) : '-');
+    return { powershell: 'PowerShell', cmd: 'CMD', bash: 'Bash', busybox: 'BusyBox ash' }[String(kind || '').toLowerCase()] || (kind ? String(kind) : '-');
   }
   /** 图片输入：默认按模型 ID 自动判断，高级设置里可强制开启或关闭。 */
   function resolveImageInput(model) {
@@ -482,7 +482,7 @@
   }
 
   function canSubmit() {
-    if (state.workdirBusy) return false;
+    if (state.workdirBusy || state.quickModelSwitch) return false;
     if (state.defaultConversationPending) return !state.workspaceOperation && Boolean(el('task-prompt').value.trim());
     return root.win7AgentComposerController.controls(state.snapshot, state.running, el('task-prompt').value).canSend;
   }
@@ -646,6 +646,11 @@
   }
 
   function syncComposer() {
+    const toolScenario = el('a9-tool-scenario');
+    if (toolScenario) toolScenario.disabled = state.running || state.workspaceOperation || state.workdirBusy;
+    const modelPicker = el('a9-quick-model');
+    if (modelPicker) modelPicker.disabled = state.running || state.quickModelSwitch || state.workspaceOperation || state.workdirBusy ||
+      Boolean(state.snapshot?.pendingApproval || state.snapshot?.pendingQuestion);
     if (state.defaultConversationPending) {
       renderWriteSlot(null);
       el('task-prompt').disabled = state.workspaceOperation;
@@ -1233,7 +1238,7 @@
     elapsed.className = 'activity-elapsed';
     item.li.firstChild.insertBefore(elapsed, item.tag);
     item.elapsedEl = elapsed;
-    if (data && data.toolName === 'shell') {
+    if (data && ['shell', 'run_python'].includes(data.toolName)) {
       const note = document.createElement('p');
       note.className = 'activity-pending-note';
       note.textContent = '命令运行中；收到输出后会在此显示，可随时停止。';
@@ -3772,6 +3777,23 @@
     }
     syncShellExplicitFields();
     const provider = snapshot.provider || {};
+    const modelPicker = el('a9-quick-model');
+    const quickModels = Array.isArray(provider.quickModels) ? provider.quickModels : [];
+    if (modelPicker) {
+      modelPicker.hidden = !provider.configured || quickModels.length < 2;
+      const signature = JSON.stringify(quickModels);
+      if (modelPicker.dataset.options !== signature) {
+        modelPicker.textContent = '';
+        for (const id of quickModels) {
+          const option = document.createElement('option');
+          option.value = id;
+          option.textContent = id;
+          modelPicker.appendChild(option);
+        }
+        modelPicker.dataset.options = signature;
+      }
+      if (!state.quickModelSwitch) modelPicker.value = provider.model || '';
+    }
     const promptInput = el('task-prompt');
     if (promptInput) promptInput.maxLength = Number.isSafeInteger(provider.composerMaxChars) ? provider.composerMaxChars : 128000;
     text('a9-provider-value', provider.configured ? `${provider.model} · ${provider.baseUrl}` : '未配置');
@@ -3803,6 +3825,7 @@
       configured: provider.configured === true,
       baseUrl: provider.baseUrl || '',
       model: provider.model || '',
+      quickModels,
       contextBudgetChars: provider.contextBudgetChars || snapshot.contextWindow && snapshot.contextWindow.budgetChars || 400000,
       composerMaxChars: provider.composerMaxChars || 128000,
       contextWindowTokens: provider.contextWindowTokens || null,
@@ -3820,6 +3843,7 @@
     if (state.providerHydratedSignature !== providerHydratedSignature) {
       el('a9-provider-url').value = provider.baseUrl || '';
       el('a9-provider-model').value = provider.model || '';
+      if (el('a9-provider-quick-models')) el('a9-provider-quick-models').value = quickModels.filter(id => id !== provider.model).join('\n');
       el('a9-provider-budget').value = String(provider.contextBudgetChars || snapshot.contextWindow && snapshot.contextWindow.budgetChars || 400000);
       el('a9-provider-composer-max').value = String(provider.composerMaxChars || 128000);
       el('a9-provider-window').value = provider.contextWindowTokens ? String(provider.contextWindowTokens) : '';
@@ -4802,7 +4826,8 @@
     const finishPolling = beginSnapshotPolling();
     let response;
     try {
-      response = await a9.submitTurn(prompt);
+      const toolScenario = el('a9-tool-scenario')?.value;
+      response = await a9.submitTurn(prompt, ...(toolScenario ? [toolScenario] : []));
       if (isCurrent() && response && response.ok !== true) {
         const message = errorMessage(response, '任务执行失败。');
         state.localRequest = null;
@@ -5832,6 +5857,8 @@
       rememberApiKey: el('a9-provider-remember').checked,
       imageInputEnabled: false,
     };
+    const quickModelsInput = el('a9-provider-quick-models');
+    if (quickModelsInput) values.quickModels = quickModelsInput.value.split(/\r?\n/).map(id => id.trim()).filter(Boolean);
     values.imageInputEnabled = resolveImageInput(values.model);
     const budgetEl = el('a9-provider-budget');
     const budgetText = budgetEl ? budgetEl.value : '';
@@ -5902,6 +5929,33 @@
       values.proxy = null;
     }
     return values;
+  }
+
+  async function switchQuickModel() {
+    const picker = el('a9-quick-model');
+    const provider = state.snapshot?.provider;
+    const model = picker?.value;
+    if (!provider?.quickModels?.includes(model) || model === provider.model || state.quickModelSwitch) return;
+    if (state.browse && browseBlocked('切换模型')) return;
+    state.quickModelSwitch = true;
+    syncComposer();
+    setFieldError('a9-quick-model-status', '正在切换并检测模型…');
+    try {
+      const response = await a9.configureProvider({ quickSwitch: true, baseUrl: provider.baseUrl, model });
+      if (!response?.ok) {
+        setFieldError('a9-quick-model-status', errorMessage(response, '切换模型失败。'));
+        return;
+      }
+      setFieldError('a9-quick-model-status', response.probe?.classification === 'tool_calling'
+        ? '' : '模型检测未通过，请打开设置查看。');
+    } catch (error) {
+      setFieldError('a9-quick-model-status', errorMessage(error, '切换模型失败。'));
+    } finally {
+      state.quickModelSwitch = false;
+      picker.value = state.snapshot?.provider?.model || '';
+      syncComposer();
+      await refreshSnapshot();
+    }
   }
 
   async function applyProvider() {
@@ -6464,7 +6518,8 @@
     let response;
     try {
       // A9-56（ADR-0324）：不沿用旧工作区的权限；本入口显式以 Full Access 提交首轮，不再发送后补选。
-      response = await api.a9.startDefaultConversation(prompt, DEFAULT_CONVERSATION_MODE);
+      const toolScenario = el('a9-tool-scenario')?.value;
+      response = await api.a9.startDefaultConversation(prompt, DEFAULT_CONVERSATION_MODE, ...(toolScenario ? [toolScenario] : []));
       if (response?.scope) {
         bindWorkdirScope(response);
         if (response.ok === true) el('task-prompt').value = '';
@@ -7500,6 +7555,7 @@
     if (el('a9-provider-images-mode')) el('a9-provider-images-mode').addEventListener('change', syncVisionNote);
     if (el('a9-shell-kind')) el('a9-shell-kind').addEventListener('change', syncShellExplicitFields);
     el('a9-provider-apply').addEventListener('click', () => { void applyProvider(); });
+    if (el('a9-quick-model')) el('a9-quick-model').addEventListener('change', () => { void switchQuickModel(); });
     el('a9-provider-probe').addEventListener('click', () => { void probeProvider(); });
     el('a9-shell-path').readOnly = true;
     el('a9-shell-path').placeholder = '应用后由系统文件选择器确定';

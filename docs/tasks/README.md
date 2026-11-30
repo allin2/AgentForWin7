@@ -14,7 +14,7 @@
 不改产品行为、Schema IPC、SQLite Schema、对外错误码、权限与安全语义、依赖与技术栈；超出范围的事项只写入台账的待决策提案。
 必要验证为受影响模块构建与日常回归、新增约束的反例测试和 `npm run docs:check`。台账见 [架构治理统一台账](../plans/ARCHITECTURE_GOVERNANCE_LEDGER.md)。
 仅授权本地提交。第一轮至第九轮独立复审记录保留。按负责人决定（2026-11-30 UTC，协调者转达）取消第十轮外部独立复审，记为 `NOT_PERFORMED`，由单独的 Claude 按 `/goal` 完成开发机自验与收尾。
-R1 已停批收口，不启动 B5。合并 `main` 与推送仍由负责人决定；Win7 实机、正式门 A/B 与发布不在范围内。
+R1 已停批收口，不启动 B5；已按负责人批准与 `staging/main`（A9-78）一并合入 `main`（`P-01`、`P-02`、`G-10` 暂未实施）。Win7 实机、正式门 A/B 与公开发布不在范围内。
 
 本轮 A9-76 Alpha.11 正式验收与发布 为 `APPROVED_FOR_IMPLEMENTATION`。负责人明确选择正式验收。
 实际分支 `release/a9-alpha11`（保留在 Staging 隔离 Alpha.11 候选构建，`4a523ac5…` 起不含 A9-77；工具与守卫修复已并入 `main`），发布基线 `f2ee0f7a…`。范围为版本打包、同包全阶段 Win7 预演、双干净构建、冻结、独立审核、正式门 A/B 和同字节发布。
@@ -30,6 +30,8 @@ R1 已停批收口，不启动 B5。合并 `main` 与推送仍由负责人决定
 负责人回复「就做这个」，批准 A9-77 运行中补充本轮（`APPROVED_FOR_IMPLEMENTATION`）。
 原在 `dev/a9-turn-steering`（`099109b5…`）从 `f2ee0f7a…` 实施，经云端两轮 P2 修复与 GPT‑6.2 Sol XHigh 独立复审 `PASS`（最终提交 `2699980a…`）后已并入 `main`；临时开发分支随后清理。
 审批、问询、取消、工作区单写与验收边界见任务书和 ADR-0367～0369。
+
+A9-78 纯内网办公与执行第 1 批由负责人于 2026-11-28 批准。当前分支为 `dev/a9-78-local-office-power`，基线 `f2ee0f7a…`。交付便携执行、原生文件筛选及会话工具裁剪、按需资料检索、对账及审阅。当前授权包括连续本地开发、开发机验证与本地提交。出现依赖准入或权限完整性问题时停止相关动作，独立模块继续。目标机运行、正式门 A/B、推送及发布为 `NOT_PERFORMED`。
 
 本轮 State/Shell 修复合入私有 Staging（负责人指令“按照建议直接推进”）为 `APPROVED_FOR_IMPLEMENTATION`。
 实际分支 `box/staging-state-shell-integration`，基线 `9c7d1ad3…`。移植 `95055739…` 相对 `c6ce8d68…` 的六个 State/Shell 源码和测试文件，并登记 [ADR-0364](../DECISIONS.md#adr-0364-staging-state-与-shell-修复合入)。沿用主线的 Workspace 修复 `76d8327a…`。
@@ -142,6 +144,7 @@ A9-74 为收件箱与提醒的主线任务号。源分支 box/a9-72-inbox-remind
 |---|---|---|---|---|
 | [A9-76（Alpha.11 正式验收与发布）](A9_76_ALPHA11_RELEASE.md) | PRODUCT_RELEASE | APPROVED_FOR_IMPLEMENTATION | NOT_PERFORMED | NOT_PERFORMED |
 | [A9-77（运行中补充本轮，ADR-0367）](A9_77_IN_TURN_STEERING.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_77_DEVELOPER_VERIFIED | NOT_PERFORMED |
+| [A9-78（纯内网办公与执行优化第 1 批）](A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_78_IMPLEMENTATION_AUTHORIZED | NOT_PERFORMED |
 | [A9-74（收件箱与提醒，原功能分支 A9-72，ADR-0358）](A9_72_INBOX_REMINDERS.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_74_DEVELOPER_VERIFIED | NOT_PERFORMED |
 | [A9-71（同目录一写多只读并行对话，ADR-0357）](A9_71_SAME_WORKSPACE_READONLY_CONCURRENCY.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_71_DEVELOPER_VERIFIED | NOT_PERFORMED |
 | [A9-70（第一批办公场景改造：文件整理、模板套打与只读邮箱接口；文件整理及配对转移后端已实施，开发机检查中）](A9_70_OFFICE_WORKFLOW_BATCH1.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_70_IMPLEMENTATION_AUTHORIZED | NOT_PERFORMED |
