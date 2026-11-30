@@ -329,25 +329,66 @@ try {
   }
   writeFileSync(join(fixture, 'src/shell/package.json'), JSON.stringify({
     name: '@win7-agent/shell',
-    main: 'jest.config.js',
+    main: './product/private.cjs',
     exports: {
+      '.': './jest.config.js',
       './blocked': null,
+      './cond-null': { default: null, require: './product/private.cjs' },
       './product/a9-agent-runtime.js': './jest.config.js',
+      './product/private': null,
+      './product/private.cjs': null,
+      './public': './product/private.cjs',
+      './feature/*.cjs': null,
+      './feature/*': './product/*.cjs',
+      './raw/*': './*/product/a.cjs',
       './feat/*': null,
       './*': './product/*.js',
     },
   }));
-  const remappedSafe = verify("import '@win7-agent/shell/product/a9-agent-runtime.js';\nimport '@win7-agent/shell/blocked';\nimport '@win7-agent/shell/feat/mod';\n", testTs);
+  mkdirSync(join(fixture, 'src/shell/product'), { recursive: true });
+  writeFileSync(join(fixture, 'src/shell/product/private.d.ts'), 'export type X = number;\n');
+  writeFileSync(join(fixture, 'src/shell/product/private.d.cts'), 'export type Y = number;\n');
+  const remappedSafe = verify([
+    "import '@win7-agent/shell/product/a9-agent-runtime.js';",
+    "import '@win7-agent/shell/blocked';",
+    "import '@win7-agent/shell/cond-null';",
+    "import '@win7-agent/shell/feat/mod';",
+    "import \"@win7-agent/shell/raw/$'\";",
+    "require('../../../node_modules/@win7-agent/shell/public');",
+    "const stat = (p: string) => p; stat('../../shell');",
+  ].join('\n') + '\n', testTs);
   rmSync(join(fixture, testTs));
   assert.equal(remappedSafe.status, 0, remappedSafe.stderr);
   assert.equal(remappedSafe.built, true);
-  const wildcardBlocked = verify("import '@win7-agent/shell/runtime';\n", testTs);
-  rmSync(join(fixture, testTs));
-  assert.equal(wildcardBlocked.status, 1);
-  assert.equal(wildcardBlocked.built, false);
-  assert.ok(wildcardBlocked.stderr.includes('reverse-layer src/runner/tests/x.test.ts:1 -> src/shell/product/runtime.js'), wildcardBlocked.stderr);
+  for (const [source, file, expected] of [
+    ["import '@win7-agent/shell/runtime';\n", testTs, 'reverse-layer src/runner/tests/x.test.ts:1 -> src/shell/product/runtime.js'],
+    ["import '@win7-agent/shell/feature/.cjs';\n", testTs, 'reverse-layer src/runner/tests/x.test.ts:1 -> src/shell/product/.cjs.cjs'],
+    ["require('../../../node_modules/@win7-agent/shell/product/private.cjs');\n", testTs, 'reverse-layer src/runner/tests/x.test.ts:1 -> src/shell/product/private.cjs'],
+    ["import type { X } from '@win7-agent/shell/product/private';\nexport type Z = X;\n", 'src/runner/src/x.mts', 'production-isolation src/runner/src/x.mts:1 -> src/shell/product/private.d.ts'],
+    ["import type { Y } from '@win7-agent/shell';\nexport type Z = Y;\n", testTs, 'reverse-layer src/runner/tests/x.test.ts:1 -> src/shell/product/private.d.cts'],
+  ]) {
+    const blocked = verify(source, file);
+    rmSync(join(fixture, file));
+    assert.equal(blocked.status, 1, source);
+    assert.equal(blocked.built, false, source);
+    assert.ok(blocked.stderr.includes(expected), blocked.stderr);
+  }
+  rmSync(join(fixture, 'src/shell/product/private.d.ts'));
+  rmSync(join(fixture, 'src/shell/product/private.d.cts'));
+  writeFileSync(join(fixture, 'src/shell/package.json'), JSON.stringify({
+    name: '@win7-agent/shell',
+    exports: null,
+    main: './product/private.cjs',
+  }));
+  for (const spec of ['@win7-agent/shell', '@win7-agent/shell/product/private.cjs']) {
+    const blockedNull = verify(`require('${spec}');\n`, testTs);
+    rmSync(join(fixture, testTs));
+    assert.equal(blockedNull.status, 1, spec);
+    assert.equal(blockedNull.built, false, spec);
+    assert.ok(blockedNull.stderr.includes('reverse-layer src/runner/tests/x.test.ts:1 -> src/shell/product/private.cjs'), blockedNull.stderr);
+  }
   copyFileSync(join(repositoryRoot, 'src/shell/package.json'), join(fixture, 'src/shell/package.json'));
-  console.log('PASS: the real build guard catches case variants, AST wrappers, exports semantics and @win7-agent/* aliases before the build');
+  console.log('PASS: the real build guard enforces case variants, AST wrappers, exports/conditions/wildcards/null, TS type entry and relative links before the build');
 
   // Without an installed typescript nothing is checked, so nothing is built.
   rmSync(typescriptLink);

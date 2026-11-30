@@ -120,18 +120,33 @@ function isStringRawTag(ts, tag) {
   return false;
 }
 
-/** Whether `node` is the specifier of an import/export declaration, import type, `import()`, `require()`, `module.require()` or `require.resolve()`. */
-function isModuleSpecifier(ts, node) {
+/** Specifier classification for AST literals, plus boolean wrapper `isModuleSpecifier`. */
+function classifyModuleSpecifier(ts, node) {
   const { parent } = node;
-  if (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) return parent.moduleSpecifier === node;
-  if (ts.isExternalModuleReference(parent)) return parent.expression === node;
-  if (ts.isLiteralTypeNode(parent)) return ts.isImportTypeNode(parent.parent) && parent.parent.argument === parent;
+  if (ts.isImportDeclaration(parent)) {
+    if (parent.moduleSpecifier !== node) return null;
+    return { tsSyntax: true, typeOnly: Boolean(parent.importClause?.isTypeOnly), dynamicImport: false, staticImportExport: true };
+  }
+  if (ts.isExportDeclaration(parent)) {
+    if (parent.moduleSpecifier !== node) return null;
+    return { tsSyntax: true, typeOnly: Boolean(parent.isTypeOnly), dynamicImport: false, staticImportExport: true };
+  }
+  if (ts.isExternalModuleReference(parent)) {
+    return parent.expression === node
+      ? { tsSyntax: true, typeOnly: false, dynamicImport: false, staticImportExport: false }
+      : null;
+  }
+  if (ts.isLiteralTypeNode(parent)) {
+    return ts.isImportTypeNode(parent.parent) && parent.parent.argument === parent
+      ? { tsSyntax: true, typeOnly: true, dynamicImport: false, staticImportExport: false }
+      : null;
+  }
   // Transparent wrappers (parens, `as`, `satisfies`, `<T>`, `!`) and `String.raw` templates keep the runtime specifier.
   let inner = ts.isTemplateExpression(parent) ? parent : node;
   for (;;) {
     inner = outerExpression(ts, inner);
     if (ts.isTaggedTemplateExpression(inner.parent) && inner.parent.template === inner) {
-      if (!isStringRawTag(ts, inner.parent.tag)) return false;
+      if (!isStringRawTag(ts, inner.parent.tag)) return null;
       inner = inner.parent;
       continue;
     }
@@ -139,9 +154,9 @@ function isModuleSpecifier(ts, node) {
   }
   const argument = outerExpression(ts, inner);
   const call = argument.parent;
-  if (!ts.isCallExpression(call) || call.arguments[0] !== argument) return false;
+  if (!ts.isCallExpression(call) || call.arguments[0] !== argument) return null;
   const callee = unwrapTransparent(ts, call.expression);
-  if (!callee) return false;
+  if (!callee) return null;
   const isRequire = (expression) => {
     const base = unwrapTransparent(ts, expression);
     if (!base) return false;
@@ -159,8 +174,16 @@ function isModuleSpecifier(ts, node) {
     if (ts.isElementAccessExpression(base)) return isRequire(base.expression) && staticPropertyName(ts, base.argumentExpression) === 'resolve';
     return false;
   };
-  return callee.kind === ts.SyntaxKind.ImportKeyword || isRequire(callee) || isResolve(callee);
+  if (callee.kind === ts.SyntaxKind.ImportKeyword) {
+    return { tsSyntax: true, typeOnly: false, dynamicImport: true, staticImportExport: false };
+  }
+  if (isRequire(callee) || isResolve(callee)) {
+    return { tsSyntax: false, typeOnly: false, dynamicImport: false, staticImportExport: false };
+  }
+  return null;
 }
+
+const isModuleSpecifier = (ts, node) => Boolean(classifyModuleSpecifier(ts, node));
 
 /** Reported lines count LF, CRLF and lone CR, as editors do; U+2028/U+2029 end comments but not lines. */
 function lineCounter(text) {
@@ -175,7 +198,7 @@ function lineCounter(text) {
   };
 }
 
-function literalsOf(ts, sourceFile, rawOnlyLiterals = null) {
+function literalsOf(ts, sourceFile, literalMeta = null) {
   const lineOf = lineCounter(sourceFile.text);
   const literals = [];
   // An explicit stack: a long concatenation nests thousands of levels deep.
@@ -188,14 +211,18 @@ function literalsOf(ts, sourceFile, rawOnlyLiterals = null) {
     const head = ts.isTemplateHead(node);
     if (!head && !ts.isStringLiteral(node) && !ts.isNoSubstitutionTemplateLiteral(node)) continue;
     const value = node.text ?? node.rawText ?? '';
-    const literal = { value, line: lineOf(node.getStart(sourceFile)), kind: isModuleSpecifier(ts, node) ? 'module' : 'path' };
+    const specInfo = classifyModuleSpecifier(ts, node);
+    const literal = { value, line: lineOf(node.getStart(sourceFile)), kind: specInfo ? 'module' : 'path' };
     const template = head ? node.parent : node;
     // A tag such as String.raw receives the raw quasi; String.raw returns raw directly (without cooked CRLF/escape folding).
     if (ts.isTaggedTemplateExpression(template.parent) && template.parent.template === template && node.rawText !== undefined) {
       const raw = node.rawText.replace(/\r\n?/g, '\n');
       if (raw !== value) literal.raw = raw;
-      if (rawOnlyLiterals && isStringRawTag(ts, template.parent.tag)) rawOnlyLiterals.add(literal);
+      if (literalMeta?.rawOnlyLiterals && isStringRawTag(ts, template.parent.tag)) {
+        literalMeta.rawOnlyLiterals.add(literal);
+      }
     }
+    if (specInfo && literalMeta?.specifiers) literalMeta.specifiers.set(literal, specInfo);
     literals.push(literal);
   }
   return literals;
@@ -265,42 +292,111 @@ function listSourceFiles(directory, fs) {
   return files.sort();
 }
 
-function collectExportTargets(value) {
+const CJS_CONDITIONS = new Set(['node', 'node-addons', 'require', 'default']);
+const ESM_CONDITIONS = new Set(['node', 'node-addons', 'import', 'module', 'default']);
+const TS_CJS_CONDITIONS = new Set(['types', 'node', 'require', 'default']);
+const TS_ESM_CONDITIONS = new Set(['types', 'node', 'import', 'default']);
+
+const isValidExportsTarget = (value) => typeof value === 'string' && value.startsWith('./')
+  && !value.slice(2).split(/[\\/]/).some((seg) => seg === '.' || seg === '..' || seg.toLowerCase() === 'node_modules');
+
+// Iterative Node PACKAGE_TARGET_RESOLVE per condition set: declaration order, explicit null blocks enclosing object,
+// unmatched inner condition backtracks, array fallback advances on null/undefined/invalid target.
+function resolveConditionValue(root, conditions) {
+  const stack = [];
+  const visiting = new Set();
+  const enter = (value) => {
+    if (value === null) return { done: true, value: null };
+    if (typeof value === 'string') return { done: true, value };
+    if (!value || typeof value !== 'object' || visiting.has(value)) return { done: true, value: undefined };
+    visiting.add(value);
+    if (Array.isArray(value)) stack.push({ kind: 'array', ref: value, items: value, idx: 0, sawNull: false });
+    else stack.push({ kind: 'object', ref: value, entries: Object.entries(value), idx: 0 });
+    return { done: false };
+  };
+  let pending = enter(root);
+  for (;;) {
+    if (pending.done) {
+      const resolved = pending.value;
+      while (stack.length) {
+        const top = stack[stack.length - 1];
+        if (top.kind === 'object') {
+          if (resolved !== undefined) {
+            visiting.delete(top.ref);
+            stack.pop();
+            continue;
+          }
+          pending = null;
+          break;
+        }
+        if (isValidExportsTarget(resolved)) {
+          visiting.delete(top.ref);
+          stack.pop();
+          continue;
+        }
+        if (resolved === null) top.sawNull = true;
+        pending = null;
+        break;
+      }
+      if (pending !== null) return resolved;
+    }
+    const top = stack[stack.length - 1];
+    if (top.kind === 'object') {
+      while (top.idx < top.entries.length && !conditions.has(top.entries[top.idx][0])) top.idx += 1;
+      if (top.idx < top.entries.length) {
+        const child = top.entries[top.idx][1];
+        top.idx += 1;
+        pending = enter(child);
+      } else {
+        visiting.delete(top.ref);
+        stack.pop();
+        pending = { done: true, value: undefined };
+      }
+    } else if (top.idx < top.items.length) {
+      const child = top.items[top.idx];
+      top.idx += 1;
+      pending = enter(child);
+    } else {
+      const out = top.sawNull ? null : undefined;
+      visiting.delete(top.ref);
+      stack.pop();
+      pending = { done: true, value: out };
+    }
+  }
+}
+
+function collectConditionTargets(value, conditionSets) {
   const seen = new Set();
-  const objects = new WeakSet();
-  const stack = [value];
-  while (stack.length) {
-    const current = stack.pop();
-    if (typeof current === 'string') { seen.add(current); continue; }
-    if (!current || typeof current !== 'object' || objects.has(current)) continue;
-    objects.add(current);
-    const children = Array.isArray(current) ? current : Object.values(current);
-    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+  for (const conditions of conditionSets) {
+    const resolved = resolveConditionValue(value, conditions);
+    if (isValidExportsTarget(resolved)) seen.add(resolved);
   }
   return [...seen];
 }
 
-function resolveExportsTargets(exportsField, subpath) {
+function resolveExportsTargets(exportsField, subpath, conditionSets) {
   if (!exportsField) return [];
   const key = subpath ? `./${subpath}` : '.';
   const isSubpathMap = typeof exportsField === 'object' && !Array.isArray(exportsField)
     && Object.keys(exportsField).some((entry) => entry === '.' || entry.startsWith('./'));
-  if (!isSubpathMap) return subpath ? [] : collectExportTargets(exportsField);
+  if (!isSubpathMap) return subpath ? [] : collectConditionTargets(exportsField, conditionSets);
   const entries = Object.entries(exportsField);
   const exact = entries.find(([pattern]) => pattern === key);
-  if (exact) return collectExportTargets(exact[1]);
+  if (exact) return collectConditionTargets(exact[1], conditionSets);
   const wildcard = entries
-    .filter(([pattern]) => pattern.startsWith('./') && pattern.includes('*'))
+    .filter(([pattern]) => pattern.startsWith('./') && pattern.includes('*') && pattern.indexOf('*') === pattern.lastIndexOf('*'))
     .map(([pattern, target]) => {
       const star = pattern.indexOf('*');
       return { prefix: pattern.slice(0, star), suffix: pattern.slice(star + 1), target };
     })
-    .filter(({ prefix, suffix }) => key.length >= prefix.length + suffix.length
+    // Node pattern match requires at least one captured character (> prefix.length + suffix.length).
+    .filter(({ prefix, suffix }) => key.length > prefix.length + suffix.length
       && key.startsWith(prefix) && key.endsWith(suffix))
     .sort((a, b) => b.prefix.length - a.prefix.length || b.suffix.length - a.suffix.length)[0];
   if (!wildcard) return [];
   const matched = key.slice(wildcard.prefix.length, key.length - wildcard.suffix.length);
-  return collectExportTargets(wildcard.target).map((target) => target.replace(/\*/g, matched));
+  return collectConditionTargets(wildcard.target, conditionSets)
+    .map((target) => target.replace(/\*/g, () => matched));
 }
 
 function readWorkspacePackages(repositoryRoot, modules, fs, packageNames) {
@@ -338,7 +434,16 @@ function directoryEntryFields(manifest) {
   return fields.length ? fields : ['index.js'];
 }
 
-function resolvePackageSubpath(pkg, subpath, { includeNodeModulesBase = true } = {}) {
+function exportsConditionSetsFor(fileRel, typescript, specInfo) {
+  const isEsm = Boolean(specInfo?.dynamicImport) || /\.m[jt]s$/i.test(fileRel)
+    || (Boolean(specInfo?.staticImportExport) && !typescript);
+  const tsConditions = isEsm ? TS_ESM_CONDITIONS : TS_CJS_CONDITIONS;
+  if (specInfo?.typeOnly) return [tsConditions];
+  const runtime = isEsm ? ESM_CONDITIONS : CJS_CONDITIONS;
+  return typescript && specInfo?.tsSyntax ? [runtime, tsConditions] : [runtime];
+}
+
+function resolvePackageSubpath(pkg, subpath, { includeNodeModulesBase = true, conditionSets = [CJS_CONDITIONS], isTypeContext = false } = {}) {
   const { name, moduleName, manifest } = pkg;
   const results = [];
   const addTarget = (relTarget) => {
@@ -350,35 +455,37 @@ function resolvePackageSubpath(pkg, subpath, { includeNodeModulesBase = true } =
       if (fromLink) results.push(fromLink);
     }
   };
-  if (!subpath) {
-    if (manifest?.exports !== undefined) {
-      for (const target of resolveExportsTargets(manifest.exports, '')) addTarget(target);
-      // Current TS moduleResolution ('node' / node10) reads types/typings ignoring `exports`.
+  // Top-level `exports: null` or omitted `exports` means Node resolves `main` and file subpaths normally.
+  if (manifest?.exports != null) {
+    for (const target of resolveExportsTargets(manifest.exports, subpath, conditionSets)) addTarget(target);
+    if (!subpath && isTypeContext) {
       for (const typeEntry of [manifest?.types, manifest?.typings]) {
         if (typeof typeEntry === 'string' && typeEntry) addTarget(typeEntry);
       }
-    } else {
-      const entryFields = [manifest?.main, manifest?.module, manifest?.types, manifest?.typings]
-        .filter((entry) => typeof entry === 'string' && entry);
-      for (const entry of (entryFields.length ? entryFields : ['index.js'])) addTarget(entry);
     }
-  } else if (manifest?.exports !== undefined) {
-    for (const target of resolveExportsTargets(manifest.exports, subpath)) addTarget(target);
+  } else if (!subpath) {
+    const entryFields = [manifest?.main, manifest?.module, manifest?.types, manifest?.typings]
+      .filter((entry) => typeof entry === 'string' && entry);
+    for (const entry of (entryFields.length ? entryFields : ['index.js'])) addTarget(entry);
   } else {
     addTarget(subpath);
   }
   return results;
 }
 
-function resolveWorkspacePackage(spec, packages) {
+function matchWorkspacePackageName(spec, packages) {
   const normalized = spec.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
   const lower = normalized.toLowerCase();
   for (const [pkgLower, pkg] of packages.byName) {
     if (lower !== pkgLower && !lower.startsWith(`${pkgLower}/`)) continue;
-    const subpath = lower === pkgLower ? '' : normalized.slice(pkgLower.length + 1);
-    return resolvePackageSubpath(pkg, subpath);
+    return { pkg, subpath: lower === pkgLower ? '' : normalized.slice(pkgLower.length + 1) };
   }
-  return [];
+  return null;
+}
+
+function resolveWorkspacePackage(spec, packages, options) {
+  const match = matchWorkspacePackageName(spec, packages);
+  return match ? resolvePackageSubpath(match.pkg, match.subpath, options) : [];
 }
 
 function matchTrailingWorkspacePackage(stack, packages) {
@@ -410,17 +517,9 @@ function resolveRelativeTargets(fileRel, value, packages) {
         continue;
       }
       current.push(seg);
+      // Explicit relative paths follow the filesystem link to `src/<module>`, never `exports`.
       const pkg = matchTrailingWorkspacePackage(current, packages);
-      if (pkg) {
-        const rest = segments.slice(i + 1).filter((s) => s && s !== '.');
-        if (rest.length === 0 || rest.some((s) => s === '..')) {
-          walk(['src', pkg.moduleName], rest, 0);
-        } else {
-          for (const aliased of resolvePackageSubpath(pkg, rest.join('/'), { includeNodeModulesBase: false })) {
-            out.push(aliased);
-          }
-        }
-      }
+      if (pkg) walk(['src', pkg.moduleName], segments, i + 1);
     }
     if (current.length) out.push(current.join('/'));
   };
@@ -444,18 +543,175 @@ function expandDirectoryTarget(target, moduleByLower, packages) {
   return expanded;
 }
 
-function targetsOfLiteral(rel, literal, packages, moduleByLower, rawOnly) {
+const TS_COMPILER_EXTENSIONS = new Set(['.ts', '.tsx', '.d.ts', '.mts', '.d.mts', '.cts', '.d.cts']);
+const JS_COMPILER_EXTENSIONS = new Set(['.js', '.jsx', '.mjs', '.cjs']);
+
+function createTsResolver(repositoryRoot, packages, modules, fs, ts) {
+  const repoAbs = resolve(repositoryRoot);
+  const repoPosix = repoAbs.split(sep).join('/').replace(/\/+$/, '');
+  const repoPosixLower = repoPosix.toLowerCase();
+  const dirCache = new Map();
+  const readDirMap = (absDir) => {
+    const key = absDir;
+    if (dirCache.has(key)) return dirCache.get(key);
+    let entries = null;
+    try {
+      const list = fs.readdirSync(absDir, { withFileTypes: true });
+      const byLower = new Map();
+      for (const entry of list) {
+        byLower.set(entry.name.toLowerCase(), { name: entry.name, isDir: entry.isDirectory() });
+      }
+      entries = byLower;
+    } catch {
+      entries = null;
+    }
+    dirCache.set(key, entries);
+    return entries;
+  };
+  const scopePrefixes = new Set([...packages.byName.keys()]
+    .filter((name) => name.startsWith('@') && name.includes('/'))
+    .map((name) => name.slice(0, name.indexOf('/'))));
+
+  const mapVirtual = (rawPath) => {
+    const norm = posix.normalize(rawPath.replace(/\\/g, '/')).replace(/\/+$/, '');
+    const normLower = norm.toLowerCase();
+    if (normLower !== repoPosixLower && !normLower.startsWith(`${repoPosixLower}/`)) return null;
+    const rel = normLower === repoPosixLower ? '' : norm.slice(repoPosix.length + 1);
+    const segs = rel ? rel.split('/') : [];
+    for (let i = 0; i < segs.length; i++) {
+      if (segs[i].toLowerCase() !== 'node_modules') continue;
+      if (i + 1 < segs.length) {
+        const one = segs[i + 1].toLowerCase();
+        if (one.startsWith('@') && i + 2 < segs.length) {
+          const pkg = packages.byName.get(`${one}/${segs[i + 2].toLowerCase()}`);
+          if (pkg) {
+            return { virtual: false, prefixSegs: segs.slice(0, i), relSegs: ['src', pkg.moduleName, ...segs.slice(i + 3)] };
+          }
+        } else {
+          const pkg = packages.byName.get(one);
+          if (pkg) {
+            return { virtual: false, prefixSegs: segs.slice(0, i), relSegs: ['src', pkg.moduleName, ...segs.slice(i + 2)] };
+          }
+        }
+        if (i + 2 === segs.length && one.startsWith('@') && scopePrefixes.has(one)) {
+          return { virtual: true, prefixSegs: segs.slice(0, i) };
+        }
+      } else {
+        return { virtual: true, prefixSegs: segs.slice(0, i) };
+      }
+    }
+    return { virtual: false, prefixSegs: null, relSegs: segs };
+  };
+
+  const walkSegs = (segs, wantDir) => {
+    if (segs.length === 0) return wantDir === false ? null : repoAbs;
+    let cur = repoAbs;
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      if (!seg || seg === '.') continue;
+      const entries = readDirMap(cur);
+      const hit = entries?.get(seg.toLowerCase());
+      if (!hit) return null;
+      const isLast = i === segs.length - 1;
+      if (!isLast && !hit.isDir) return null;
+      if (isLast && wantDir !== null && hit.isDir !== wantDir) return null;
+      cur = join(cur, hit.name);
+    }
+    return cur;
+  };
+
+  const resolveFs = (rawPath, wantDir) => {
+    const mapped = mapVirtual(rawPath);
+    if (!mapped) return null;
+    if (mapped.virtual) {
+      if (wantDir === false) return null;
+      const prefixDisk = walkSegs(mapped.prefixSegs, true);
+      return prefixDisk ? rawPath : null;
+    }
+    return walkSegs(mapped.relSegs, wantDir);
+  };
+
+  const host = {
+    useCaseSensitiveFileNames: () => false,
+    fileExists: (f) => Boolean(resolveFs(f, false)),
+    directoryExists: (d) => Boolean(resolveFs(d, true)),
+    readFile: (f) => {
+      const disk = resolveFs(f, false);
+      if (!disk) return undefined;
+      try { return fs.readFileSync(disk, 'utf8'); } catch { return undefined; }
+    },
+    realpath: (p) => {
+      const mapped = mapVirtual(p);
+      if (!mapped || mapped.virtual) return p;
+      const disk = walkSegs(mapped.relSegs, null);
+      if (disk) return disk;
+      return mapped.relSegs.length ? join(repoAbs, ...mapped.relSegs) : repoAbs;
+    },
+    getDirectories: () => [],
+  };
+
+  const fallbackOptions = { module: ts.ModuleKind.CommonJS, moduleResolution: ts.ModuleResolutionKind.Node10, resolveJsonModule: true };
+  const moduleStates = new Map();
+  const canonicalName = (f) => f.replace(/\\/g, '/').toLowerCase();
+  for (const moduleName of modules) {
+    let compilerOptions = fallbackOptions;
+    const tsconfigDisk = resolveFs(join(repoAbs, 'src', moduleName, 'tsconfig.json'), false);
+    if (tsconfigDisk) {
+      try {
+        const parsed = ts.readConfigFile(tsconfigDisk, () => fs.readFileSync(tsconfigDisk, 'utf8'));
+        if (!parsed.error && parsed.config) {
+          const converted = ts.convertCompilerOptionsFromJson(parsed.config.compilerOptions ?? {}, join(repoAbs, 'src', moduleName));
+          if (!converted.errors?.length) compilerOptions = converted.options;
+        }
+      } catch {
+        compilerOptions = fallbackOptions;
+      }
+    }
+    const cache = ts.createModuleResolutionCache(repoAbs, canonicalName, compilerOptions);
+    moduleStates.set(moduleName, { compilerOptions, cache });
+  }
+
+  const isExtensionLoaded = (ext, options) => TS_COMPILER_EXTENSIONS.has(ext)
+    || (Boolean(options.resolveJsonModule) && ext === '.json')
+    || (Boolean(options.allowJs) && JS_COMPILER_EXTENSIONS.has(ext));
+
+  return (moduleName, fileRel, spec) => {
+    const state = moduleStates.get(moduleName);
+    if (!state) return null;
+    const containing = join(repoAbs, fileRel);
+    const { resolvedModule } = ts.resolveModuleName(spec, containing, state.compilerOptions, host, state.cache);
+    if (!resolvedModule || !isExtensionLoaded(resolvedModule.extension, state.compilerOptions)) return null;
+    const mapped = mapVirtual(resolvedModule.resolvedFileName);
+    if (mapped && !mapped.virtual && mapped.relSegs.length) return mapped.relSegs.join('/');
+    return null;
+  };
+}
+
+function targetsOfLiteral(rel, moduleName, literal, packages, moduleByLower, options = {}) {
+  const { rawOnly = false, typescript = false, specInfo = null, resolveTsTarget = null } = options;
   const targets = new Set();
+  const conditionSets = exportsConditionSetsFor(rel, typescript, specInfo);
   const candidates = rawOnly ? [literal.raw ?? literal.value] : [literal.value, literal.raw];
   for (const raw of candidates) {
     if (typeof raw !== 'string') continue;
-    const relativeTargets = resolveRelativeTargets(rel, raw, packages);
-    if (relativeTargets.length) {
-      for (const target of relativeTargets) {
-        for (const expanded of expandDirectoryTarget(target, moduleByLower, packages)) targets.add(expanded);
+    const normSpec = raw.replace(/\\/g, '/');
+    const isRel = /^\.\.?(?:\/|$)/.test(normSpec);
+    if (isRel) {
+      for (const target of resolveRelativeTargets(rel, raw, packages)) {
+        if (literal.kind === 'module') {
+          for (const expanded of expandDirectoryTarget(target, moduleByLower, packages)) targets.add(expanded);
+        } else {
+          targets.add(target);
+        }
       }
-    } else if (literal.kind === 'module' && !/^\.\.?(?:\/|$)/.test(raw.replace(/\\/g, '/'))) {
-      for (const aliased of resolveWorkspacePackage(raw, packages)) targets.add(aliased);
+    } else if (literal.kind === 'module') {
+      for (const aliased of resolveWorkspacePackage(raw, packages, { conditionSets, isTypeContext: Boolean(typescript && specInfo?.tsSyntax) })) {
+        targets.add(aliased);
+      }
+    }
+    if (typescript && specInfo?.tsSyntax && resolveTsTarget && (isRel || matchWorkspacePackageName(normSpec, packages))) {
+      const tsTarget = resolveTsTarget(moduleName, rel, normSpec);
+      if (tsTarget) targets.add(tsTarget);
     }
   }
   return targets;
@@ -481,6 +737,7 @@ export function scanModuleDependencies(repositoryRoot, options = {}) {
   const modules = Object.keys(dependencies);
   const moduleByLower = new Map(modules.map((name) => [name.toLowerCase(), name]));
   const packages = readWorkspacePackages(repositoryRoot, modules, fs, options.packageNames);
+  const resolveTsTarget = createTsResolver(repositoryRoot, packages, modules, fs, ts);
   const compositionRootLower = COMPOSITION_ROOT.toLowerCase();
   const violations = [];
   for (const moduleName of modules) {
@@ -496,9 +753,15 @@ export function scanModuleDependencies(repositoryRoot, options = {}) {
         const where = `${rel}:${lineCounter(sourceFile.text)(unreadable.offset)}`;
         violations.push({ rule: 'unreadable-source', where, target: unreadable.target, kind: 'syntax' });
       }
-      const rawOnlyLiterals = new WeakSet();
-      for (const literal of literalsOf(ts, sourceFile, rawOnlyLiterals)) {
-        for (const target of targetsOfLiteral(rel, literal, packages, moduleByLower, rawOnlyLiterals.has(literal))) {
+      const literalMeta = { rawOnlyLiterals: new WeakSet(), specifiers: new WeakMap() };
+      for (const literal of literalsOf(ts, sourceFile, literalMeta)) {
+        const targets = targetsOfLiteral(rel, moduleName, literal, packages, moduleByLower, {
+          rawOnly: literalMeta.rawOnlyLiterals.has(literal),
+          typescript,
+          specInfo: literalMeta.specifiers.get(literal) ?? null,
+          resolveTsTarget,
+        });
+        for (const target of targets) {
           const parts = target.split('/');
           const lowerParts = parts.map((segment) => segment.toLowerCase());
           const sibling = lowerParts[0] === 'src' ? moduleByLower.get(lowerParts[1]) : undefined;

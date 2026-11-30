@@ -371,6 +371,7 @@ try {
   const { violations } = scanModuleDependencies(aliasFixture, { dependencies });
   assert.deepEqual(violations, [
     { rule: 'production-isolation', where: 'src/a/src/pkg-prod.ts:1', target: 'src/c/src/helper', kind: 'module' },
+    { rule: 'production-isolation', where: 'src/a/src/pkg-prod.ts:1', target: 'src/c/src/helper.ts', kind: 'module' },
     { rule: 'production-isolation', where: 'src/a/src/pkg-prod.ts:2', target: 'src/shell/jest.config.js', kind: 'module' },
     { rule: 'build-closure', where: 'src/a/tests/case-closure.test.ts:1', target: 'src/C/Dist', kind: 'module', detail: 'c not in a closure' },
     { rule: 'build-closure', where: 'src/a/tests/pkg-alias.test.ts:1', target: 'src/c/dist/index.js', kind: 'module', detail: 'c not in a closure' },
@@ -405,8 +406,8 @@ try {
   const exportViolations = scanModuleDependencies(aliasFixture, { dependencies }).violations
     .filter(({ where }) => where.startsWith('src/a/tests/exports.test.ts:'));
   assert.deepEqual(exportViolations, [
-    { rule: 'build-closure', where: 'src/a/tests/exports.test.ts:1', target: 'src/shell/dist/index.d.ts', kind: 'module', detail: 'shell not in a closure' },
     { rule: 'reverse-layer', where: 'src/a/tests/exports.test.ts:1', target: 'src/shell/product/a9-agent-runtime.js', kind: 'module' },
+    { rule: 'build-closure', where: 'src/a/tests/exports.test.ts:1', target: 'src/shell/dist/index.d.ts', kind: 'module', detail: 'shell not in a closure' },
     { rule: 'reverse-layer', where: 'src/a/tests/exports.test.ts:2', target: 'src/shell/product/a9-agent-runtime.js', kind: 'module' },
     { rule: 'build-closure', where: 'src/a/tests/exports.test.ts:3', target: 'src/shell/dist/mod.js', kind: 'module', detail: 'shell not in a closure' },
     { rule: 'reverse-layer', where: 'src/a/tests/exports.test.ts:4', target: 'src/shell/product/a9-agent-runtime', kind: 'module' },
@@ -450,8 +451,15 @@ try {
       '.': './jest.config.js',
       './RUNTIME': null,
       './blocked': null,
+      './cond-null': { default: null, require: './product/private.cjs' },
+      './cond-backtrack': { node: { browser: './jest.config.js' }, default: './product/private.cjs' },
+      './arr-pass': [{ default: null }, './product/private.cjs'],
+      './arr-block': { node: [{ default: null }], default: './product/private.cjs' },
       './product/blocked.js': null,
       './product/a9-agent-runtime.js': './jest.config.js',
+      './feature/*.cjs': null,
+      './feature/*': './product/*.cjs',
+      './raw/*': './*/product/a.cjs',
       './feat/*': null,
       './*': './product/*.js',
       './deep': deep,
@@ -460,13 +468,22 @@ try {
   writeEdge('src/a/tests/exports-edge.test.ts', [
     "import '@win7-agent/shell/product/a9-agent-runtime.js';",
     "import '@win7-agent/shell/blocked';",
+    "import '@win7-agent/shell/cond-null';",
+    "import '@win7-agent/shell/cond-backtrack';",
+    "import '@win7-agent/shell/arr-pass';",
+    "import '@win7-agent/shell/arr-block';",
     "import '@win7-agent/shell/product/blocked.js';",
     "import '@win7-agent/shell/feat/mod';",
     "import '@win7-agent/shell/runtime';",
     "import '@win7-agent/shell';",
     "const dirMain = require('../../shell');",
+    "const statOnly = statSync('../../shell');",
     "import '@win7-agent/shell/deep';",
     "import '../../../node_modules/@win7-agent/b/../../src/shell/product/a9-agent-runtime';",
+    "import '@win7-agent/shell/feature/.cjs';",
+    "import '@win7-agent/shell/feature/a.cjs';",
+    "import \"@win7-agent/shell/raw/$'\";",
+    "require('../../../node_modules/@win7-agent/shell/public');",
   ].join('\n'));
   writeEdge('src/b/package.json', JSON.stringify({
     name: '@win7-agent/b',
@@ -482,14 +499,130 @@ try {
     dependencies: { a: [], b: [], shell: ['a', 'b'] },
   }).violations;
   assert.deepEqual(edgeViolations, [
-    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:5', target: 'src/shell/product/runtime.js', kind: 'module' },
-    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:6', target: 'src/shell/product/types-entry.d.ts', kind: 'module' },
-    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:7', target: 'src/shell/product/dir-main.js', kind: 'module' },
-    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:7', target: 'src/shell/product/types-entry.d.ts', kind: 'module' },
-    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:8', target: 'src/shell/product/a9-agent-runtime.js', kind: 'module' },
-    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:9', target: 'src/shell/product/a9-agent-runtime', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:4', target: 'src/shell/product/private.cjs', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:5', target: 'src/shell/product/private.cjs', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:9', target: 'src/shell/product/runtime.js', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:10', target: 'src/shell/product/types-entry.d.ts', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:11', target: 'src/shell/product/dir-main.js', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:11', target: 'src/shell/product/types-entry.d.ts', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:13', target: 'src/shell/product/a9-agent-runtime.js', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:14', target: 'src/shell/product/a9-agent-runtime', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:15', target: 'src/shell/product/.cjs.cjs', kind: 'module' },
   ]);
 } finally {
   rmSync(exportsEdgeFixture, { recursive: true, force: true });
 }
-console.log('PASS: case-insensitive directories, package entry/exports, AST wrappers, module.require, String.raw and workspace aliases are enforced');
+const tsAndNullFixture = mkdtempSync(join(tmpdir(), 'module-graph-ts-'));
+try {
+  const writeTs = (relative, text) => {
+    const file = join(tsAndNullFixture, relative);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+  };
+  writeTs('src/a/tsconfig.json', JSON.stringify({ compilerOptions: { target: 'ES2020', module: 'commonjs', resolveJsonModule: true } }));
+  writeTs('src/shell/jest.config.js', 'module.exports = {};\n');
+  writeTs('src/shell/public.cjs', 'module.exports = {};\n');
+  writeTs('src/shell/product/private.cjs', 'module.exports = {};\n');
+  writeTs('src/shell/product/private.d.ts', 'export type X = number;\n');
+  writeTs('src/shell/product/private.d.cts', 'export type Y = number;\n');
+  writeTs('src/shell/product/a9-agent-runtime.js', 'module.exports = {};\n');
+  writeTs('src/shell/package.json', JSON.stringify({
+    name: '@win7-agent/shell',
+    main: './product/private.cjs',
+    exports: {
+      '.': './jest.config.js',
+      './product/private': null,
+      './product/private.cjs': null,
+      './product/a9-agent-runtime.js': './jest.config.js',
+      './public': './product/private.cjs',
+    },
+  }));
+  writeTs('src/a/src/type-imports.ts', [
+    "import type { X } from '@win7-agent/shell/product/private';",
+    "import type { Y } from '@win7-agent/shell';",
+    'export type Z = [X, Y];',
+  ].join('\n'));
+  writeTs('src/a/tests/rel-link.test.ts', [
+    "const blockedRel = require('../../../node_modules/@win7-agent/shell/product/private.cjs');",
+    "const safeRel = require('../../../node_modules/@win7-agent/shell/public');",
+    "const statDir = statSync('../../shell');",
+    "const loadDir = require('../../shell');",
+    "import '@win7-agent/shell/product/a9-agent-runtime.js';",
+    "import type { Y } from '@win7-agent/shell';",
+  ].join('\n'));
+  const tsAndRelViolations = scanModuleDependencies(tsAndNullFixture, {
+    dependencies: { a: [], shell: ['a'] },
+  }).violations;
+  assert.deepEqual(tsAndRelViolations, [
+    { rule: 'production-isolation', where: 'src/a/src/type-imports.ts:1', target: 'src/shell/product/private.d.ts', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/src/type-imports.ts:1', target: 'src/shell/product/private.d.ts', kind: 'module' },
+    { rule: 'production-isolation', where: 'src/a/src/type-imports.ts:2', target: 'src/shell/jest.config.js', kind: 'module' },
+    { rule: 'production-isolation', where: 'src/a/src/type-imports.ts:2', target: 'src/shell/product/private.d.cts', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/src/type-imports.ts:2', target: 'src/shell/product/private.d.cts', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/rel-link.test.ts:1', target: 'src/shell/product/private.cjs', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/rel-link.test.ts:4', target: 'src/shell/product/private.cjs', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/rel-link.test.ts:6', target: 'src/shell/product/private.d.cts', kind: 'module' },
+  ]);
+  // Top-level `exports: null` falls back to normal `main` and file subpaths.
+  writeTs('src/shell/package.json', JSON.stringify({
+    name: '@win7-agent/shell',
+    exports: null,
+    main: './product/private.cjs',
+  }));
+  writeTs('src/a/src/type-imports.ts', 'export {};\n');
+  writeTs('src/a/tests/rel-link.test.ts', [
+    "require('@win7-agent/shell');",
+    "require('@win7-agent/shell/product/private.cjs');",
+    "import '@win7-agent/shell/jest.config.js';",
+  ].join('\n'));
+  const nullExportsViolations = scanModuleDependencies(tsAndNullFixture, {
+    dependencies: { a: [], shell: ['a'] },
+  }).violations;
+  assert.deepEqual(nullExportsViolations, [
+    { rule: 'reverse-layer', where: 'src/a/tests/rel-link.test.ts:1', target: 'src/shell/product/private.cjs', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/rel-link.test.ts:2', target: 'src/shell/product/private.cjs', kind: 'module' },
+  ]);
+  // Conditional CJS/ESM separation, invalid exports array fallbacks, multi-`*` ignore and `.ts` runtime require vs import `types`.
+  writeTs('src/shell/package.json', JSON.stringify({
+    name: '@win7-agent/shell',
+    types: './product/types-entry.d.ts',
+    exports: {
+      '.': './jest.config.js',
+      './cond-cjs': { import: './product/private.cjs', require: './jest.config.js' },
+      './cond-cjs-null': { import: './product/private.cjs', require: null },
+      './arr-dot': ['.', './product/private.cjs'],
+      './arr-relup': ['./product/../../outside.cjs', './product/private.cjs'],
+      './multi/*/x/*': './product/private.cjs',
+    },
+  }));
+  writeTs('src/a/tests/rel-link.test.ts', [
+    "import '@win7-agent/shell/cond-cjs';",
+    "import '@win7-agent/shell/cond-cjs-null';",
+    "const dynCond = import('@win7-agent/shell/cond-cjs');",
+    "const dynCondNull = import('@win7-agent/shell/cond-cjs-null');",
+    "require('@win7-agent/shell/arr-dot');",
+    "require('@win7-agent/shell/arr-relup');",
+    "require('@win7-agent/shell/multi/1/x/2');",
+    "const rtRoot = require('@win7-agent/shell');",
+    "import '@win7-agent/shell';",
+  ].join('\n'));
+  writeTs('src/a/tests/esm-cond.mts', [
+    "import '@win7-agent/shell/cond-cjs';",
+    "import '@win7-agent/shell/cond-cjs-null';",
+  ].join('\n'));
+  const edgeCasesViolations = scanModuleDependencies(tsAndNullFixture, {
+    dependencies: { a: [], shell: ['a'] },
+  }).violations;
+  assert.deepEqual(edgeCasesViolations, [
+    { rule: 'reverse-layer', where: 'src/a/tests/esm-cond.mts:1', target: 'src/shell/product/private.cjs', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/esm-cond.mts:2', target: 'src/shell/product/private.cjs', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/rel-link.test.ts:3', target: 'src/shell/product/private.cjs', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/rel-link.test.ts:4', target: 'src/shell/product/private.cjs', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/rel-link.test.ts:5', target: 'src/shell/product/private.cjs', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/rel-link.test.ts:6', target: 'src/shell/product/private.cjs', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/rel-link.test.ts:9', target: 'src/shell/product/types-entry.d.ts', kind: 'module' },
+  ]);
+} finally {
+  rmSync(tsAndNullFixture, { recursive: true, force: true });
+}
+console.log('PASS: case-insensitive directories, package entry/exports/conditions/wildcards/null, TS type resolution, AST wrappers and explicit relative links are enforced');
