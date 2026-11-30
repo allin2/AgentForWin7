@@ -174,11 +174,17 @@ for (const [source, kind, typescript = true] of [
   ["import a = require('../x')", 'module'], ["type T = import('../x').T", 'module'], ["type T = typeof import('../x')", 'module'], ["import('../x')", 'module', false],
   ["import(/* c */ `../x`)", 'module', false], ["require('../x')", 'module', false], ['require(`../x${y}`)', 'module', false], ["require.resolve('../x')", 'module', false],
   ["require((('../x')))", 'module', false], ["require.resolve(('../x'))", 'module', false], ['require(String.raw`../x`)', 'module', false], ["(require)(('../x'))", 'module', false],
-  ["o.require('../x')", 'path', false], ["f('../x')", 'path', false], ["require(f('../x'))", 'path', false], ['require(tag`../x`)', 'path', false], ['f(String.raw`../x`)', 'path', false],
+  ["require('../x' as string)", 'module'], ["require(('../x' as string)!)", 'module'], ["require(<string>'../x')", 'module'], ["require.resolve('../x' satisfies string)", 'module'],
+  ["import(('../x' as string)!)", 'module'], ["module.require('../x')", 'module', false], ["module.require.resolve(('../x'))", 'module', false],
+  ["require?.('../x')", 'module', false], ["require?.resolve?.('../x')", 'module', false], ["(require as any)('../x')", 'module'],
+  ["o.require('../x')", 'path', false], ["o.module.require('../x')", 'path', false], ["f('../x')", 'path', false], ["require(f('../x'))", 'path', false],
+  ['require(tag`../x`)', 'path', false], ['f(String.raw`../x`)', 'path', false],
   ["path.join(__dirname, '../x')", 'path', false], ["type T = '../x'", 'path'], ["type T = A['../x']", 'path'], ["declare module '../x' {}", 'path'],
 ]) assert.deepEqual(extractPathLiterals(source, { typescript }), [{ value: '../x', line: 1, kind }], source);
 assert.deepEqual(extractPathLiterals("require['resolve']((String.raw`../x`))", { typescript: false }),
   [{ value: 'resolve', line: 1, kind: 'path' }, { value: '../x', line: 1, kind: 'module' }]);
+assert.deepEqual(extractPathLiterals("module['require']['resolve']((String.raw`../x` as string)!)", { typescript: true }),
+  [{ value: 'require', line: 1, kind: 'path' }, { value: 'resolve', line: 1, kind: 'path' }, { value: '../x', line: 1, kind: 'module' }]);
 // Tagged templates keep the raw quasi (String.raw), so a backslash path is still checked.
 assert.deepEqual(extractPathLiterals('const p = String.raw`..\\..\\c\\dist`;'),
   [{ value: '....cdist', raw: '..\\..\\c\\dist', line: 1, kind: 'path' }]);
@@ -379,7 +385,7 @@ try {
     { rule: 'reverse-layer', where: 'src/b/tests/case-reverse.test.ts:1', target: 'src/SHELL/Product/runtime', kind: 'module' },
     { rule: 'build-closure', where: 'src/git/tests/prefix.test.ts:2', target: 'src/git-adapter/dist', kind: 'module', detail: 'git-adapter not in git closure' },
   ]);
-  // package.json `exports` (root `.`, subpath `./runtime`, conditional & wildcard targets) are resolved.
+  // package.json `exports` (root `.`, subpath `./runtime`, conditional & wildcard targets, safe remap, null block, case-sensitive exact, types + dir main, String.raw & node_modules traversal).
   write('src/shell/package.json', JSON.stringify({
     name: '@win7-agent/shell',
     main: 'jest.config.js',
@@ -393,6 +399,8 @@ try {
     "import '@win7-agent/shell';",
     "import '@win7-agent/shell/runtime';",
     "import '@win7-agent/shell/feat/mod';",
+    "require(('../../shell/product/a9-agent-runtime' as string)!);",
+    "module['require'].resolve(<string>'@win7-agent/shell/runtime');",
   ].join('\n'));
   const exportViolations = scanModuleDependencies(aliasFixture, { dependencies }).violations
     .filter(({ where }) => where.startsWith('src/a/tests/exports.test.ts:'));
@@ -401,17 +409,87 @@ try {
     { rule: 'reverse-layer', where: 'src/a/tests/exports.test.ts:1', target: 'src/shell/product/a9-agent-runtime.js', kind: 'module' },
     { rule: 'reverse-layer', where: 'src/a/tests/exports.test.ts:2', target: 'src/shell/product/a9-agent-runtime.js', kind: 'module' },
     { rule: 'build-closure', where: 'src/a/tests/exports.test.ts:3', target: 'src/shell/dist/mod.js', kind: 'module', detail: 'shell not in a closure' },
+    { rule: 'reverse-layer', where: 'src/a/tests/exports.test.ts:4', target: 'src/shell/product/a9-agent-runtime', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/exports.test.ts:5', target: 'src/shell/product/a9-agent-runtime.js', kind: 'module' },
   ]);
   const escaped = scanModuleDependencies('/repo', {
     fs: { readdirSync: (d) => (/[\\/]a$/.test(d) ? [{ name: 'x.test.ts', isDirectory: () => false }] : []),
-      readFileSync: () => "import '@win7-agent/shell/../c/dist';\nimport '@win7-agent/shell/../../../src/c/dist';\nimport '@win7-agent/c/../../../../outside/dist';\n" },
+      readFileSync: () => [
+        "import '@win7-agent/shell/../c/dist';",
+        "import '@win7-agent/shell/../../../src/c/dist';",
+        "import '../../node_modules/@win7-agent/shell/../../src/c/dist';",
+        "import '@win7-agent/c/../../../../outside/dist';",
+        'require(String.raw`.\\./c/dist`);',
+        'require(String.raw`..\\c\\dist`);',
+      ].join('\n') },
     dependencies: { a: [], c: [], shell: ['a', 'c'] }, repositoryRoot,
   }).violations;
   assert.deepEqual(escaped, [
     { rule: 'build-closure', where: 'src/a/x.test.ts:1', target: 'src/c/dist', kind: 'module', detail: 'c not in a closure' },
     { rule: 'build-closure', where: 'src/a/x.test.ts:2', target: 'src/c/dist', kind: 'module', detail: 'c not in a closure' },
+    { rule: 'build-closure', where: 'src/a/x.test.ts:3', target: 'src/c/dist', kind: 'module', detail: 'c not in a closure' },
+    { rule: 'build-closure', where: 'src/a/x.test.ts:6', target: 'src/c/dist', kind: 'module', detail: 'c not in a closure' },
   ]);
 } finally {
   rmSync(aliasFixture, { recursive: true, force: true });
 }
-console.log('PASS: case-insensitive directories, package entry/exports, parenthesized/bracket/String.raw specifiers and workspace aliases are enforced');
+const exportsEdgeFixture = mkdtempSync(join(tmpdir(), 'module-graph-exports-'));
+try {
+  const writeEdge = (relative, text) => {
+    const file = join(exportsEdgeFixture, relative);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+  };
+  let deep = './product/a9-agent-runtime.js';
+  for (let i = 0; i < 400; i++) deep = { default: deep };
+  writeEdge('src/shell/package.json', JSON.stringify({
+    name: '@win7-agent/shell',
+    main: './product/dir-main.js',
+    types: './product/types-entry.d.ts',
+    exports: {
+      '.': './jest.config.js',
+      './RUNTIME': null,
+      './blocked': null,
+      './product/blocked.js': null,
+      './product/a9-agent-runtime.js': './jest.config.js',
+      './feat/*': null,
+      './*': './product/*.js',
+      './deep': deep,
+    },
+  }));
+  writeEdge('src/a/tests/exports-edge.test.ts', [
+    "import '@win7-agent/shell/product/a9-agent-runtime.js';",
+    "import '@win7-agent/shell/blocked';",
+    "import '@win7-agent/shell/product/blocked.js';",
+    "import '@win7-agent/shell/feat/mod';",
+    "import '@win7-agent/shell/runtime';",
+    "import '@win7-agent/shell';",
+    "const dirMain = require('../../shell');",
+    "import '@win7-agent/shell/deep';",
+    "import '../../../node_modules/@win7-agent/b/../../src/shell/product/a9-agent-runtime';",
+  ].join('\n'));
+  writeEdge('src/b/package.json', JSON.stringify({
+    name: '@win7-agent/b',
+    main: 'jest.config.js',
+    exports: { '.': './jest.config.js' },
+  }));
+  writeEdge('src/b/src/ok.ts', 'export const b = 1;\n');
+  writeEdge('src/a/tests/b-main-safe.test.ts', [
+    "import '@win7-agent/b';",
+    "const d = require('../../b');",
+  ].join('\n'));
+  const edgeViolations = scanModuleDependencies(exportsEdgeFixture, {
+    dependencies: { a: [], b: [], shell: ['a', 'b'] },
+  }).violations;
+  assert.deepEqual(edgeViolations, [
+    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:5', target: 'src/shell/product/runtime.js', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:6', target: 'src/shell/product/types-entry.d.ts', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:7', target: 'src/shell/product/dir-main.js', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:7', target: 'src/shell/product/types-entry.d.ts', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:8', target: 'src/shell/product/a9-agent-runtime.js', kind: 'module' },
+    { rule: 'reverse-layer', where: 'src/a/tests/exports-edge.test.ts:9', target: 'src/shell/product/a9-agent-runtime', kind: 'module' },
+  ]);
+} finally {
+  rmSync(exportsEdgeFixture, { recursive: true, force: true });
+}
+console.log('PASS: case-insensitive directories, package entry/exports, AST wrappers, module.require, String.raw and workspace aliases are enforced');

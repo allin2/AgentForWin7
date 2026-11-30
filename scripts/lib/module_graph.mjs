@@ -77,61 +77,83 @@ function parseSource(ts, text, options) {
   }, true, options.typescript ? jsx : ts.ScriptKind.JS);
 }
 
-const unwrapParens = (ts, node) => {
+const isWrapperNode = (ts, node) => ts.isParenthesizedExpression(node)
+  || ts.isNonNullExpression(node)
+  || ts.isAsExpression(node)
+  || ts.isSatisfiesExpression(node)
+  || ts.isTypeAssertionExpression(node);
+
+const unwrapTransparent = (ts, node) => {
   let current = node;
-  while (current && ts.isParenthesizedExpression(current)) current = current.expression;
+  while (current && isWrapperNode(ts, current)) current = current.expression;
   return current;
 };
 
 const outerExpression = (ts, node) => {
   let current = node;
-  while (current.parent && ts.isParenthesizedExpression(current.parent)) current = current.parent;
+  while (current.parent && isWrapperNode(ts, current.parent) && current.parent.expression === current) {
+    current = current.parent;
+  }
   return current;
 };
 
 function staticPropertyName(ts, node) {
-  const expr = unwrapParens(ts, node);
+  const expr = unwrapTransparent(ts, node);
   if (expr && (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr))) return expr.text;
   return null;
 }
 
+function isNamedIdentifier(ts, node, name) {
+  const expr = unwrapTransparent(ts, node);
+  return Boolean(expr && ts.isIdentifier(expr) && expr.text === name);
+}
+
 function isStringRawTag(ts, tag) {
-  const expr = unwrapParens(ts, tag);
+  const expr = unwrapTransparent(ts, tag);
   if (!expr) return false;
   if (ts.isPropertyAccessExpression(expr)) {
-    const target = unwrapParens(ts, expr.expression);
-    return ts.isIdentifier(target) && target.text === 'String' && expr.name.text === 'raw';
+    return isNamedIdentifier(ts, expr.expression, 'String') && expr.name.text === 'raw';
   }
   if (ts.isElementAccessExpression(expr)) {
-    const target = unwrapParens(ts, expr.expression);
-    return ts.isIdentifier(target) && target.text === 'String' && staticPropertyName(ts, expr.argumentExpression) === 'raw';
+    return isNamedIdentifier(ts, expr.expression, 'String') && staticPropertyName(ts, expr.argumentExpression) === 'raw';
   }
   return false;
 }
 
-/** Whether `node` is the specifier of an import/export declaration, import type, `import()`, `require()` or `require.resolve()`. */
+/** Whether `node` is the specifier of an import/export declaration, import type, `import()`, `require()`, `module.require()` or `require.resolve()`. */
 function isModuleSpecifier(ts, node) {
   const { parent } = node;
   if (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) return parent.moduleSpecifier === node;
   if (ts.isExternalModuleReference(parent)) return parent.expression === node;
   if (ts.isLiteralTypeNode(parent)) return ts.isImportTypeNode(parent.parent) && parent.parent.argument === parent;
-  // A template with substitutions counts by its static head; String.raw`...` is also transparent.
+  // Transparent wrappers (parens, `as`, `satisfies`, `<T>`, `!`) and `String.raw` templates keep the runtime specifier.
   let inner = ts.isTemplateExpression(parent) ? parent : node;
-  if (ts.isTaggedTemplateExpression(inner.parent) && inner.parent.template === inner) {
-    if (!isStringRawTag(ts, inner.parent.tag)) return false;
-    inner = inner.parent;
+  for (;;) {
+    inner = outerExpression(ts, inner);
+    if (ts.isTaggedTemplateExpression(inner.parent) && inner.parent.template === inner) {
+      if (!isStringRawTag(ts, inner.parent.tag)) return false;
+      inner = inner.parent;
+      continue;
+    }
+    break;
   }
   const argument = outerExpression(ts, inner);
   const call = argument.parent;
   if (!ts.isCallExpression(call) || call.arguments[0] !== argument) return false;
-  const callee = unwrapParens(ts, call.expression);
+  const callee = unwrapTransparent(ts, call.expression);
   if (!callee) return false;
   const isRequire = (expression) => {
-    const base = unwrapParens(ts, expression);
-    return Boolean(base && ts.isIdentifier(base) && base.text === 'require');
+    const base = unwrapTransparent(ts, expression);
+    if (!base) return false;
+    if (ts.isIdentifier(base) && base.text === 'require') return true;
+    if (ts.isPropertyAccessExpression(base)) return isNamedIdentifier(ts, base.expression, 'module') && base.name.text === 'require';
+    if (ts.isElementAccessExpression(base)) {
+      return isNamedIdentifier(ts, base.expression, 'module') && staticPropertyName(ts, base.argumentExpression) === 'require';
+    }
+    return false;
   };
   const isResolve = (expression) => {
-    const base = unwrapParens(ts, expression);
+    const base = unwrapTransparent(ts, expression);
     if (!base) return false;
     if (ts.isPropertyAccessExpression(base)) return isRequire(base.expression) && base.name.text === 'resolve';
     if (ts.isElementAccessExpression(base)) return isRequire(base.expression) && staticPropertyName(ts, base.argumentExpression) === 'resolve';
@@ -153,7 +175,7 @@ function lineCounter(text) {
   };
 }
 
-function literalsOf(ts, sourceFile) {
+function literalsOf(ts, sourceFile, rawOnlyLiterals = null) {
   const lineOf = lineCounter(sourceFile.text);
   const literals = [];
   // An explicit stack: a long concatenation nests thousands of levels deep.
@@ -168,10 +190,11 @@ function literalsOf(ts, sourceFile) {
     const value = node.text ?? node.rawText ?? '';
     const literal = { value, line: lineOf(node.getStart(sourceFile)), kind: isModuleSpecifier(ts, node) ? 'module' : 'path' };
     const template = head ? node.parent : node;
-    // A tag such as String.raw receives the raw quasi, so a tagged template is checked in both forms.
+    // A tag such as String.raw receives the raw quasi; String.raw returns raw directly (without cooked CRLF/escape folding).
     if (ts.isTaggedTemplateExpression(template.parent) && template.parent.template === template && node.rawText !== undefined) {
       const raw = node.rawText.replace(/\r\n?/g, '\n');
       if (raw !== value) literal.raw = raw;
+      if (rawOnlyLiterals && isStringRawTag(ts, template.parent.tag)) rawOnlyLiterals.add(literal);
     }
     literals.push(literal);
   }
@@ -242,16 +265,19 @@ function listSourceFiles(directory, fs) {
   return files.sort();
 }
 
-function collectExportTargets(value, seen = new Set()) {
-  if (typeof value === 'string') { seen.add(value); return seen; }
-  if (Array.isArray(value)) {
-    for (const item of value) collectExportTargets(item, seen);
-    return seen;
+function collectExportTargets(value) {
+  const seen = new Set();
+  const objects = new WeakSet();
+  const stack = [value];
+  while (stack.length) {
+    const current = stack.pop();
+    if (typeof current === 'string') { seen.add(current); continue; }
+    if (!current || typeof current !== 'object' || objects.has(current)) continue;
+    objects.add(current);
+    const children = Array.isArray(current) ? current : Object.values(current);
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
   }
-  if (value && typeof value === 'object') {
-    for (const nested of Object.values(value)) collectExportTargets(nested, seen);
-  }
-  return seen;
+  return [...seen];
 }
 
 function resolveExportsTargets(exportsField, subpath) {
@@ -259,30 +285,32 @@ function resolveExportsTargets(exportsField, subpath) {
   const key = subpath ? `./${subpath}` : '.';
   const isSubpathMap = typeof exportsField === 'object' && !Array.isArray(exportsField)
     && Object.keys(exportsField).some((entry) => entry === '.' || entry.startsWith('./'));
-  if (!isSubpathMap) return subpath ? [] : [...collectExportTargets(exportsField)];
+  if (!isSubpathMap) return subpath ? [] : collectExportTargets(exportsField);
   const entries = Object.entries(exportsField);
-  const exact = entries.find(([pattern]) => pattern === key)
-    ?? entries.find(([pattern]) => pattern.toLowerCase() === key.toLowerCase());
-  if (exact) return [...collectExportTargets(exact[1])];
+  const exact = entries.find(([pattern]) => pattern === key);
+  if (exact) return collectExportTargets(exact[1]);
   const wildcard = entries
-    .filter(([pattern]) => pattern.includes('*'))
+    .filter(([pattern]) => pattern.startsWith('./') && pattern.includes('*'))
     .map(([pattern, target]) => {
       const star = pattern.indexOf('*');
       return { prefix: pattern.slice(0, star), suffix: pattern.slice(star + 1), target };
     })
     .filter(({ prefix, suffix }) => key.length >= prefix.length + suffix.length
-      && key.toLowerCase().startsWith(prefix.toLowerCase())
-      && key.toLowerCase().endsWith(suffix.toLowerCase()))
+      && key.startsWith(prefix) && key.endsWith(suffix))
     .sort((a, b) => b.prefix.length - a.prefix.length || b.suffix.length - a.suffix.length)[0];
   if (!wildcard) return [];
   const matched = key.slice(wildcard.prefix.length, key.length - wildcard.suffix.length);
-  return [...collectExportTargets(wildcard.target)].map((target) => target.replace(/\*/g, matched));
+  return collectExportTargets(wildcard.target).map((target) => target.replace(/\*/g, matched));
 }
 
 function readWorkspacePackages(repositoryRoot, modules, fs, packageNames) {
   const packages = new Map();
+  const byModule = new Map();
   const register = (name, moduleName, manifest = null) => {
-    if (typeof name === 'string' && name) packages.set(name.toLowerCase(), { name, moduleName, manifest });
+    if (typeof name !== 'string' || !name) return;
+    const record = { name, moduleName, manifest };
+    packages.set(name.toLowerCase(), record);
+    if (manifest || !byModule.has(moduleName)) byModule.set(moduleName, record);
   };
   for (const moduleName of modules) register(`@win7-agent/${moduleName}`, moduleName, null);
   for (const moduleName of modules) {
@@ -296,7 +324,7 @@ function readWorkspacePackages(repositoryRoot, modules, fs, packageNames) {
   if (packageNames) {
     for (const [name, moduleName] of Object.entries(packageNames)) register(name, moduleName, null);
   }
-  return packages;
+  return { byName: packages, byModule };
 }
 
 function normalizeRelativeToBase(base, subpath) {
@@ -304,51 +332,129 @@ function normalizeRelativeToBase(base, subpath) {
   return target.startsWith('../') ? null : target;
 }
 
-function resolveWorkspacePackage(spec, packages) {
-  const normalized = spec.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-  const lower = normalized.toLowerCase();
+function directoryEntryFields(manifest) {
+  const fields = [manifest?.main, manifest?.types, manifest?.typings]
+    .filter((entry) => typeof entry === 'string' && entry);
+  return fields.length ? fields : ['index.js'];
+}
+
+function resolvePackageSubpath(pkg, subpath, { includeNodeModulesBase = true } = {}) {
+  const { name, moduleName, manifest } = pkg;
   const results = [];
-  for (const [pkgLower, { name, moduleName, manifest }] of packages) {
-    if (lower !== pkgLower && !lower.startsWith(`${pkgLower}/`)) continue;
-    const subpath = lower === pkgLower ? '' : normalized.slice(pkgLower.length + 1);
-    const addTarget = (relTarget) => {
-      const clean = relTarget.replace(/\\/g, '/').replace(/^\.\//, '');
-      const fromSrc = normalizeRelativeToBase(posix.join('src', moduleName), clean);
-      if (fromSrc) results.push(fromSrc);
+  const addTarget = (relTarget) => {
+    const clean = relTarget.replace(/\\/g, '/').replace(/^\.\//, '');
+    const fromSrc = normalizeRelativeToBase(posix.join('src', moduleName), clean);
+    if (fromSrc) results.push(fromSrc);
+    if (includeNodeModulesBase) {
       const fromLink = normalizeRelativeToBase(posix.join('node_modules', name), clean);
       if (fromLink) results.push(fromLink);
-    };
-    if (!subpath) {
-      if (manifest?.exports) {
-        for (const target of resolveExportsTargets(manifest.exports, '')) addTarget(target);
-      } else {
-        const entryFields = [manifest?.main, manifest?.module, manifest?.types, manifest?.typings]
-          .filter((entry) => typeof entry === 'string' && entry);
-        for (const entry of (entryFields.length ? entryFields : ['index.js'])) addTarget(entry);
+    }
+  };
+  if (!subpath) {
+    if (manifest?.exports !== undefined) {
+      for (const target of resolveExportsTargets(manifest.exports, '')) addTarget(target);
+      // Current TS moduleResolution ('node' / node10) reads types/typings ignoring `exports`.
+      for (const typeEntry of [manifest?.types, manifest?.typings]) {
+        if (typeof typeEntry === 'string' && typeEntry) addTarget(typeEntry);
       }
     } else {
-      if (manifest?.exports) {
-        for (const target of resolveExportsTargets(manifest.exports, subpath)) addTarget(target);
-      }
-      addTarget(subpath);
+      const entryFields = [manifest?.main, manifest?.module, manifest?.types, manifest?.typings]
+        .filter((entry) => typeof entry === 'string' && entry);
+      for (const entry of (entryFields.length ? entryFields : ['index.js'])) addTarget(entry);
     }
-    return results;
+  } else if (manifest?.exports !== undefined) {
+    for (const target of resolveExportsTargets(manifest.exports, subpath)) addTarget(target);
+  } else {
+    addTarget(subpath);
   }
   return results;
 }
 
-function targetsOfLiteral(rel, literal, packages) {
-  const targets = new Set();
-  for (const raw of [literal.value, literal.raw]) {
-    if (typeof raw !== 'string') continue;
-    const relativeTarget = resolveRelativeLiteral(rel, raw);
-    if (relativeTarget) {
-      targets.add(relativeTarget);
-      const match = relativeTarget.match(/(?:^|\/)node_modules\/(.+)$/i);
-      if (match) {
-        for (const aliased of resolveWorkspacePackage(match[1], packages)) targets.add(aliased);
+function resolveWorkspacePackage(spec, packages) {
+  const normalized = spec.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const lower = normalized.toLowerCase();
+  for (const [pkgLower, pkg] of packages.byName) {
+    if (lower !== pkgLower && !lower.startsWith(`${pkgLower}/`)) continue;
+    const subpath = lower === pkgLower ? '' : normalized.slice(pkgLower.length + 1);
+    return resolvePackageSubpath(pkg, subpath);
+  }
+  return [];
+}
+
+function matchTrailingWorkspacePackage(stack, packages) {
+  if (stack.length >= 2 && stack[stack.length - 2].toLowerCase() === 'node_modules') {
+    const pkg = packages.byName.get(stack[stack.length - 1].toLowerCase());
+    if (pkg) return pkg;
+  }
+  if (stack.length >= 3 && stack[stack.length - 3].toLowerCase() === 'node_modules' && stack[stack.length - 2].startsWith('@')) {
+    const pkg = packages.byName.get(`${stack[stack.length - 2]}/${stack[stack.length - 1]}`.toLowerCase());
+    if (pkg) return pkg;
+  }
+  return null;
+}
+
+function resolveRelativeTargets(fileRel, value, packages) {
+  const spec = value.replace(/\\/g, '/');
+  if (!/^\.\.?(?:\/|$)/.test(spec)) return [];
+  const start = posix.dirname(fileRel).split('/').filter((segment) => segment && segment !== '.');
+  const incoming = spec.split('/');
+  const out = [];
+  const walk = (stack, segments, index) => {
+    const current = [...stack];
+    for (let i = index; i < segments.length; i++) {
+      const seg = segments[i];
+      if (!seg || seg === '.') continue;
+      if (seg === '..') {
+        if (current.length === 0) return;
+        current.pop();
+        continue;
       }
-    } else if (literal.kind === 'module') {
+      current.push(seg);
+      const pkg = matchTrailingWorkspacePackage(current, packages);
+      if (pkg) {
+        const rest = segments.slice(i + 1).filter((s) => s && s !== '.');
+        if (rest.length === 0 || rest.some((s) => s === '..')) {
+          walk(['src', pkg.moduleName], rest, 0);
+        } else {
+          for (const aliased of resolvePackageSubpath(pkg, rest.join('/'), { includeNodeModulesBase: false })) {
+            out.push(aliased);
+          }
+        }
+      }
+    }
+    if (current.length) out.push(current.join('/'));
+  };
+  walk(start, incoming, 0);
+  return out;
+}
+
+function expandDirectoryTarget(target, moduleByLower, packages) {
+  const parts = target.split('/');
+  if (parts.length !== 2 || parts[0].toLowerCase() !== 'src') return [target];
+  const sibling = moduleByLower.get(parts[1].toLowerCase());
+  if (!sibling) return [target];
+  const pkg = packages.byModule.get(sibling);
+  if (!pkg?.manifest) return [target];
+  const expanded = [target];
+  for (const entry of directoryEntryFields(pkg.manifest)) {
+    const clean = entry.replace(/\\/g, '/').replace(/^\.\//, '');
+    const resolved = normalizeRelativeToBase(posix.join('src', sibling), clean);
+    if (resolved) expanded.push(resolved);
+  }
+  return expanded;
+}
+
+function targetsOfLiteral(rel, literal, packages, moduleByLower, rawOnly) {
+  const targets = new Set();
+  const candidates = rawOnly ? [literal.raw ?? literal.value] : [literal.value, literal.raw];
+  for (const raw of candidates) {
+    if (typeof raw !== 'string') continue;
+    const relativeTargets = resolveRelativeTargets(rel, raw, packages);
+    if (relativeTargets.length) {
+      for (const target of relativeTargets) {
+        for (const expanded of expandDirectoryTarget(target, moduleByLower, packages)) targets.add(expanded);
+      }
+    } else if (literal.kind === 'module' && !/^\.\.?(?:\/|$)/.test(raw.replace(/\\/g, '/'))) {
       for (const aliased of resolveWorkspacePackage(raw, packages)) targets.add(aliased);
     }
   }
@@ -390,8 +496,9 @@ export function scanModuleDependencies(repositoryRoot, options = {}) {
         const where = `${rel}:${lineCounter(sourceFile.text)(unreadable.offset)}`;
         violations.push({ rule: 'unreadable-source', where, target: unreadable.target, kind: 'syntax' });
       }
-      for (const literal of literalsOf(ts, sourceFile)) {
-        for (const target of targetsOfLiteral(rel, literal, packages)) {
+      const rawOnlyLiterals = new WeakSet();
+      for (const literal of literalsOf(ts, sourceFile, rawOnlyLiterals)) {
+        for (const target of targetsOfLiteral(rel, literal, packages, moduleByLower, rawOnlyLiterals.has(literal))) {
           const parts = target.split('/');
           const lowerParts = parts.map((segment) => segment.toLowerCase());
           const sibling = lowerParts[0] === 'src' ? moduleByLower.get(lowerParts[1]) : undefined;

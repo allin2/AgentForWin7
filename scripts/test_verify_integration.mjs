@@ -305,7 +305,10 @@ try {
     ["const r = require.resolve(('@win7-agent/shell/product/a9-agent-runtime'));\n", testTs, 'reverse-layer src/runner/tests/x.test.ts:1 -> src/shell/product/a9-agent-runtime'],
     ["const r = require['resolve']('@win7-agent/shell/product/a9-agent-runtime');\n", testTs, 'reverse-layer src/runner/tests/x.test.ts:1 -> src/shell/product/a9-agent-runtime'],
     ["const r = require.resolve(String.raw`@win7-agent\\shell\\product\\a9-agent-runtime`);\n", testTs, 'reverse-layer src/runner/tests/x.test.ts:1 -> src/shell/product/a9-agent-runtime'],
+    ["const r = require(('@win7-agent/shell/product/a9-agent-runtime' as string)!);\n", testTs, 'reverse-layer src/runner/tests/x.test.ts:1 -> src/shell/product/a9-agent-runtime'],
+    ["const r = module['require']('@win7-agent/shell/product/a9-agent-runtime');\n", testTs, 'reverse-layer src/runner/tests/x.test.ts:1 -> src/shell/product/a9-agent-runtime'],
     ["const s = require.resolve('@win7-agent/shell/../../../src/state/dist');\n", testTs, 'build-closure src/runner/tests/x.test.ts:1 -> src/state/dist'],
+    ["const s = require.resolve('../../../node_modules/@win7-agent/shell/../../src/state/dist');\n", testTs, 'build-closure src/runner/tests/x.test.ts:1 -> src/state/dist'],
     ["import '@win7-agent/state/src/a9-persistence';\n", 'src/runner/src/x.mts', 'production-isolation src/runner/src/x.mts:1 -> src/state/src/a9-persistence'],
   ];
   for (const [source, file, expected] of guardVariants) {
@@ -324,7 +327,27 @@ try {
     assert.equal(allowed.status, 0, `${safeSource}\n${allowed.stderr}`);
     assert.equal(allowed.built, true);
   }
-  console.log('PASS: the real build guard catches case variants, parenthesized/bracket/String.raw specifiers and @win7-agent/* aliases before the build');
+  writeFileSync(join(fixture, 'src/shell/package.json'), JSON.stringify({
+    name: '@win7-agent/shell',
+    main: 'jest.config.js',
+    exports: {
+      './blocked': null,
+      './product/a9-agent-runtime.js': './jest.config.js',
+      './feat/*': null,
+      './*': './product/*.js',
+    },
+  }));
+  const remappedSafe = verify("import '@win7-agent/shell/product/a9-agent-runtime.js';\nimport '@win7-agent/shell/blocked';\nimport '@win7-agent/shell/feat/mod';\n", testTs);
+  rmSync(join(fixture, testTs));
+  assert.equal(remappedSafe.status, 0, remappedSafe.stderr);
+  assert.equal(remappedSafe.built, true);
+  const wildcardBlocked = verify("import '@win7-agent/shell/runtime';\n", testTs);
+  rmSync(join(fixture, testTs));
+  assert.equal(wildcardBlocked.status, 1);
+  assert.equal(wildcardBlocked.built, false);
+  assert.ok(wildcardBlocked.stderr.includes('reverse-layer src/runner/tests/x.test.ts:1 -> src/shell/product/runtime.js'), wildcardBlocked.stderr);
+  copyFileSync(join(repositoryRoot, 'src/shell/package.json'), join(fixture, 'src/shell/package.json'));
+  console.log('PASS: the real build guard catches case variants, AST wrappers, exports semantics and @win7-agent/* aliases before the build');
 
   // Without an installed typescript nothing is checked, so nothing is built.
   rmSync(typescriptLink);

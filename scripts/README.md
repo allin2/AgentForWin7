@@ -50,8 +50,8 @@ node scripts/test_audit_tool_tokens.mjs
 `.ts`/`.mts`/`.cts` 按 TypeScript、`.tsx` 按 TSX、其余按 JavaScript 解析；`.mjs`/`.mts` 固定为模块。
 文件有语法错误，或 JavaScript 中出现编译器读作比较、引擎读作注释的 `a <!--b` 时，报 `unreadable-source` 并失败。八进制转义与八进制数字不算语法错误。
 带标签模板的非法转义不报错，`String.raw` 等标签另按原始文本检查。行号按 LF、CRLF、孤立 CR 计算。
-`import`、`export … from`、`import x = require()`、`import('…')` 类型、`import()`、`require()`、`require.resolve()`（含括号包裹、`require['resolve']` 与 `String.raw` 实参）的说明符记为 `module`，其他相对路径字面量记为 `path`，两类都检查。历轮反例见 `test_module_graph.mjs`。
-`\` 视为分隔符，`./`、`..` 按 POSIX 折叠后，按大小写不敏感匹配判断是否落入兄弟 `src/<模块>/`；`module` 说明符及 `node_modules/<包名>` 路径同步按各包 `package.json`（`name`/`main`/`exports` 及缺省 `@win7-agent/<模块>`）解析工作区别名，覆盖子路径与相对跳转。
+`import`、`export … from`、`import x = require()`、`import('…')` 类型、`import()`、`require()`、`require.resolve()`、`module.require()`（含括号、类型断言/`satisfies`/`!`、索引访问与 `String.raw` 实参）的说明符记为 `module`，其他相对路径字面量记为 `path`，两类都检查。历轮反例见 `test_module_graph.mjs`。
+`\` 视为分隔符，`./`、`..` 按 POSIX 折叠后，按大小写不敏感匹配判断是否落入兄弟 `src/<模块>/`；`module` 说明符及 `node_modules/<包名>` 路径同步按各包 `package.json`（`name`/`main`/`types`/`exports` 及缺省 `@win7-agent/<模块>`）解析工作区别名，覆盖条件导出、`null` 屏蔽、大小写精确键、目录入口与多段 `..` 跳转。
 扫描执行三条规则。各包 `src/` 不引用兄弟模块。引用兄弟 `dist` 时，被引用模块必须在当前模块的构建闭包内。下层模块测试不能引用 `src/shell/product`。
 新增依赖先改 `MODULE_DEPENDENCIES`。需要组合根的测试放入 `src/shell/tests`。构建守卫直接拒绝下层模块对组合根的引用。
 默认 CI 的 docs job 先执行 `npm ci --prefix src/runner --ignore-scripts`，再通过 `npm run verify:tools` 执行守卫反例测试。运行期拼接的路径不在扫描范围内。
