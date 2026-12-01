@@ -10,7 +10,9 @@
 ### 刷盘顺序、保留计量与 Electron 门禁
 
 本批次为 `APPROVED_FOR_IMPLEMENTATION`。负责人指令由协调者转达。
-实际分支为 `dev/opt-fsync-retention-gate`，基线为 `e3973eea…`。范围限本地实现、验证与提交。
+实际分支为 `dev/opt-fsync-retention-gate`，基线为 `e3973eea…`。
+R2 独立只读复核（Claude Opus 5.5，`high`）绑定代码 `9fca7e50…` 与文档 `751cb86d…` 结论为 `PASS`（`P0=0`、`P1=0`、`P2=0`）。
+已按负责人“合并”指令快进合入本地 `main`。远端推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。
 
 | 交付 | 行为边界 |
 |---|---|

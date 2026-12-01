@@ -48,11 +48,12 @@
 
 ### 刷盘顺序、保留计量与 Electron 门禁
 
-修复提交 `9fca7e50…` 在 Linux x64 开发机的五项验证均为 `PASS`。
+本批次已按负责人“合并”指令由 `dev/opt-fsync-retention-gate`（`751cb86d…`，代码提交 `9fca7e50…`）快进合入本地 `main`。
+修复提交 `9fca7e50…` 在 Linux x64 开发机的五项验证均为 `PASS`，R2 独立只读复核结果为 `PASS`。
 两种写后清单 `EPERM` 回归均验证了续写、恢复三个文件和重启加载。
 关闭失败回归覆盖 Workspace、凭据、活动工作区、Provider 和 Shell 设置。
 
-本地分支为 `dev/opt-fsync-retention-gate`。基线为 `e3973eea…`。范围登记为 `3b2c78ff…`。
+本地分支 `dev/opt-fsync-retention-gate` 基线为 `e3973eea…`。范围登记为 `3b2c78ff…`。
 刷盘实现为 `3070f855…`。只读计量与保留修复为 `5ce41182…`。Electron 和工具门禁为 `5c89bb10…`。
 三项实现可分别回退。
 开发机构建和日常回归使用 Node 20.17.0。兼容门禁使用 Electron 22.3.27 / Node 16.17.1。
@@ -60,7 +61,7 @@
 | 独立复核 | 开发机提交 | 结论 |
 |---|---|---|
 | R1 只读复核（Claude Opus 5.5，`high`） | `a876822d…` | `FAIL`。发现 `P0=0`、`P1=1`、`P2=2`。 |
-| R2 | `9fca7e50…` | `NOT_PERFORMED`。 |
+| R2 只读复核（Claude Opus 5.5，`high`） | `9fca7e50…`（文档 `751cb86d…`） | `PASS`。`P0=0`、`P1=0`、`P2=0`，R1 三项发现均 `CLOSED`。 |
 
 | 验证入口 | Linux x64 开发机计数（代码提交 `9fca7e50…`） |
 |---|---|
@@ -77,7 +78,10 @@ State 模块与 53 个 Shell 套件共 54 项因原生 SQLite ABI 记为 `NOT_PE
 SQLite `synchronous` 调级、A9-ST04 阶段二自动删除与断点策略留待负责人裁决。
 阶段二的空间上限和永久保留开关也待裁决。
 Win7 开发通道续期与 `authority.cjs:280` 门 A 锁留待负责人裁决。
-Win10 验收机、Win7 实机、正式门 A/B 与托管 macOS CI 均为 `NOT_PERFORMED`。
+R2 复核另记录两项基线 `e3973eea…` 既有 checkpoint 缺陷，均不覆盖用户文件且非本轮回归：
+`src/workspace/src/checkpoint-manager.ts:1640` 在 `new.bin` 写入前已更新内存 `newHash`，失败后再次写清单导致重载报 SHA-256 不一致；
+`src/workspace/src/checkpoint-manager.ts:523` 对同轮二次写入原地覆盖固定路径 `new.bin`，清单未落盘即崩溃时与旧清单不匹配（改按内容命名须另立 ADR）。
+Win10 验收机、Win7 实机、正式门 A/B、托管 macOS CI 与远端推送均为 `NOT_PERFORMED`。
 [本批次授权与定向复验](tasks/README.md#刷盘顺序保留计量与-electron-门禁)
 
 ### Phase C 开发分支交接
