@@ -83,6 +83,57 @@ describe('A9-08 checkpoint identity, drift and restart hardening', () => {
     expect(fs.readFileSync(target, 'utf8')).toBe('after');
   });
 
+  it.each([
+    ['first', false],
+    ['second', true],
+  ])('can write, undo the whole Turn and reload after the %s a.txt write loses its post-mutation manifest', async (_write, repeat) => {
+    const names = ['a.txt', 'b.txt', 'c.txt'];
+    for (const name of names) fs.writeFileSync(path.join(root, name), `before ${name}`, 'utf8');
+    const service = new A9WorkspaceService(root);
+    const checkpoints = service.getCheckpointManager();
+    const turnId = 'turn-post-rename-failure';
+    const manifest = path.join(checkpoints.getRecoveryRoot(), 'checkpoints', `${turnId}.json`);
+    const write = async (name: string, content: string) => {
+      await service.read(name, { encoding: 'utf-8' });
+      return service.write(name, content, { turnId, encoding: 'utf-8' });
+    };
+    await write('b.txt', 'after b');
+    if (repeat) await write('a.txt', 'first a');
+
+    const mutableFs: typeof fs = require('fs');
+    const renameSync = fs.renameSync;
+    let newBlobPublished = false;
+    let failed = false;
+    const rename = jest.spyOn(mutableFs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to) === manifest && newBlobPublished && !failed) {
+        failed = true;
+        throw Object.assign(new Error('fixture post-mutation manifest EPERM'), { code: 'EPERM' });
+      }
+      renameSync(from, to);
+      if (path.basename(String(to)) === 'new.bin') newBlobPublished = true;
+    });
+    try {
+      await expect(write('a.txt', 'after a')).rejects.toThrow(/Checkpoint 清单写入失败.*fixture post-mutation manifest EPERM/);
+    } finally {
+      rename.mockRestore();
+    }
+    expect(failed).toBe(true);
+    expect(fs.readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('after a');
+    await expect(write('c.txt', 'after c')).resolves.toMatchObject({ path: 'c.txt' });
+    expect(fs.readFileSync(path.join(root, 'c.txt'), 'utf8')).toBe('after c');
+
+    const outcome = checkpoints.undoTurn(turnId);
+    expect(outcome.errors).toEqual([]);
+    expect(outcome.drifted).toEqual([]);
+    expect(outcome.restored.map(result => result.split(' ')[0]).sort()).toEqual(names);
+    const reloaded = new CheckpointManager(root).loadCheckpoint(turnId);
+    expect(reloaded).toBeDefined();
+    for (const name of names) {
+      expect(fs.readFileSync(path.join(root, name), 'utf8')).toBe(`before ${name}`);
+      expect(reloaded!.changes[name].undoAppliedAt).toEqual(expect.any(String));
+    }
+  });
+
   it('checks baseline snapshot bytes before rename without flushing each baseline file', () => {
     const manager = new CheckpointManager(root);
     const mutableFs: typeof fs = require('fs');

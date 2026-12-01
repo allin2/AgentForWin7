@@ -1143,8 +1143,10 @@ export class CheckpointManager {
     // Consume the presented identity before touching user files, but keep the
     // durable state awaiting confirmation with a rotated identity. A crash
     // during undo therefore returns to preview-only behavior after restart.
-    baseline.undoConfirmationId = `undo-${crypto.randomBytes(16).toString('hex')}`;
-    this.persist(checkpoint);
+    this.persistExternalBaselineState(checkpoint, {
+      ...baseline,
+      undoConfirmationId: `undo-${crypto.randomBytes(16).toString('hex')}`,
+    });
     this.authorizedExternalUndoTurns.add(turnId);
     return true;
   }
@@ -1191,11 +1193,11 @@ export class CheckpointManager {
   }
 
   private persist(checkpoint: TurnCheckpoint): void {
-    checkpoint.updatedAt = new Date().toISOString();
+    const updatedAt = new Date().toISOString();
     this.ensureRecoveryDir(this.manifestsRoot);
     const target = this.manifestPath(checkpoint.turnId);
     try {
-      const serialized = `${JSON.stringify(checkpoint, null, 2)}\n`;
+      const serialized = `${JSON.stringify({ ...checkpoint, updatedAt }, null, 2)}\n`;
       // Secret checks happen at every caller-controlled path/content ingress.
       // Scanning the complete structural JSON here creates false positives for
       // short header values that happen to occur in schema labels or generated
@@ -1203,9 +1205,23 @@ export class CheckpointManager {
       atomicWrite(target, Buffer.from(serialized, 'utf8'));
     } catch (err) {
       // 清单持久化失败必须暴露：撤销保证依赖磁盘事实，不能只在内存成立。
-      if (this.checkpoints.get(checkpoint.turnId) === checkpoint) this.checkpoints.delete(checkpoint.turnId);
       throw new Error(`Checkpoint 清单写入失败 (${target}): ${err instanceof Error ? err.message : String(err)}`);
     }
+    checkpoint.updatedAt = updatedAt;
+  }
+
+  private persistStagedEntry<T>(checkpoint: TurnCheckpoint, entries: Record<string, T>, key: string, value: T): T {
+    const previous = entries[key];
+    entries[key] = value;
+    try {
+      this.persist(checkpoint);
+    } catch (error) {
+      // Keep every other in-memory fact, including post-mutation artifacts.
+      if (previous === undefined) delete entries[key];
+      else entries[key] = previous;
+      throw error;
+    }
+    return value;
   }
 
   /**
@@ -1408,12 +1424,11 @@ export class CheckpointManager {
     this.assertNotSensitive(targetPath, 'checkpoint mutation path');
     const checkpoint = this.startTurn(turnId);
     if (this.isExternalTarget(targetPath)) {
-      checkpoint.unrecoverable[targetPath] = {
+      this.persistStagedEntry(checkpoint, checkpoint.unrecoverable, targetPath, {
         path: targetPath,
         kind: 'outside',
         reason: '目标位于工作区外；为避免重启后从可篡改清单对外部路径执行恢复，仅记录事实，不提供自动 undo。',
-      };
-      this.persist(checkpoint);
+      });
       return { filePath: targetPath, action: 'modify', isDirectory: false, unrecoverable: true, timestamp: new Date().toISOString() };
     }
     const existing = checkpoint.changes[targetPath];
@@ -1423,32 +1438,27 @@ export class CheckpointManager {
     const pathIsDirectory = pathExists && fs.statSync(absPath).isDirectory();
 
     if (existing) {
+      const record = { ...existing };
       // 轮初不存在的对象始终保持 create 语义；后续修改、删除或重命名
       // 不能把它转换成可恢复的轮前对象，否则 undo 会创建错对象。
-      if (existing.action === 'create') {
+      if (record.action === 'create') {
         if (pathExists) {
-          existing.isDirectory = pathIsDirectory;
-          existing.newKind = pathIsDirectory ? 'directory' : 'file';
+          record.isDirectory = pathIsDirectory;
+          record.newKind = pathIsDirectory ? 'directory' : 'file';
         }
-        this.persist(checkpoint);
-        return existing;
-      }
-      if (pathExists && pathIsDirectory) {
-        if (!existing.originalSnapshotPath && !existing.currentStateSnapshotPath) {
+      } else if (pathExists && pathIsDirectory) {
+        if (!record.originalSnapshotPath && !record.currentStateSnapshotPath) {
           const snapshot = this.snapshotDirectory(absPath, turnId, targetPath, 'current');
-          existing.currentStateSnapshotPath = snapshot.path;
-          existing.currentStateTreeHash = snapshot.treeHash;
+          record.currentStateSnapshotPath = snapshot.path;
+          record.currentStateTreeHash = snapshot.treeHash;
         }
-        existing.isDirectory = true;
-      } else if (pathExists) {
-        if (!existing.originalBlobPath && !existing.newBlobPath && !existing.currentStateBlobPath) {
-          const content = fs.readFileSync(absPath);
-          existing.currentStateBlobPath = this.storeBoundFile(content, turnId, targetPath, 'current');
-          existing.currentStateHash = this.hashBytes(content);
-        }
+        record.isDirectory = true;
+      } else if (pathExists && !record.originalBlobPath && !record.newBlobPath && !record.currentStateBlobPath) {
+        const content = fs.readFileSync(absPath);
+        record.currentStateBlobPath = this.storeBoundFile(content, turnId, targetPath, 'current');
+        record.currentStateHash = this.hashBytes(content);
       }
-      this.persist(checkpoint);
-      return existing;
+      return this.persistStagedEntry(checkpoint, checkpoint.changes, targetPath, record);
     }
 
     let record: FileChangeRecord;
@@ -1494,9 +1504,7 @@ export class CheckpointManager {
         timestamp: new Date().toISOString(),
       };
     }
-    checkpoint.changes[targetPath] = record;
-    this.persist(checkpoint);
-    return record;
+    return this.persistStagedEntry(checkpoint, checkpoint.changes, targetPath, record);
   }
 
   /**
@@ -1535,11 +1543,12 @@ export class CheckpointManager {
       throw new WorkspaceError('CHECKPOINT_PERSIST_FAILED', `目录 ${targetPath} 的恢复快照建立期间状态变化，拒绝执行副作用。`);
     }
     if (existing) {
-      existing.currentStateSnapshotPath = snapshot.path;
-      existing.currentStateTreeHash = snapshot.treeHash;
-      existing.isDirectory = true;
-      this.persist(checkpoint);
-      return existing;
+      return this.persistStagedEntry(checkpoint, checkpoint.changes, targetPath, {
+        ...existing,
+        currentStateSnapshotPath: snapshot.path,
+        currentStateTreeHash: snapshot.treeHash,
+        isDirectory: true,
+      });
     }
     const record: FileChangeRecord = {
       filePath: targetPath,
@@ -1552,9 +1561,7 @@ export class CheckpointManager {
       originalTreeHash: snapshot.treeHash,
       timestamp: new Date().toISOString(),
     };
-    checkpoint.changes[targetPath] = record;
-    this.persist(checkpoint);
-    return record;
+    return this.persistStagedEntry(checkpoint, checkpoint.changes, targetPath, record);
   }
 
   /**
@@ -1654,6 +1661,8 @@ export class CheckpointManager {
       existing.newKind = 'absent';
     }
 
+    // The target and any new blob have already changed. Keep their facts in
+    // memory if the manifest write fails, so the next write can persist them.
     checkpoint.changes[targetPath] = existing;
     this.persist(checkpoint);
   }
@@ -1696,9 +1705,11 @@ export class CheckpointManager {
     }
     if (authorizedExternalUndo) {
       if (outcome.errors.length === 0 && outcome.drifted.length === 0 && checkpoint.externalBaseline) {
-        checkpoint.externalBaseline.collectionStatus = 'complete';
-        checkpoint.externalBaseline.undoConfirmationId = undefined;
-        this.persist(checkpoint);
+        this.persistExternalBaselineState(checkpoint, {
+          ...checkpoint.externalBaseline,
+          collectionStatus: 'complete',
+          undoConfirmationId: undefined,
+        });
       }
     }
     return outcome;
@@ -1836,8 +1847,10 @@ export class CheckpointManager {
   }
 
   private markUndoApplied(checkpoint: TurnCheckpoint, record: FileChangeRecord): void {
-    record.undoAppliedAt = new Date().toISOString();
-    this.persist(checkpoint);
+    this.persistStagedEntry(checkpoint, checkpoint.changes, record.filePath, {
+      ...record,
+      undoAppliedAt: new Date().toISOString(),
+    });
   }
 
   private describeDrift(
@@ -1999,22 +2012,9 @@ export class CheckpointManager {
 
   /** Persist the complete bounded Shell-entry baseline before execution starts. */
   persistExternalBaseline(turnId: string, baseline: Omit<PersistedExternalBaseline, 'schemaVersion' | 'collectionStatus'>): void {
-    const checkpoint = this.startTurn(turnId);
-    if (checkpoint.externalBaseline?.collectionStatus === 'complete') {
-      throw new Error(`Shell external baseline is already complete for ${turnId}`);
-    }
-    checkpoint.externalBaseline = {
-      schemaVersion: 1,
-      collectionStatus: 'pending',
-      frozenAt: baseline.frozenAt,
-      files: baseline.files,
-      directories: baseline.directories,
-      skipped: baseline.skipped,
-    };
+    this.writePendingExternalBaseline(turnId, baseline);
     // Round-trip validation on the next load is not enough: persist must fail
     // before side effects if any artifact binding is malformed.
-    this.persist(checkpoint);
-    this.checkpoints.delete(turnId);
     this.loadCheckpoint(turnId);
   }
 
@@ -2028,29 +2028,42 @@ export class CheckpointManager {
     turnId: string,
     baseline: Omit<PersistedExternalBaseline, 'schemaVersion' | 'collectionStatus'>,
   ): Promise<void> {
-    const checkpoint = this.startTurn(turnId);
-    if (checkpoint.externalBaseline?.collectionStatus === 'complete') {
-      throw new Error(`Shell external baseline is already complete for ${turnId}`);
-    }
-    checkpoint.externalBaseline = {
-      schemaVersion: 1,
-      collectionStatus: 'pending',
-      frozenAt: baseline.frozenAt,
-      files: baseline.files,
-      directories: baseline.directories,
-      skipped: baseline.skipped,
-    };
-    this.persist(checkpoint);
-    this.checkpoints.delete(turnId);
+    this.writePendingExternalBaseline(turnId, baseline);
     if (!await this.loadCheckpointAsync(turnId)) {
       throw new Error(`Shell external baseline manifest is missing after persistence for ${turnId}`);
     }
   }
 
-  markExternalBaselineCollected(turnId: string, requireUndoConfirmation = false): string | undefined {
+  private writePendingExternalBaseline(turnId: string, baseline: Omit<PersistedExternalBaseline, 'schemaVersion' | 'collectionStatus'>): void {
     const checkpoint = this.startTurn(turnId);
-    const undoConfirmationId = this.applyCollectedMark(checkpoint, requireUndoConfirmation);
-    this.persist(checkpoint);
+    if (checkpoint.externalBaseline?.collectionStatus === 'complete') {
+      throw new Error(`Shell external baseline is already complete for ${turnId}`);
+    }
+    this.persist({
+      ...checkpoint,
+      externalBaseline: {
+        schemaVersion: 1,
+        collectionStatus: 'pending',
+        frozenAt: baseline.frozenAt,
+        files: baseline.files,
+        directories: baseline.directories,
+        skipped: baseline.skipped,
+      },
+    });
+    this.checkpoints.delete(turnId);
+  }
+
+  private persistExternalBaselineState(checkpoint: TurnCheckpoint, externalBaseline: PersistedExternalBaseline): void {
+    const draft = { ...checkpoint, externalBaseline };
+    this.persist(draft);
+    this.checkpoints.set(checkpoint.turnId, draft);
+  }
+
+  markExternalBaselineCollected(turnId: string, requireUndoConfirmation = false): string | undefined {
+    const draft = this.cloneCheckpoint(this.startTurn(turnId));
+    const undoConfirmationId = this.applyCollectedMark(draft, requireUndoConfirmation);
+    this.persist(draft);
+    this.checkpoints.set(turnId, draft);
     return undoConfirmationId;
   }
 

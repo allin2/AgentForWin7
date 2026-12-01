@@ -72,6 +72,23 @@ describe('atomic', () => {
       expect(close.mock.invocationCallOrder[0]).toBeLessThan(rename.mock.invocationCallOrder[0]);
       expect(fs.readFileSync(target)).toEqual(content);
     });
+
+    it('removes the temporary sibling when closing the file reports EIO', () => {
+      const target = path.join(tmpRoot, 'target.txt');
+      fs.writeFileSync(target, 'before', 'utf8');
+      const failure = Object.assign(new Error('fixture close failure'), { code: 'EIO' });
+      const closeSync = fs.closeSync;
+      jest.spyOn(mutableFs, 'closeSync').mockImplementationOnce(fd => {
+        closeSync(fd);
+        throw failure;
+      });
+      const rename = jest.spyOn(mutableFs, 'renameSync');
+
+      expect(() => atomicWrite(target, Buffer.from('after'))).toThrow(failure);
+      expect(rename).not.toHaveBeenCalled();
+      expect(fs.readdirSync(tmpRoot)).toEqual(['target.txt']);
+      expect(fs.readFileSync(target, 'utf8')).toBe('before');
+    });
   });
 
   // -----------------------------------------------------------------------
@@ -143,6 +160,35 @@ describe('atomic', () => {
       expect(fs.readFileSync(first, 'utf8')).toBe('old first');
       expect(fs.readFileSync(second, 'utf8')).toBe('old second');
       expect(fs.readdirSync(tmpRoot).sort()).toEqual(['first.txt', 'second.txt']);
+    });
+
+    it('keeps the batch flush error when close and cleanup also fail', () => {
+      const first = path.join(tmpRoot, 'first.txt');
+      const second = path.join(tmpRoot, 'second.txt');
+      const flushFailure = Object.assign(new Error('fixture fsync failure'), { code: 'ENOSPC' });
+      const fsyncSync = fs.fsyncSync;
+      const closeSync = fs.closeSync;
+      jest.spyOn(mutableFs, 'fsyncSync').mockImplementationOnce(fsyncSync)
+        .mockImplementationOnce(() => { throw flushFailure; });
+      jest.spyOn(mutableFs, 'closeSync').mockImplementationOnce(closeSync).mockImplementationOnce(fd => {
+        closeSync(fd);
+        throw Object.assign(new Error('fixture close failure'), { code: 'EIO' });
+      });
+      const unlink = jest.spyOn(mutableFs, 'unlinkSync').mockImplementationOnce(() => {
+        throw Object.assign(new Error('fixture access denial'), { code: 'EPERM' });
+      });
+      const warning = jest.spyOn(process, 'emitWarning').mockImplementation(() => {});
+      const rename = jest.spyOn(mutableFs, 'renameSync');
+
+      expect(() => atomicWriteBatch([{ path: first, content: Buffer.from('A') },
+        { path: second, content: Buffer.from('B') }])).toThrow(flushFailure);
+      expect(rename).not.toHaveBeenCalled();
+      expect(unlink).toHaveBeenCalledTimes(2);
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining('EIO'),
+        expect.objectContaining({ code: 'A9_ATOMIC_TEMP_CLOSE_FAILED' }));
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining('EPERM'),
+        expect.objectContaining({ code: 'A9_ATOMIC_TEMP_CLEANUP_FAILED' }));
+      expect(fs.readdirSync(tmpRoot)).toEqual([path.basename(String(unlink.mock.calls[0][0]))]);
     });
   });
 });

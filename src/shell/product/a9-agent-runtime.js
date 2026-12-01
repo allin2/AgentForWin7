@@ -1050,7 +1050,7 @@ function createA9AgentRuntime(options) {
     const temporary = `${filePath}.tmp-${crypto.randomBytes(8).toString('hex')}`;
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     const fd = fs.openSync(temporary, 'wx', 0o600);
-    let closed = false;
+    let writeComplete = false;
     try {
       try {
         let offset = 0;
@@ -1060,18 +1060,26 @@ function createA9AgentRuntime(options) {
           offset += written;
         }
         fs.fsyncSync(fd);
+        writeComplete = true;
       } finally {
-        fs.closeSync(fd);
-        closed = true;
+        try {
+          fs.closeSync(fd);
+        } catch (error) {
+          if (writeComplete) throw error;
+          const code = 'A9_CONFIG_TEMP_CLOSE_FAILED';
+          const errno = error && typeof error.code === 'string' ? error.code : 'UNKNOWN';
+          process.emitWarning(`${code}: ${errno}`, { type: 'A9CleanupWarning', code });
+        }
       }
       fs.renameSync(temporary, filePath);
     } catch (error) {
       try {
-        if (closed) fs.unlinkSync(temporary);
+        fs.unlinkSync(temporary);
       } catch (cleanupError) {
         const errno = cleanupError && typeof cleanupError.code === 'string' ? cleanupError.code : 'UNKNOWN';
         if (errno !== 'ENOENT') {
           const code = 'A9_CONFIG_TEMP_CLEANUP_FAILED';
+          error.cleanupFailure = { code, operation: 'config.remove_temporary_file', errno };
           process.emitWarning(`${code}: ${errno}`, { type: 'A9CleanupWarning', code });
         }
       }
@@ -1465,9 +1473,10 @@ function createA9AgentRuntime(options) {
   function writeShellConfigDocument(doc) {
     try {
       writeConfigDocument(shellConfigPath, doc);
-    } catch (_error) {
+    } catch (error) {
       throw Object.assign(new Error('A9_SHELL_CONFIG_WRITE_FAILED: 未确认旧设置已安全替换；Shell 仍须重新设置'), {
         code: 'A9_SHELL_CONFIG_WRITE_FAILED',
+        ...(error?.cleanupFailure ? { cleanupFailure: error.cleanupFailure } : {}),
       });
     }
   }
@@ -1507,7 +1516,10 @@ function createA9AgentRuntime(options) {
       };
       // Do not accept a credential change while persisted settings cannot be
       // safely revalidated. No variable name/value is included in the error.
-      throw Object.assign(new Error(shellConfigDiagnostics.code), { code: shellConfigDiagnostics.code });
+      throw Object.assign(new Error(shellConfigDiagnostics.code), {
+        code: shellConfigDiagnostics.code,
+        ...(error?.cleanupFailure ? { cleanupFailure: error.cleanupFailure } : {}),
+      });
     }
   }
 

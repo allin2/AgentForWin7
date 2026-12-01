@@ -70,6 +70,39 @@ describe('A9 active workspace restart store', () => {
     expect(fs.readdirSync(dataRoot)).toEqual([FILE_NAME]);
   });
 
+  it('reports cleanup denial after a failed close and preserves the active workspace', () => {
+    const dataRoot = path.join(root, 'data');
+    const store = createActiveWorkspaceStore({ dataRoot });
+    const first = path.join(root, 'first');
+    store.save(first);
+    const mutableFs: typeof fs = require('fs');
+    const closeSync = fs.closeSync;
+    const flush = jest.spyOn(mutableFs, 'fsyncSync');
+    const failure = Object.assign(new Error('fixture close failure'), { code: 'EIO' });
+    const close = jest.spyOn(mutableFs, 'closeSync').mockImplementation(fd => {
+      closeSync(fd);
+      if (fd === flush.mock.calls[0]?.[0]) throw failure;
+    });
+    const unlink = jest.spyOn(mutableFs, 'unlinkSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('fixture held file'), { code: 'EPERM' });
+    });
+    const warning = jest.spyOn(process, 'emitWarning').mockImplementation(() => {});
+
+    expect(() => store.save(path.join(root, 'second'))).toThrow(expect.objectContaining({
+      code: 'A9_ACTIVE_WORKSPACE_STORE_WRITE_FAILED',
+      cleanupFailure: {
+        code: 'A9_ACTIVE_WORKSPACE_TEMP_CLEANUP_FAILED',
+        operation: 'active_workspace.remove_temporary_file',
+        errno: 'EPERM',
+      },
+    }));
+    close.mockRestore();
+    expect(unlink).toHaveBeenCalledWith(expect.stringMatching(/\.tmp$/));
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('EPERM'),
+      expect.objectContaining({ code: 'A9_ACTIVE_WORKSPACE_TEMP_CLEANUP_FAILED' }));
+    expect(store.load().workspacePath).toBe(first);
+  });
+
   it('does not bind the host when durable selection cannot be written', async () => {
     const workspaceRoot = path.join(root, 'workspace');
     fs.mkdirSync(workspaceRoot, { recursive: true });

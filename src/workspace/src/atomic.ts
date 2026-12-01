@@ -14,7 +14,7 @@ function removeTemporaryFile(tmpPath: string): void {
   try {
     fs.unlinkSync(tmpPath);
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
     if (code !== 'ENOENT') {
       process.emitWarning(`Temporary file cleanup failed (${code ?? 'UNKNOWN'})`, { code: 'A9_ATOMIC_TEMP_CLEANUP_FAILED' });
     }
@@ -25,7 +25,7 @@ function writeTemporarySibling(filePath: string, content: Buffer, flush: boolean
   const tmpPath = path.join(path.dirname(filePath), `.tmp-${crypto.randomBytes(8).toString('hex')}`);
   // An exclusive open failure does not confer ownership of this path.
   const fd = fs.openSync(tmpPath, 'wx', 0o666);
-  let closed = false;
+  let writeComplete = false;
   try {
     try {
       let offset = 0;
@@ -35,13 +35,20 @@ function writeTemporarySibling(filePath: string, content: Buffer, flush: boolean
         offset += written;
       }
       if (flush) fs.fsyncSync(fd);
+      writeComplete = true;
     } finally {
-      fs.closeSync(fd);
-      closed = true;
+      try {
+        fs.closeSync(fd);
+      } catch (error) {
+        if (writeComplete) throw error;
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+        process.emitWarning(`Temporary file close failed (${code ?? 'UNKNOWN'})`, { code: 'A9_ATOMIC_TEMP_CLOSE_FAILED' });
+      }
     }
   } catch (error) {
-    // NTFS may refuse unlink while a descriptor is still open.
-    if (closed) removeTemporaryFile(tmpPath);
+    // A close error can still release the descriptor. Try unlink once, and
+    // report cleanup failure separately if the OS still holds the file.
+    removeTemporaryFile(tmpPath);
     throw error;
   }
   return tmpPath;

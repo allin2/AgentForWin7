@@ -84,6 +84,25 @@ describe('A3.2 Windows DPAPI credential vault', () => {
     expect(vault.loadApiKey()).toBe('first-key-value');
   });
 
+  it('removes the encrypted temporary file when closeSync reports EIO', () => {
+    const vault = createDpapiCredentialVault({ safeStorage: fakeSafeStorage(), userDataPath: userData, platform: 'win32' });
+    vault.saveApiKey('first-key-value');
+    const mutableFs: typeof fs = require('fs');
+    const closeSync = fs.closeSync;
+    jest.spyOn(mutableFs, 'closeSync').mockImplementationOnce(fd => {
+      closeSync(fd);
+      throw Object.assign(new Error('fixture close failure'), { code: 'EIO' });
+    });
+    const rename = jest.spyOn(mutableFs, 'renameSync');
+
+    const error = captureError(() => vault.saveApiKey('second-key-value'));
+    expect(error).toMatchObject({ code: 'CREDENTIAL_STORE_WRITE_FAILED' });
+    expect(error).not.toHaveProperty('cleanupFailure');
+    expect(rename).not.toHaveBeenCalled();
+    expect(fs.readdirSync(path.join(userData, 'credentials'))).toEqual([FILE_NAME]);
+    expect(vault.loadApiKey()).toBe('first-key-value');
+  });
+
   it('fails closed without DPAPI and never creates a plaintext file', () => {
     const safeStorage = fakeSafeStorage();
     safeStorage.isEncryptionAvailable.mockReturnValue(false);

@@ -190,6 +190,53 @@ describe('R4: provider config persistence and DPAPI integration', () => {
     }
   });
 
+  it.each([
+    ['a9-provider-config.v1.json', 'EIO'],
+    ['a9-shell-config.v1.json', 'A9_SHELL_CONFIG_WRITE_FAILED'],
+  ])('reports cleanup denial after %s fails to close', async (name, errorCode) => {
+    const runtime = makeRuntime();
+    const file = path.join(env.dataRoot, name);
+    const configure = (value: string) => name.includes('provider')
+      ? runtime.configureProvider({ baseUrl: 'https://example.test/v1', model: value, skipProbe: true })
+      : runtime.configureShell({ kind: 'automatic', envOverlay: { BUILD_MODE: value } });
+    try {
+      await configure('first');
+      const before = fs.readFileSync(file);
+      const mutableFs: typeof fs = require('fs');
+      const closeSync = fs.closeSync;
+      const flush = jest.spyOn(mutableFs, 'fsyncSync');
+      const close = jest.spyOn(mutableFs, 'closeSync').mockImplementation(fd => {
+        closeSync(fd);
+        if (fd === flush.mock.calls[0]?.[0]) {
+          throw Object.assign(new Error('fixture close failure'), { code: 'EIO' });
+        }
+      });
+      const unlink = jest.spyOn(mutableFs, 'unlinkSync').mockImplementationOnce(() => {
+        throw Object.assign(new Error('fixture held file'), { code: 'EPERM' });
+      });
+      const warning = jest.spyOn(process, 'emitWarning').mockImplementation(() => {});
+      const rename = jest.spyOn(mutableFs, 'renameSync');
+
+      await expect(configure('second')).rejects.toMatchObject({
+        code: errorCode,
+        cleanupFailure: {
+          code: 'A9_CONFIG_TEMP_CLEANUP_FAILED',
+          operation: 'config.remove_temporary_file',
+          errno: 'EPERM',
+        },
+      });
+      close.mockRestore();
+      expect(unlink).toHaveBeenCalledWith(expect.stringContaining(`${file}.tmp-`));
+      expect(rename).not.toHaveBeenCalled();
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining('EPERM'),
+        expect.objectContaining({ code: 'A9_CONFIG_TEMP_CLEANUP_FAILED' }));
+      expect(fs.readFileSync(file)).toEqual(before);
+    } finally {
+      jest.restoreAllMocks();
+      await runtime.shutdown();
+    }
+  });
+
   it.each([false, true])('A9-42 edit feedback reaches the model and UI projection safely (sensitive=%s)', async (sensitive) => {
     const requests: any[] = [];
     const fixture = await startRecordingModel(requests, { editFeedback: true });

@@ -62,9 +62,11 @@ function createActiveWorkspaceStore(options) {
     }
     fs.mkdirSync(dataRoot, { recursive: true });
     const temporaryPath = path.join(dataRoot, `${FILE_NAME}.${crypto.randomBytes(8).toString('hex')}.tmp`);
-    let closed = false;
+    let ownsTemporary = false;
     try {
       const fd = fs.openSync(temporaryPath, 'wx', 0o600);
+      ownsTemporary = true;
+      let writeComplete = false;
       try {
         let offset = 0;
         while (offset < serialized.length) {
@@ -73,15 +75,22 @@ function createActiveWorkspaceStore(options) {
           offset += written;
         }
         fs.fsyncSync(fd);
+        writeComplete = true;
       } finally {
-        fs.closeSync(fd);
-        closed = true;
+        try {
+          fs.closeSync(fd);
+        } catch (error) {
+          if (writeComplete) throw error;
+          const code = 'A9_ACTIVE_WORKSPACE_TEMP_CLOSE_FAILED';
+          const errno = error && typeof error.code === 'string' ? error.code : 'UNKNOWN';
+          process.emitWarning(`${code}: ${errno}`, { type: 'A9CleanupWarning', code });
+        }
       }
       fs.renameSync(temporaryPath, filePath);
     } catch (_error) {
       let cleanupFailure = null;
       try {
-        if (closed) fs.unlinkSync(temporaryPath);
+        if (ownsTemporary) fs.unlinkSync(temporaryPath);
       } catch (cleanupError) {
         // 残留临时文件不影响主错误，但必须可见：附在抛出的错误上并发出带码 warning。
         const errno = cleanupError && typeof cleanupError.code === 'string' ? cleanupError.code : 'UNKNOWN';

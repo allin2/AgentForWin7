@@ -80,9 +80,11 @@ function createDpapiCredentialVault(options) {
     }
     fs.mkdirSync(directory, { recursive: true });
     const temporaryPath = path.join(directory, `${FILE_NAME}.${crypto.randomBytes(8).toString('hex')}.tmp`);
-    let closed = false;
+    let ownsTemporary = false;
     try {
       const fd = fs.openSync(temporaryPath, 'wx', 0o600);
+      ownsTemporary = true;
+      let writeComplete = false;
       try {
         let offset = 0;
         while (offset < serialized.length) {
@@ -91,14 +93,21 @@ function createDpapiCredentialVault(options) {
           offset += written;
         }
         fs.fsyncSync(fd);
+        writeComplete = true;
       } finally {
-        fs.closeSync(fd);
-        closed = true;
+        try {
+          fs.closeSync(fd);
+        } catch (error) {
+          if (writeComplete) throw error;
+          const code = 'A9_CREDENTIAL_TEMP_CLOSE_FAILED';
+          const errno = error && typeof error.code === 'string' ? error.code : 'UNKNOWN';
+          process.emitWarning(`${code}: ${errno}`, { type: 'A9CleanupWarning', code });
+        }
       }
       fs.renameSync(temporaryPath, filePath);
     } catch (_error) {
       // 残留的只会是 DPAPI 密文临时文件；清理失败要让调用方和诊断看到，而不是丢弃。
-      const cleanupFailure = closed ? removeTemporaryFile(temporaryPath) : null;
+      const cleanupFailure = ownsTemporary ? removeTemporaryFile(temporaryPath) : null;
       throw Object.assign(
         vaultError('CREDENTIAL_STORE_WRITE_FAILED', '无法原子保存 DPAPI 密文。', '检查当前用户的 userData 写入权限后重试；本次凭据仍只在内存。'),
         cleanupFailure ? { cleanupFailure } : {},
