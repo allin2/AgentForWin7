@@ -12,9 +12,11 @@ A9-79 第二批办公准备（WPS、内网 IMAP 与离线页面）由负责人�
 经负责人确认，经 `integration/a9-79-staging` 合入私有 `staging/main` 并登记索引。Win7 SP1 x64 实机、企业内网邮箱连接、外部/动态 CSS 可见性、正式门 A/B 与公开发布均为 `NOT_PERFORMED`。
 
 架构治理 R4 收尾修复根据负责人 `/goal` 与 GPT-6.2 Sol Max 核查发现登记为 `APPROVED_FOR_IMPLEMENTATION`。
-实际分支 `gov/arch-governance-r4-closeout`，基线 `272049c6…`（`staging/main`），最新代码修复绑定 `7488ad3a…`（先后修复第一轮复审 `5f01f76b…` 指出的 P2-1～P2-5 与第二轮复审 `c9b0de0f…` 剩余的 4 项 P2）。
+实际分支 `gov/arch-governance-r4-claude`（自 `gov/arch-governance-r4-closeout` 的 `bf61eafb…` 派生），基线 `272049c6…`（`staging/main`），最新代码为 `bc02e2ad…`，其后只有纯文档提交。
+已先后修复第一轮复审 `5f01f76b…` 的 P2-1～P2-5、第二轮复审 `c9b0de0f…` 的 4 项 P2、第三轮复审 `00c75887…` 的 P2-1～P2-6，以及 Claude 自验发现的 4 项条件导出偏差。
 范围为修复 R1 在托管 Windows CI 暴露的 `a9-office-kernel.test.ts` 跨平台测试假设、补齐 `module_graph.mjs` 目录大小写、AST 透明包装/`module.require`/`String.raw`、`package.json` `exports`/`main`/`types`、多段 `node_modules` 跳转与 `@win7-agent/*` 工作区别名检查、清理 `ci.yml` 过时注释及 R2/R3 遗留的 J5 句柄关闭与 `a9-66` 搜索夹具时序定位。不改产品代码与行为、权限、协议或锁文件。
-验证覆盖 `docs:check`、`verify:tools`、`npm test`/`test:local`、`verify:release` 与独立 GPT-6.2 Sol Max 只读复审；仅授权本地提交，合入 `main`、推送 `staging/main` 与重跑托管 Windows CI 待复审与负责人批准。详情见[统一台账 §9](../plans/ARCHITECTURE_GOVERNANCE_LEDGER.md#9-r4-收尾修复跨平台测试依赖守卫与夹具时序)。
+验证覆盖 `docs:check`、`verify:tools`、`build`、`test:local` 与 `a9-package`，由 Claude Opus 5.5（`xhigh`）在开发机自验闭环；全量 `verify:release` 最近一次 `PASS` 绑定 `7488ad3a…`，其后代码为 `NOT_PERFORMED`。第四轮外部独立复审按负责人指令取消，为 `NOT_PERFORMED`。
+仅授权本地提交，合入 `main`、推送 `staging/main` 与重跑托管 Windows CI 待负责人批准。详情见[统一台账 §9](../plans/ARCHITECTURE_GOVERNANCE_LEDGER.md#9-r4-收尾修复跨平台测试依赖守卫与夹具时序)。
 
 架构治理 R3 根据负责人本轮 `/goal` 指令登记为 `APPROVED_FOR_IMPLEMENTATION`。
 执行分支为 `gov/arch-governance-r3`。起点为本地 R2 提交 `c0cf4652…`。

@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新于 2026-11-30 UTC。当前开发工作区 main；本页只保留当前有效基准、进行中的工作与未签发/已知限制声明，已结算历史交付记录迁入 [STATUS_LOG](STATUS_LOG.md#2026-11-17-自-status-迁入的已结算历史交付记录adr-0340)（ADR-0340）。
+更新于 2026-12-01 UTC。当前开发工作区 main；本页只保留当前有效基准、进行中的工作与未签发/已知限制声明，已结算历史交付记录迁入 [STATUS_LOG](STATUS_LOG.md#2026-11-17-自-status-迁入的已结算历史交付记录adr-0340)（ADR-0340）。
 
 ## 产品与可试用结果
 
@@ -16,7 +16,7 @@
 
 - [A9-76 Alpha.11 正式验收与发布](tasks/A9_76_ALPHA11_RELEASE.md) 在 `release/a9-alpha11`（`4a523ac5…`）保留独立候选构建线（不含 A9-77），工具、扫描与守卫修复已并入 `main`。r9 已结束；Win7 `DEV_CHANNEL` run `f0b65273…` 为 `HALTED`；p10 证据扫描器已完成开发机修复与隔离验证；通道 r2 期限至 `2026-11-30T00:00:00Z` 与目标 `192.168.1.4` 见 [ADR-0370](DECISIONS.md#adr-0370-win7-开发通道-r2-期限续期至-2026-11-30-及-a9-76-预演授权) 与 [ADR-0371](DECISIONS.md#adr-0371-win7-总控局域网目标地址更新为-19216814)。正式门 A 前仍须处理 `authority.cjs:280` 解锁与 PS2 观察器实测。Win7 复验、正式门 A/B 与发布均为 `NOT_PERFORMED`。
 
-- [架构治理 R4 收尾修复](plans/ARCHITECTURE_GOVERNANCE_LEDGER.md#9-r4-收尾修复跨平台测试依赖守卫与夹具时序) 基于 `staging/main`（`272049c6…`）在本地分支 `gov/arch-governance-r4-closeout` 完成跨平台 `a9-office-kernel.test.ts` 修复、`module_graph.mjs` AST 透明包装/`module.require`/`String.raw`、`package.json` `exports`/`main`/`types` 与多段 `node_modules` 工作区跳转检查、`ci.yml` 注释同步及 `a9-05`/`a9-66` 夹具加固。经两轮 GPT-6.2 Sol（`max`）独立复审（`5f01f76b…` `FAIL` P2=5；`c9b0de0f…` `FAIL` P2=4）后，R4-fix2 代码修复绑定 `7488ad3a…`（开发机 `verify:tools` `PASS`、`test:local` 首跑 7/7 通过、两项 `--daily` 排除项通过、`verify:release` 423 通过 / 16 `NOT_PERFORMED`）及后续台账收尾提交已完成本地闭环，待本提交独立复审、合入 `main` 与推送 `staging` 验证。托管 Windows CI 重跑、Win10、Win7 实机、Electron 22 真实启动与正式门 A/B 均为 `NOT_PERFORMED`。另记：合流前 `4b38cfc1…` / `1715ef35…` / `272049c6…` 的托管 CI（#20/#21/#22）Ubuntu 与 macOS 均 `PASS`，Windows 均因 `a9-office-kernel.test.ts:103` 退出 `1`（#20 另有 `F-011` 目录移动 30 秒超时）。
+- [架构治理 R4 收尾修复](plans/ARCHITECTURE_GOVERNANCE_LEDGER.md#9-r4-收尾修复跨平台测试依赖守卫与夹具时序) 由 Claude Opus 5.5（`xhigh`）在本地分支 `gov/arch-governance-r4-claude` 完成开发机自验闭环，基线为 `staging/main`（`272049c6…`），最新代码为 `bc02e2ad…`，其后只有纯文档提交。范围为跨平台 `a9-office-kernel.test.ts` 修复、`module_graph.mjs` 依赖守卫、`ci.yml` 注释同步及 `a9-05`/`a9-66` 夹具加固。GPT-6.2 Sol（`max`）三轮独立复审均为 `FAIL`（`5f01f76b…` P2=5；`c9b0de0f…` P2=4；`00c75887…` P2=6）：前两轮代码 P2 由 `7488ad3a…` 修复，第三轮 P2-1～P2-5 由 `bf61eafb…` 修复，P2-6 由台账收尾提交关闭；自验另发现 4 项条件导出偏差，由 `bc02e2ad…` 修复。第四轮外部独立复审按负责人指令取消，为 `NOT_PERFORMED`；自验不等于独立复审。`bc02e2ad…` 开发机结果：`verify:tools`、`build`、`a9-package`（113/113）`PASS`；`test:local` 共 3 次全量，前 2 次各在 1 个既有测试文件 `FAIL`（时限敏感，当次触发原因 `UNKNOWN`），第 3 次 7/7 模块 `PASS`（5533 通过 / 14 跳过），见台账 §9.2 第 6 条。全量 `verify:release` 为 `NOT_PERFORMED`（最近一次 `PASS` 绑定 `7488ad3a…`，其后 `src/`、`scripts/release/` 与 `MODULES` 未改）。合入 `main`、推送 `staging/main` 与重跑托管 Windows CI 待负责人批准。托管 Windows CI 重跑、Win10、Win7 实机、Electron 22 真实启动与正式门 A/B 均为 `NOT_PERFORMED`。另记：合流前 `4b38cfc1…` / `1715ef35…` / `272049c6…` 的托管 CI（#20/#21/#22）Ubuntu 与 macOS 均 `PASS`，Windows 均因 `a9-office-kernel.test.ts:103` 退出 `1`（#20 另有 `F-011` 目录移动 30 秒超时）。
 
 - [架构治理 R3](plans/ARCHITECTURE_GOVERNANCE_LEDGER.md#8-r3-治理批次) 在本地分支 `gov/arch-governance-r3` 收口并已并入 `staging/main`（`1715ef35…`）。完成文本差异渲染复用（`61db17e5…`）、反向依赖历史例外删除（`987ea619…`）和打包清单复用（`f65fe7e5…`）。开发机验证和审查见台账 §8。Win7 实机与正式门 A/B 为 `NOT_PERFORMED`。
 
