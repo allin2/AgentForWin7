@@ -15,6 +15,7 @@ npm run test:local -- --module runner
 # 多模块变化可重复 --module；--test-file 只接受单个模块，可重复指定文件。
 npm run test:local -- --module core --module gateway
 npm run test:local               # 7 模块日常集合
+node scripts/verify_integration.mjs --daily --runtime electron-node
 npm run verify:quick             # 编译与静态门，不跑测试
 npm test                        # 集成完整回归
 npm run docs:check              # 文档改动
@@ -42,6 +43,8 @@ node scripts/test_audit_tool_tokens.mjs
 汇总保留真实 `pass`、`skipped` 计数及逐项 `not_performed` 明细。开发机入口 PASS 不代表这些未执行项通过，也不代表 Win7 验收。
 
 `test:local` 复用 verify_integration，不添加安装、传输、浏览器或正式冻结。
+Electron Node 兼容门禁使用仓库锁定的 Electron 二进制。集成入口校验运行时身份。
+State 和 Shell 原生 SQLite 测试按文件或模块记录 `NOT_PERFORMED`。详见 ADR-0381。
 模块清单、`dist` 依赖与构建顺序只在 `scripts/lib/module_graph.mjs` 维护。每次 build/test 前的 design-guards 静态扫描兄弟模块引用。
 扫描覆盖 tsc 在 `src/**` 下编译的全部后缀（`.ts`/`.tsx`/`.mts`/`.cts` 及 `.d.*`）和 `.js`/`.jsx`/`.cjs`/`.mjs`。
 扫描用各模块已锁定的 TypeScript（`~5.3.3`，只在开发机与 CI 使用，不进入产品包）解析为 AST，再读取字符串与模板静态头。注释、正则、除法和换行规则由编译器判定，本仓库不再维护手写词法状态机。

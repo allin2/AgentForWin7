@@ -171,8 +171,9 @@ describe('A9-30 Runner secure projection', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-native-protocol-child-'));
   temporaryRoots.push(root);
   const script = path.join(root, 'helper-fixture');
-  // This is a live stdio protocol peer, not Windows native execution evidence.
-  fs.writeFileSync(script, `#!${process.execPath}
+  // The v3 transport strips ELECTRON_RUN_AS_NODE. Use the host Node for this protocol peer.
+  const interpreter = process.versions.electron ? '/usr/bin/env node' : process.execPath;
+  fs.writeFileSync(script, `#!${interpreter}
 let input = '';
 process.stdin.on('data', bytes => { input += bytes; if (!input.includes('\\n')) return; process.stdin.removeAllListeners('data');
 const r = JSON.parse(input.trim()); const env = {schemaVersion:3,requestId:r.requestId,profileId:r.profileId};

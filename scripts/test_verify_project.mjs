@@ -95,11 +95,23 @@ const repositoryRoot = fileURLToPath(new URL('..', import.meta.url));
 const packageScripts = JSON.parse(readFileSync(join(repositoryRoot, 'package.json'), 'utf8')).scripts;
 assert.equal(packageScripts['verify:tools'], 'node scripts/verify_project.mjs --group tools');
 assert.ok(commandsFor('tools').some(([, args]) => args[0].endsWith('test_module_graph.mjs')));
+assert.deepEqual(commandsFor('tools').filter(([, args]) => args[0] === '--test'), [
+  [process.execPath, ['--test', ...[
+    'release/validation/win7-alpha3/test/authority.test.mjs',
+    'release/validation/win7-alpha3/test/deny-set.test.mjs',
+    'release/validation/win7-alpha3/controller/test/controller.test.cjs',
+    'win7-dev/test/channel.test.mjs',
+    'win7-dev/test/a9-43-version.test.mjs',
+    'win7-dev/test/a9-44-identity.test.mjs',
+  ].map(file => join(repositoryRoot, 'scripts', file))]],
+]);
 const workflow = readFileSync(join(repositoryRoot, '.github', 'workflows', 'ci.yml'), 'utf8');
 assert.match(workflow, /^on:\n {2}push:\n {4}branches: \[main\]\n {2}pull_request:\n/m);
 const jobs = workflow.slice(workflow.indexOf('\njobs:\n')).split(/\n(?= {2}[\w-]+:\n)/).slice(1);
 const toolJobs = jobs.filter((job) => /^ {6}- (?:name: .+\n {8})?run: npm run verify:tools$/m.test(job));
 assert.equal(toolJobs.length, 1, 'exactly one CI job runs npm run verify:tools');
+const macos = jobs.find((job) => /^ {4}runs-on: macos-15$/m.test(job));
+assert.match(macos, /run: npm run test:local\n {6}- name: [^\n]+\n(?: {8}#[^\n]*\n)* {8}run: node scripts\/verify_integration\.mjs --daily --runtime electron-node/);
 // The tools group needs Node, git and the typescript locked in src/runner; every step runs
 // unconditionally, only that lock file is installed and no lifecycle script runs.
 assert.doesNotMatch(toolJobs[0], /^\s+(?:- )?(?:if|continue-on-error|permissions|env):/m);

@@ -5,6 +5,14 @@ import { fileURLToPath } from 'node:url';
 
 const repositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 export const GROUPS = ['docs', 'tools', 'product', 'release'];
+const releaseGuardTests = [
+  'release/validation/win7-alpha3/test/authority.test.mjs',
+  'release/validation/win7-alpha3/test/deny-set.test.mjs',
+  'release/validation/win7-alpha3/controller/test/controller.test.cjs',
+  'win7-dev/test/channel.test.mjs',
+  'win7-dev/test/a9-43-version.test.mjs',
+  'win7-dev/test/a9-44-identity.test.mjs',
+];
 
 export function selectGroups(args) {
   if (args.length === 0 || (args.length === 1 && args[0] === '--all')) return [...GROUPS];
@@ -22,7 +30,10 @@ export function selectGroups(args) {
 export function commandsFor(group, root = repositoryRoot) {
   const script = (name) => [process.execPath, [join(root, 'scripts', name)]];
   if (group === 'docs') return [script('check_docs.mjs')];
-  if (group === 'tools') return ['test_check_docs.mjs', 'test_module_graph.mjs', 'test_verify_integration.mjs', 'test_verify_project.mjs'].map(script);
+  if (group === 'tools') return [
+    ...['test_check_docs.mjs', 'test_module_graph.mjs', 'test_verify_integration.mjs', 'test_verify_project.mjs'].map(script),
+    [process.execPath, ['--test', ...releaseGuardTests.map((file) => join(root, 'scripts', file))]],
+  ];
   // The existing coordinator owns build-before-test. Do not build twice.
   if (group === 'product') return [script('verify_integration.mjs')];
   if (group === 'release') {

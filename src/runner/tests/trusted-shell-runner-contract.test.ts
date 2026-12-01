@@ -25,18 +25,21 @@ const temporaryRoots = new Set<string>();
 const runners = new Set<TrustedShellRunner>();
 let processesStopped = true;
 
+// Real child fixtures cross an environment that strips ELECTRON_RUN_AS_NODE.
+const fixtureNode = process.versions.electron ? process.env.WIN7_VERIFY_HOST_NODE ?? 'node' : process.execPath;
+
 // Run a Node script through the shell the runner selects on this developer host. POSIX sh keeps the
 // inline form. Windows PowerShell 5.1 needs the call operator and drops embedded double quotes from
 // native arguments, so PowerShell and CMD run the script from a file instead.
 function nodeScriptCommand(source: string): string {
   const kind = selectShell({}).kind;
-  if (kind !== 'powershell' && kind !== 'cmd') return `${JSON.stringify(process.execPath)} -e ${JSON.stringify(source)}`;
+  if (kind !== 'powershell' && kind !== 'cmd') return `${JSON.stringify(fixtureNode)} -e ${JSON.stringify(source)}`;
   const dir = temporaryDirectory('a9-node-script-');
   const file = path.join(dir, 'script.cjs');
   fs.writeFileSync(file, source, 'utf8');
-  if (kind === 'cmd') return `"${process.execPath}" "${file}"`;
+  if (kind === 'cmd') return `"${fixtureNode}" "${file}"`;
   const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
-  return `& ${literal(process.execPath)} ${literal(file)}`;
+  return `& ${literal(fixtureNode)} ${literal(file)}`;
 }
 
 function temporaryDirectory(prefix: string, roots = temporaryRoots, suffixes: string[] = []): string {
@@ -266,7 +269,7 @@ describe('A9-02 regression: honest termination and logs', () => {
     const runner = testRunner({ logDir });
     const controller = new AbortController();
     const execution = runner.execute({
-      command: `${quote(process.execPath)} ${quote(childScript)} ${quote(marker)}`,
+      command: `${quote(fixtureNode)} ${quote(childScript)} ${quote(marker)}`,
       signal: controller.signal,
     });
     try {

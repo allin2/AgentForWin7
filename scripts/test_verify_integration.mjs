@@ -2,7 +2,7 @@ import assert from 'assert/strict';
 import { spawnSync } from 'child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { dirname, join } from 'path';
+import { dirname, join, relative, sep } from 'path';
 import { fileURLToPath } from 'url';
 import vm from 'vm';
 import * as moduleGraph from './lib/module_graph.mjs';
@@ -13,14 +13,24 @@ const source = readFileSync(new URL('./verify_integration.mjs', import.meta.url)
   .replace('dirname(dirname(fileURLToPath(import.meta.url)))', "'/repo'");
 const names = ['workspace', 'state', 'runner', 'git-adapter', 'gateway', 'core', 'shell'];
 const selectedOrder = ['gateway', 'workspace', 'state', 'core', 'runner', 'git-adapter', 'shell'];
+const electronVersions = { electron: '22.3.27', node: '16.17.1', modules: '110' };
+const shellSources = {
+  'tests/no-native.test.ts': "// import Database from 'better-sqlite3';\nconst fixture = 'better-sqlite3';",
+  'tests/sqlite.test.ts': "import Database from 'better-sqlite3';",
+  'tests/worker.test.ts': "const sqliteModule = require.resolve('better-sqlite3');",
+};
 function run({ quick = false, failBuild = false, failTest = false, missingDependency = false, customLint = false, nativeBroken = false, args = [],
   platform = 'linux', env = {}, execPath = '/usr/bin/node', caseInsensitiveFs = false,
-  dependencyScan = { violations: [] }, scanFixtureRoot = null } = {}) {
+  dependencyScan = { violations: [] }, scanFixtureRoot = null, electronMissing = false,
+  packageElectronVersion = '22.3.27', probe = { status: 0, stdout: JSON.stringify(electronVersions) },
+  shellDiscovery = { status: 0, stdout: JSON.stringify(Object.keys(shellSources).map((file) => '/repo/src/shell/' + file)) },
+} = {}) {
   const calls = [];
   const scans = [];
   const created = [];
   const removed = [];
   const errors = [];
+  const logs = [];
   const writtenFiles = new Set();
   let tempSequence = 0;
   let exitCode = 0;
@@ -37,10 +47,11 @@ function run({ quick = false, failBuild = false, failTest = false, missingDepend
       process: { argv: ['node', 'verify', ...(quick ? ['--quick'] : []), ...args], platform, env, execPath,
         version: 'v22.0.0', versions: { modules: '127' },
         exit(code) { exitCode = code; throw exit; } },
-      console: { log() {}, error(message) { errors.push(String(message)); } },
+      console: { log(message) { logs.push(String(message)); }, error(message) { errors.push(String(message)); } },
       join: (...parts) => parts.join('/'),
       dirname: (file) => file.slice(0, file.lastIndexOf('/')),
       basename: (file) => file.slice(file.lastIndexOf('/') + 1),
+      relative, sep,
       tmpdir: () => '/system-temp',
       mkdtempSync: (prefix) => {
         const dir = `${prefix}${++tempSequence}`;
@@ -56,20 +67,26 @@ function run({ quick = false, failBuild = false, failTest = false, missingDepend
       },
       existsSync: (file) => {
         if (file.endsWith('/CASE-PROBE')) return caseInsensitiveFs && writtenFiles.has(file.replace(/CASE-PROBE$/, 'case-probe'));
+        if (electronMissing && file.startsWith('/repo/node_modules/electron/')) return false;
         return !(missingDependency && file === '/repo/src/runner/node_modules');
       },
-      readFileSync: (file) => file.endsWith('/package.json')
+      readFileSync: (file) => file === '/repo/node_modules/electron/package.json'
+        ? JSON.stringify({ version: packageElectronVersion })
+        : file.endsWith('/package.json')
         ? JSON.stringify({ scripts: { lint: file.includes('/shell/') || customLint ? 'tsc --noEmit && check-js' : 'tsc --noEmit', build: 'build', test: 'test' } })
-        : readFileSync(new URL(`../${file.slice('/repo/'.length)}`, import.meta.url), 'utf8'),
+        : shellSources[file.replace('/repo/src/shell/', '')]
+          ?? readFileSync(new URL(`../${file.slice('/repo/'.length)}`, import.meta.url), 'utf8'),
       spawnSync: (command, args, options) => {
         calls.push({ name: options.cwd.split('/').pop(), command, args, env: options.env, shell: options.shell });
+        if (args[0] === '-p') return probe;
+        if (args.includes('--listTests')) return shellDiscovery;
         if (failBuild && options.cwd.endsWith('/runner') && args[1] === 'build') return { status: 1 };
         if (failTest && options.cwd.endsWith('/runner') && args[0] === 'test') return { status: 1 };
         return { status: 0 };
       },
     });
   } catch (error) { if (error !== exit) throw error; }
-  return { calls, exitCode, created, removed, errors, scans };
+  return { calls, exitCode, created, removed, errors, logs, scans };
 }
 const full = run();
 assert.equal(full.exitCode, 0);
@@ -144,11 +161,73 @@ assert.equal(gatewayWithoutSqlite.exitCode, 0);
 assert.deepEqual(gatewayWithoutSqlite.calls.filter(({ args }) => args[0] === 'test').map(({ name }) => name), ['gateway']);
 assert.equal(run({ nativeBroken: true, args: ['--module', 'runner'] }).exitCode, 0);
 assert.equal(run({ nativeBroken: true, quick: true }).exitCode, 0);
-for (const args of [['--module', 'unknown'], ['--test-file', 'tests/x.test.ts'], ['--module', 'core', '--test-file', '../x.test.ts'], ['--unknown']]) {
+for (const args of [['--module', 'unknown'], ['--test-file', 'tests/x.test.ts'], ['--module', 'core', '--test-file', '../x.test.ts'],
+  ['--unknown'], ['--runtime'], ['--runtime', 'node'], ['--runtime', 'electron-node', '--runtime', 'electron-node'],
+  ['--quick', '--runtime', 'electron-node']]) {
   const invalid = run({ args });
   assert.equal(invalid.exitCode, 1);
   assert.equal(invalid.created.length, 0);
 }
+
+const withElectron = ['--runtime', 'electron-node'];
+const electron = run({ args: ['--daily', ...withElectron], nativeBroken: true,
+  env: { NODE_OPTIONS: '--import ./host-only.mjs', node_options: '--host-only', OTHER: 'keep' } });
+const testCommands = result => result.calls.filter(({ args }) => args[0]?.endsWith('/run_jest_electron_node.cjs') && !args.includes('--listTests'));
+const timing = result => JSON.parse(result.logs.find(line => line.startsWith('[verify-timing] ')).slice('[verify-timing] '.length));
+assert.equal(electron.exitCode, 0);
+const electronTests = testCommands(electron);
+assert.deepEqual(electronTests.map(({ name }) => name), ['gateway', 'workspace', 'core', 'runner', 'git-adapter', 'shell']);
+const launchers = electron.calls.filter(({ command }) => command === '/repo/node_modules/electron/dist/electron');
+assert.equal(launchers.length, 8, 'runtime probe, Jest discovery, six test commands');
+assert.ok(launchers.every(({ env, shell }) => env.ELECTRON_RUN_AS_NODE === '1' && env.WIN7_VERIFY_HOST_NODE === '/usr/bin/node'
+  && !Object.keys(env).some(key => key.toUpperCase() === 'NODE_OPTIONS') && env.OTHER === 'keep' && shell === false));
+assert.ok(electron.calls.filter(({ args }) => args[0] === 'run')
+  .every(({ command, env }) => command === 'npm' && env.ELECTRON_RUN_AS_NODE === undefined && env.NODE_OPTIONS));
+const shellElectronTest = electronTests.find(({ name }) => name === 'shell');
+assert.ok(shellElectronTest.args.includes('--testNamePattern'));
+assert.deepEqual(Array.from(shellElectronTest.args.slice(shellElectronTest.args.indexOf('--runTestsByPath') + 1)), ['tests/no-native.test.ts']);
+const reason = 'NATIVE_ABI_MISMATCH_BETTER_SQLITE3';
+assert.deepEqual(timing(electron).test_runtime, electronVersions);
+assert.deepEqual(timing(electron).passed_test_modules, electronTests.map(({ name }) => name));
+assert.deepEqual(timing(electron).not_performed, [
+  { module: 'state', status: 'NOT_PERFORMED', reason },
+  { module: 'shell', file: 'tests/sqlite.test.ts', status: 'NOT_PERFORMED', reason },
+  { module: 'shell', file: 'tests/worker.test.ts', status: 'NOT_PERFORMED', reason },
+]);
+assert.equal(electron.logs.filter(line => line.includes(reason) && line.startsWith('[verify] NOT_PERFORMED')).length, 3);
+
+const nativeFile = run({ args: [...withElectron, '--module', 'shell', '--test-file', 'tests/sqlite.test.ts'] });
+assert.equal(nativeFile.exitCode, 0);
+assert.deepEqual(timing(nativeFile).passed_test_modules, []);
+assert.deepEqual(timing(nativeFile).not_performed, [
+  { module: 'shell', file: 'tests/sqlite.test.ts', status: 'NOT_PERFORMED', reason },
+]);
+assert.equal(testCommands(nativeFile).length, 0);
+assert.equal(nativeFile.calls.some(({ args }) => args.includes('--listTests')), false);
+
+for (const [options, failure] of [
+  [{ electronMissing: true }, 'VERIFY_ELECTRON_RUNTIME_MISSING'],
+  [{ packageElectronVersion: '23.0.0' }, 'VERIFY_ELECTRON_PACKAGE_VERSION_MISMATCH'],
+  [{ probe: { status: 1, stderr: 'bad option' } }, 'VERIFY_ELECTRON_NODE_PROBE_FAILED'],
+  [{ probe: { status: 0, stdout: 'not JSON' } }, 'VERIFY_ELECTRON_NODE_IDENTITY_INVALID'],
+  [{ probe: { status: 0, stdout: JSON.stringify({ electron: '22.3.27' }) } }, 'VERIFY_ELECTRON_NODE_VERSION_MISMATCH'],
+  [{ probe: { status: 0, stdout: JSON.stringify({ ...electronVersions, node: '20.17.0' }) } }, 'VERIFY_ELECTRON_NODE_VERSION_MISMATCH'],
+]) {
+  const failed = run({ ...options, args: withElectron });
+  assert.equal(failed.exitCode, 1);
+  assert.ok(failed.errors.some(line => line.includes(failure)));
+  assert.equal(failed.calls.some(({ args }) => args[0] === 'run'), false);
+  assert.equal(testCommands(failed).length, 0);
+}
+const discoveryFailed = run({ args: [...withElectron, '--module', 'shell'], shellDiscovery: { status: 1 } });
+assert.equal(discoveryFailed.exitCode, 1);
+assert.equal(testCommands(discoveryFailed).length, 0);
+assert.ok(discoveryFailed.errors.some(line => line.includes('VERIFY_SHELL_TEST_DISCOVERY_FAILED')));
+const discoveryOutside = run({ args: [...withElectron, '--module', 'shell'], shellDiscovery: {
+  status: 0, stdout: JSON.stringify(['/repo/src/state/tests/incorrect.test.ts']),
+} });
+assert.equal(discoveryOutside.exitCode, 1);
+assert.ok(discoveryOutside.errors.some(line => line.includes('VERIFY_SHELL_TEST_PATH_INVALID')));
 console.log('PASS: scoped builds, exact test paths, explicit slow exclusions, native ABI barrier and full regression retained');
 
 const custom = run({ customLint: true, args: ['--module', 'runner'] });
@@ -189,6 +268,34 @@ console.log('PASS: dependency-direction guard runs before any build and fails on
 // Real scanner, real coordinator: a fixture repository whose runner test references state/dist
 // (runner's closure is runner only). `npm run build` is `verify_integration.mjs --quick`.
 const repositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+// The docs CI job installs only src/runner, so the real probe is applicable
+// when this checkout has installed the locked Electron package.
+const electronPackage = join(repositoryRoot, 'node_modules', 'electron');
+if (existsSync(join(electronPackage, 'package.json'))) {
+  const launcher = process.platform === 'darwin' ? 'Electron.app/Contents/MacOS/Electron'
+    : process.platform === 'win32' ? 'electron.exe' : 'electron';
+  const fixture = 'if (structuredClone({ answer: 42 }).answer !== 42) process.exit(1);';
+  const host = spawnSync(process.execPath, ['-e', fixture], { encoding: 'utf8', timeout: 10_000 });
+  assert.equal(host.status, 0, host.stderr);
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
+  for (const key of Object.keys(env)) if (key.toUpperCase() === 'NODE_OPTIONS') delete env[key];
+  const electronBinary = join(electronPackage, 'dist', launcher);
+  const identity = spawnSync(electronBinary, ['-p', 'JSON.stringify(process.versions)'], { env, encoding: 'utf8', timeout: 10_000 });
+  assert.equal(identity.status, 0, identity.stderr || identity.error?.message);
+  const actual = JSON.parse(identity.stdout);
+  for (const [key, value] of Object.entries(electronVersions)) assert.equal(actual[key], value);
+  const incompatible = spawnSync(electronBinary, ['-e', fixture], { env, encoding: 'utf8', timeout: 10_000 });
+  assert.equal(incompatible.status, 1, incompatible.stderr);
+  assert.match(incompatible.stderr, /ReferenceError: structuredClone is not defined/);
+  console.log(`PASS: structuredClone succeeds on Node ${process.versions.node} and is unavailable on Electron ${actual.electron} / Node ${actual.node}`);
+  const discovery = spawnSync(electronBinary, [join(repositoryRoot, 'scripts', 'lib', 'run_jest_electron_node.cjs'),
+    '--listTests', '--json', '--runInBand'], { cwd: join(repositoryRoot, 'src', 'workspace'), env, encoding: 'utf8', timeout: 30_000 });
+  assert.equal(discovery.status, 0, discovery.stderr || discovery.signal || discovery.error?.message);
+  assert.ok(JSON.parse(discovery.stdout).some(file => file.endsWith('atomic.test.ts')));
+  console.log('PASS: Electron Node lists Workspace suites and exits cleanly');
+} else {
+  console.log('NOT_PERFORMED: structuredClone Electron counterexample requires the locally installed Electron 22.3.27');
+}
 let blockedCount = 0;
 let builtCount = 0;
 const fixture = mkdtempSync(join(tmpdir(), 'verify-dependency-guard-'));

@@ -80,6 +80,9 @@ jobs:
           if command -v pwsh >/dev/null; then echo "pwsh is still on PATH" >&2; exit 1; fi
       - name: Daily test set
         run: npm run test:local
+      - name: Daily tests on Electron 22 (Node 16)
+        # The installed SQLite addon is built for the host Node ABI.
+        run: node scripts/verify_integration.mjs --daily --runtime electron-node
 
   test-windows:
     name: Daily tests (Windows; runner, workspace, git-adapter)
