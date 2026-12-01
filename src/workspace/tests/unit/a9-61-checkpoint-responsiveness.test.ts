@@ -201,15 +201,15 @@ describe('A9-61 Part A: bounded bulk accounting through the existing Workspace A
     const baseline = await service.freezeTurnBaseline(turnId);
     moveAll(root);
 
-    const realWrite = fs.writeFileSync;
+    const realRename = fs.renameSync;
     let manifestWrites = 0;
-    jest.spyOn(nodeFs, 'writeFileSync').mockImplementation(((target: any, data: any, options?: any) => {
-      if (typeof target === 'string' && target.includes(`${path.sep}checkpoints${path.sep}${turnId}.json.tmp-`)) {
+    jest.spyOn(nodeFs, 'renameSync').mockImplementation((from, to) => {
+      if (isManifest(to, turnId)) {
         manifestWrites += 1;
         if (manifestWrites === 3) throw Object.assign(new Error('injected EIO'), { code: 'EIO' });
       }
-      return realWrite(target, data, options);
-    }) as typeof fs.writeFileSync);
+      realRename(from, to);
+    });
     await expect(service.collectExternalChanges(turnId, baseline)).rejects.toThrow(/Checkpoint 清单写入失败/);
     jest.restoreAllMocks();
 

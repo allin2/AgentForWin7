@@ -3,6 +3,8 @@ import * as path from 'path';
 import * as os from 'os';
 import { atomicWrite, atomicWriteBatch } from '../../src/atomic';
 
+const mutableFs: typeof fs = require('fs');
+
 describe('atomic', () => {
   let tmpRoot: string;
 
@@ -11,6 +13,7 @@ describe('atomic', () => {
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
 
@@ -46,6 +49,28 @@ describe('atomic', () => {
       // No leftover .tmp-* files.
       const files = fs.readdirSync(tmpRoot);
       expect(files.every((f) => !f.startsWith('.tmp-'))).toBe(true);
+    });
+
+    it('writes every byte after partial writes and closes the flushed file before rename', () => {
+      const target = path.join(tmpRoot, 'partial.txt');
+      const content = Buffer.from('中文 data', 'utf8');
+      const writeSync = fs.writeSync;
+      const write = jest.spyOn(mutableFs, 'writeSync').mockImplementation((
+        (fd: number, bytes: Buffer, offset: number, length: number, position: number | null) =>
+          writeSync(fd, bytes, offset, Math.min(3, length), position)
+      ) as typeof fs.writeSync);
+      const flush = jest.spyOn(mutableFs, 'fsyncSync');
+      const close = jest.spyOn(mutableFs, 'closeSync');
+      const rename = jest.spyOn(mutableFs, 'renameSync');
+
+      atomicWrite(target, content);
+
+      expect(write).toHaveBeenCalledTimes(Math.ceil(content.length / 3));
+      expect(flush).toHaveBeenCalledTimes(1);
+      expect(write.mock.invocationCallOrder[write.mock.calls.length - 1]).toBeLessThan(flush.mock.invocationCallOrder[0]);
+      expect(flush.mock.invocationCallOrder[0]).toBeLessThan(close.mock.invocationCallOrder[0]);
+      expect(close.mock.invocationCallOrder[0]).toBeLessThan(rename.mock.invocationCallOrder[0]);
+      expect(fs.readFileSync(target)).toEqual(content);
     });
   });
 
@@ -90,6 +115,34 @@ describe('atomic', () => {
 
       // The first file should have been rolled back (deleted).
       expect(fs.existsSync(okPath)).toBe(false);
+    });
+
+    it('closes the failed descriptor and removes the entire staged batch on a flush error', () => {
+      const first = path.join(tmpRoot, 'first.txt');
+      const second = path.join(tmpRoot, 'second.txt');
+      fs.writeFileSync(first, 'old first', 'utf8');
+      fs.writeFileSync(second, 'old second', 'utf8');
+      const failure = new Error('fixture fsync failure');
+      const fsyncSync = fs.fsyncSync;
+      const flush = jest.spyOn(mutableFs, 'fsyncSync')
+        .mockImplementationOnce(fsyncSync)
+        .mockImplementationOnce(() => { throw failure; });
+      const close = jest.spyOn(mutableFs, 'closeSync');
+      const unlink = jest.spyOn(mutableFs, 'unlinkSync');
+      const rename = jest.spyOn(mutableFs, 'renameSync');
+
+      expect(() => atomicWriteBatch([{ path: first, content: Buffer.from('A') },
+        { path: second, content: Buffer.from('B') }])).toThrow(failure);
+
+      expect(flush).toHaveBeenCalledTimes(2);
+      expect(close).toHaveBeenNthCalledWith(2, flush.mock.calls[1][0]);
+      expect(flush.mock.invocationCallOrder[1]).toBeLessThan(close.mock.invocationCallOrder[1]);
+      expect(close.mock.invocationCallOrder[1]).toBeLessThan(unlink.mock.invocationCallOrder[0]);
+      expect(unlink).toHaveBeenCalledTimes(2);
+      expect(rename).not.toHaveBeenCalled();
+      expect(fs.readFileSync(first, 'utf8')).toBe('old first');
+      expect(fs.readFileSync(second, 'utf8')).toBe('old second');
+      expect(fs.readdirSync(tmpRoot).sort()).toEqual(['first.txt', 'second.txt']);
     });
   });
 });

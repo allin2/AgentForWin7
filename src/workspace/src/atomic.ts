@@ -10,30 +10,61 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
 
+function removeTemporaryFile(tmpPath: string): void {
+  try {
+    fs.unlinkSync(tmpPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT') {
+      process.emitWarning(`Temporary file cleanup failed (${code ?? 'UNKNOWN'})`, { code: 'A9_ATOMIC_TEMP_CLEANUP_FAILED' });
+    }
+  }
+}
+
+function writeTemporarySibling(filePath: string, content: Buffer, flush: boolean): string {
+  const tmpPath = path.join(path.dirname(filePath), `.tmp-${crypto.randomBytes(8).toString('hex')}`);
+  // An exclusive open failure does not confer ownership of this path.
+  const fd = fs.openSync(tmpPath, 'wx', 0o666);
+  let closed = false;
+  try {
+    try {
+      let offset = 0;
+      while (offset < content.length) {
+        const written = fs.writeSync(fd, content, offset, content.length - offset, null);
+        if (written === 0) throw new Error('Temporary file write made no progress');
+        offset += written;
+      }
+      if (flush) fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+      closed = true;
+    }
+  } catch (error) {
+    // NTFS may refuse unlink while a descriptor is still open.
+    if (closed) removeTemporaryFile(tmpPath);
+    throw error;
+  }
+  return tmpPath;
+}
+
 /**
  * Atomically replace (or create) `filePath` with `content`.
  *
- * 1. Write `content` to a temporary sibling file.
+ * 1. Write and flush a temporary sibling file, then close it.
  * 2. `fs.renameSync` over the target (atomic on POSIX & NTFS).
  * 3. On failure, clean up the temp file and re-throw.
  */
-export function atomicWrite(filePath: string, content: Buffer): void {
-  const dir = path.dirname(filePath);
-  const tmpPath = path.join(
-    dir,
-    `.tmp-${crypto.randomBytes(8).toString('hex')}`,
-  );
-
+export function atomicWrite(
+  filePath: string,
+  content: Buffer,
+  options: { flush?: boolean; verify?: (tmpPath: string) => void } = {},
+): void {
+  const tmpPath = writeTemporarySibling(filePath, content, options.flush !== false);
   try {
-    fs.writeFileSync(tmpPath, content);
+    options.verify?.(tmpPath);
     fs.renameSync(tmpPath, filePath);
   } catch (err) {
-    // Best-effort cleanup of the temp file.
-    try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-    } catch {
-      /* ignore cleanup errors */
-    }
+    removeTemporaryFile(tmpPath);
     throw err;
   }
 }
@@ -41,7 +72,7 @@ export function atomicWrite(filePath: string, content: Buffer): void {
 /**
  * Batch atomic write — all-or-nothing.
  *
- * Phase 1: write every content blob to its temp file.
+ * Phase 1: write and flush every content blob to its temp file.
  * Phase 2: rename each temp file to its final destination.
  *
  * If any rename fails:
@@ -52,45 +83,18 @@ export function atomicWrite(filePath: string, content: Buffer): void {
 export function atomicWriteBatch(
   items: Array<{ path: string; content: Buffer }>,
 ): void {
-  const dirs = new Set<string>();
   const tmpPaths: string[] = [];
-
-  // Phase 1 — write temp files.
-  for (const item of items) {
-    const dir = path.dirname(item.path);
-    dirs.add(dir);
-    const tmpPath = path.join(
-      dir,
-      `.tmp-${crypto.randomBytes(8).toString('hex')}`,
-    );
-    fs.writeFileSync(tmpPath, item.content);
-    tmpPaths.push(tmpPath);
-  }
-
-  // Phase 2 — rename (track which ones succeeded for rollback).
-  const renamed: Array<{ tmpPath: string; finalPath: string }> = [];
-
+  let renamed = 0;
   try {
-    for (let i = 0; i < items.length; i++) {
-      fs.renameSync(tmpPaths[i], items[i].path);
-      renamed.push({ tmpPath: tmpPaths[i], finalPath: items[i].path });
+    for (const item of items) {
+      tmpPaths.push(writeTemporarySibling(item.path, item.content, true));
+    }
+    for (; renamed < items.length; renamed++) {
+      fs.renameSync(tmpPaths[renamed], items[renamed].path);
     }
   } catch (err) {
-    // Rollback already-renamed files.
-    for (const r of renamed) {
-      try {
-        fs.unlinkSync(r.finalPath);
-      } catch {
-        /* best-effort */
-      }
-    }
-    // Clean up temp files that were not yet renamed.
-    for (const tmpPath of tmpPaths) {
-      try {
-        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-      } catch {
-        /* best-effort */
-      }
+    for (let index = 0; index < tmpPaths.length; index++) {
+      removeTemporaryFile(index < renamed ? items[index].path : tmpPaths[index]);
     }
     throw err;
   }

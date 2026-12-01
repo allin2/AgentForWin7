@@ -1045,11 +1045,42 @@ function createA9AgentRuntime(options) {
     }
   }
 
+  function writeConfigDocument(filePath, doc) {
+    const content = Buffer.from(`${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+    const temporary = `${filePath}.tmp-${crypto.randomBytes(8).toString('hex')}`;
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const fd = fs.openSync(temporary, 'wx', 0o600);
+    let closed = false;
+    try {
+      try {
+        let offset = 0;
+        while (offset < content.length) {
+          const written = fs.writeSync(fd, content, offset, content.length - offset, null);
+          if (written === 0) throw new Error('Configuration temporary write made no progress');
+          offset += written;
+        }
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+        closed = true;
+      }
+      fs.renameSync(temporary, filePath);
+    } catch (error) {
+      try {
+        if (closed) fs.unlinkSync(temporary);
+      } catch (cleanupError) {
+        const errno = cleanupError && typeof cleanupError.code === 'string' ? cleanupError.code : 'UNKNOWN';
+        if (errno !== 'ENOENT') {
+          const code = 'A9_CONFIG_TEMP_CLEANUP_FAILED';
+          process.emitWarning(`${code}: ${errno}`, { type: 'A9CleanupWarning', code });
+        }
+      }
+      throw error;
+    }
+  }
+
   function writePersistedProviderConfig(doc) {
-    const tmp = `${providerConfigPath}.tmp-${process.pid}-${Date.now()}`;
-    fs.mkdirSync(path.dirname(providerConfigPath), { recursive: true });
-    fs.writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
-    fs.renameSync(tmp, providerConfigPath);
+    writeConfigDocument(providerConfigPath, doc);
   }
 
   /** 加载已保存的秘密：DPAPI 优先；解密失败 fail-closed（保留诊断证据，不删除）。 */
@@ -1432,11 +1463,8 @@ function createA9AgentRuntime(options) {
   }
 
   function writeShellConfigDocument(doc) {
-    const temporary = `${shellConfigPath}.tmp-${process.pid}-${Date.now()}`;
     try {
-      fs.mkdirSync(path.dirname(shellConfigPath), { recursive: true });
-      fs.writeFileSync(temporary, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
-      fs.renameSync(temporary, shellConfigPath);
+      writeConfigDocument(shellConfigPath, doc);
     } catch (_error) {
       throw Object.assign(new Error('A9_SHELL_CONFIG_WRITE_FAILED: 未确认旧设置已安全替换；Shell 仍须重新设置'), {
         code: 'A9_SHELL_CONFIG_WRITE_FAILED',

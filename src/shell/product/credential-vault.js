@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const SCHEMA_VERSION = 1;
 const PROTECTION = 'electron-safe-storage-windows-dpapi-current-user';
@@ -13,9 +14,10 @@ const MAX_API_KEY_CHARS = 8192;
 /** 删除临时文件；失败时返回结构化诊断（仅错误码与操作名，不含内容）并发出带码 warning。 */
 function removeTemporaryFile(temporaryPath) {
   try {
-    if (fs.existsSync(temporaryPath)) fs.unlinkSync(temporaryPath);
+    fs.unlinkSync(temporaryPath);
     return null;
   } catch (error) {
+    if (error && error.code === 'ENOENT') return null;
     const failure = { code: 'A9_CREDENTIAL_TEMP_CLEANUP_FAILED', operation: 'credential.remove_temporary_file', errno: error && typeof error.code === 'string' ? error.code : 'UNKNOWN' };
     process.emitWarning(`${failure.code}: ${failure.errno}`, { type: 'A9CleanupWarning', code: failure.code });
     return failure;
@@ -72,18 +74,31 @@ function createDpapiCredentialVault(options) {
       protection: PROTECTION,
       ciphertext: encrypted.toString('base64'),
     };
-    const serialized = JSON.stringify(record, null, 2) + '\n';
-    if (Buffer.byteLength(serialized, 'utf8') > MAX_FILE_BYTES) {
+    const serialized = Buffer.from(JSON.stringify(record, null, 2) + '\n', 'utf8');
+    if (serialized.length > MAX_FILE_BYTES) {
       throw vaultError('CREDENTIAL_STORE_TOO_LARGE', '加密凭据文件超过大小上限。', '缩短凭据后重试。');
     }
     fs.mkdirSync(directory, { recursive: true });
-    const temporaryPath = path.join(directory, `${FILE_NAME}.${process.pid}.${Date.now()}.tmp`);
+    const temporaryPath = path.join(directory, `${FILE_NAME}.${crypto.randomBytes(8).toString('hex')}.tmp`);
+    let closed = false;
     try {
-      fs.writeFileSync(temporaryPath, serialized, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      const fd = fs.openSync(temporaryPath, 'wx', 0o600);
+      try {
+        let offset = 0;
+        while (offset < serialized.length) {
+          const written = fs.writeSync(fd, serialized, offset, serialized.length - offset, null);
+          if (written === 0) throw new Error('Credential temporary write made no progress');
+          offset += written;
+        }
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+        closed = true;
+      }
       fs.renameSync(temporaryPath, filePath);
     } catch (_error) {
       // 残留的只会是 DPAPI 密文临时文件；清理失败要让调用方和诊断看到，而不是丢弃。
-      const cleanupFailure = removeTemporaryFile(temporaryPath);
+      const cleanupFailure = closed ? removeTemporaryFile(temporaryPath) : null;
       throw Object.assign(
         vaultError('CREDENTIAL_STORE_WRITE_FAILED', '无法原子保存 DPAPI 密文。', '检查当前用户的 userData 写入权限后重试；本次凭据仍只在内存。'),
         cleanupFailure ? { cleanupFailure } : {},

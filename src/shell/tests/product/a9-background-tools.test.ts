@@ -7,6 +7,7 @@ import Database from 'better-sqlite3';
 import * as Core from '../../../core/src';
 import * as State from '../../../state/src/a9-persistence';
 import { BackgroundProcessManager } from '../../../runner/src/background-process-manager';
+import { createConfigMemoryFs } from './a9-config-memory-fs';
 
 function testPlatform(value: NodeJS.Platform) {
   const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
@@ -19,9 +20,7 @@ async function scenario(auditFailure = false, releaseFailure = false, options: {
   startFailure?: 'confirmed' | 'unknown'; terminalAuditFailure?: boolean; builtRunner?: boolean; commandCwd?: string; queuedPrompt?: string; recoveredQueueBlock?: boolean;
 } = {}) {
   const workspace = options.workspace ?? '/memory/workspace';
-  const disk = new Map<string, unknown>();
-  const memoryFs = { mkdirSync() {}, existsSync: (p: string) => disk.has(p), writeFileSync: (p: string, v: unknown) => disk.set(p, v),
-    readFileSync: (p: string) => disk.get(p), renameSync: (a: string, b: string) => { disk.set(b, disk.get(a)); disk.delete(a); } };
+  const memoryFs = createConfigMemoryFs();
   const file = path.resolve(__dirname, '../../product/a9-agent-runtime.js'), req = createRequire(file);
   const box: any = { module: { exports: {} }, exports: {}, require: (n: string) => n === 'fs' ? memoryFs : req(n), __dirname: path.dirname(file),
     Buffer, URL, process, AbortController, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate, console };

@@ -29,6 +29,7 @@ describe('A3.2 Windows DPAPI credential vault', () => {
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     fs.rmSync(userData, { recursive: true, force: true });
   });
 
@@ -56,6 +57,31 @@ describe('A3.2 Windows DPAPI credential vault', () => {
     vault.saveApiKey('second-key-value');
     expect(vault.loadApiKey()).toBe('second-key-value');
     expect(fs.readdirSync(path.join(userData, 'credentials')).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('flushes the exclusive 0600 file and reports cleanup failures without replacing the saved key', () => {
+    const vault = createDpapiCredentialVault({ safeStorage: fakeSafeStorage(), userDataPath: userData, platform: 'win32' });
+    vault.saveApiKey('first-key-value');
+    const mutableFs: typeof fs = require('fs');
+    const open = jest.spyOn(mutableFs, 'openSync');
+    const flush = jest.spyOn(mutableFs, 'fsyncSync').mockImplementationOnce(() => { throw new Error('fixture fsync failure'); });
+    const close = jest.spyOn(mutableFs, 'closeSync');
+    const unlink = jest.spyOn(mutableFs, 'unlinkSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('fixture cleanup failure'), { code: 'EACCES' });
+    });
+    const warning = jest.spyOn(process, 'emitWarning').mockImplementationOnce(() => {});
+
+    expect(captureError(() => vault.saveApiKey('second-key-value'))).toMatchObject({
+      code: 'CREDENTIAL_STORE_WRITE_FAILED',
+      cleanupFailure: { code: 'A9_CREDENTIAL_TEMP_CLEANUP_FAILED', errno: 'EACCES' },
+    });
+    expect(open).toHaveBeenCalledWith(expect.stringMatching(/\.[a-f0-9]{16}\.tmp$/), 'wx', 0o600);
+    expect(close).toHaveBeenCalledWith(flush.mock.calls[0][0]);
+    expect(flush.mock.invocationCallOrder[0]).toBeLessThan(close.mock.invocationCallOrder[0]);
+    expect(close.mock.invocationCallOrder[0]).toBeLessThan(unlink.mock.invocationCallOrder[0]);
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('A9_CREDENTIAL_TEMP_CLEANUP_FAILED'),
+      expect.objectContaining({ code: 'A9_CREDENTIAL_TEMP_CLEANUP_FAILED' }));
+    expect(vault.loadApiKey()).toBe('first-key-value');
   });
 
   it('fails closed without DPAPI and never creates a plaintext file', () => {

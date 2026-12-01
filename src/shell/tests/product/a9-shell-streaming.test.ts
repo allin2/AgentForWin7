@@ -6,13 +6,11 @@ import { createRequire } from 'module';
 import Database from 'better-sqlite3';
 import * as Core from '../../../core/src';
 import * as State from '../../../state/src/a9-persistence';
+import { createConfigMemoryFs } from './a9-config-memory-fs';
 
 describe('A9-30 real Runtime, SQLite and IPC streaming', () => {
   async function scenario(failedEvent?: string, failAll = false) {
-    const disk = new Map<string, unknown>();
-    const memoryFs = { mkdirSync() {}, existsSync: (p: string) => disk.has(p),
-      writeFileSync: (p: string, value: unknown) => disk.set(p, value), readFileSync: (p: string) => disk.get(p),
-      renameSync: (a: string, b: string) => { disk.set(b, disk.get(a)); disk.delete(a); } };
+    const memoryFs = createConfigMemoryFs();
     const file = path.resolve(__dirname, '../../product/a9-agent-runtime.js');
     const req = createRequire(file);
     const box: any = { module: { exports: {} }, exports: {}, require: (name: string) => name === 'fs' ? memoryFs : req(name),

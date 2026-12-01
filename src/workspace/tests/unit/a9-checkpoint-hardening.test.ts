@@ -12,7 +12,94 @@ describe('A9-08 checkpoint identity, drift and restart hardening', () => {
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('flushes the original snapshot, recovery manifest and target in order', async () => {
+    const target = path.join(root, '中文 文件.txt');
+    fs.writeFileSync(target, 'before', 'utf8');
+    const service = new A9WorkspaceService(root);
+    const checkpoints = service.getCheckpointManager();
+    const turnId = 'turn-flush';
+    checkpoints.startTurn(turnId);
+    await service.read('中文 文件.txt', { encoding: 'utf-8' });
+    const mutableFs: typeof fs = require('fs');
+    const open = fs.openSync;
+    const flush = fs.fsyncSync;
+    const rename = fs.renameSync;
+    const temporaryFiles = new Map<number, string>();
+    const operations: string[] = [];
+    jest.spyOn(mutableFs, 'openSync').mockImplementation((file, flags, mode) => {
+      const fd = open(file, flags, mode);
+      if (flags === 'wx') temporaryFiles.set(fd, String(file));
+      return fd;
+    });
+    jest.spyOn(mutableFs, 'fsyncSync').mockImplementation(fd => {
+      const container = path.dirname(temporaryFiles.get(fd)!);
+      const kind = container === fs.realpathSync(root) ? 'target'
+        : path.basename(container) === 'checkpoints' ? 'manifest' : 'snapshot';
+      operations.push(`fsync:${kind}`);
+      flush(fd);
+    });
+    jest.spyOn(mutableFs, 'renameSync').mockImplementation((from, to) => {
+      if (path.basename(String(to)) === path.basename(target)) operations.push('rename:target');
+      rename(from, to);
+    });
+
+    await service.write('中文 文件.txt', 'after', { turnId });
+
+    expect(operations).toEqual([
+      'fsync:snapshot', 'fsync:manifest', 'fsync:target', 'rename:target',
+      'fsync:snapshot', 'fsync:manifest',
+    ]);
+    expect(fs.readFileSync(target, 'utf8')).toBe('after');
+  });
+
+  it('keeps the durable manifest and target when the replacement manifest cannot be flushed', async () => {
+    const file = 'note.txt';
+    const target = path.join(root, file);
+    fs.writeFileSync(target, 'before', 'utf8');
+    const service = new A9WorkspaceService(root);
+    const checkpoints = service.getCheckpointManager();
+    const turnId = 'turn-failed-flush';
+    checkpoints.startTurn(turnId);
+    const manifests = path.join(checkpoints.getRecoveryRoot(), 'checkpoints');
+    const manifest = path.join(manifests, `${turnId}.json`);
+    const before = fs.readFileSync(manifest);
+    const mutableFs: typeof fs = require('fs');
+    const fsyncSync = fs.fsyncSync;
+    jest.spyOn(mutableFs, 'fsyncSync').mockImplementationOnce(fsyncSync)
+      .mockImplementationOnce(() => { throw new Error('fixture fsync failure'); });
+    await service.read(file, { encoding: 'utf-8' });
+
+    await expect(service.write(file, 'after', { turnId }))
+      .rejects.toThrow(/Checkpoint 清单写入失败.*fixture fsync failure/);
+    expect(fs.readdirSync(manifests)).toEqual([`${turnId}.json`]);
+    expect(fs.readFileSync(manifest)).toEqual(before);
+    expect(checkpoints.loadCheckpoint(turnId)!.changes).toEqual({});
+    expect(fs.readFileSync(target, 'utf8')).toBe('before');
+    await service.write(file, 'after', { turnId });
+    expect(fs.readFileSync(target, 'utf8')).toBe('after');
+  });
+
+  it('checks baseline snapshot bytes before rename without flushing each baseline file', () => {
+    const manager = new CheckpointManager(root);
+    const mutableFs: typeof fs = require('fs');
+    const flush = jest.spyOn(mutableFs, 'fsyncSync');
+    const read = fs.readFileSync;
+    const readback = jest.spyOn(mutableFs, 'readFileSync').mockImplementation(((
+      file: fs.PathOrFileDescriptor, options?: Parameters<typeof fs.readFileSync>[1],
+    ) => String(file).includes(`${path.sep}snapshots${path.sep}`) && path.basename(String(file)).startsWith('.tmp-')
+      ? Buffer.from('corrupt') : read(file, options)) as typeof fs.readFileSync);
+
+    expect(() => manager.saveToRecovery('baseline-turn', 'note.txt', Buffer.from('baseline')))
+      .toThrow('文件快照完整性校验失败');
+    readback.mockRestore();
+    const saved = manager.saveToRecovery('baseline-turn', 'note.txt', Buffer.from('baseline'));
+    expect(flush).not.toHaveBeenCalled();
+    expect(fs.readdirSync(path.dirname(saved))).toEqual(['baseline.bin']);
+    expect(fs.readFileSync(saved, 'utf8')).toBe('baseline');
   });
 
   it('uses collision-free snapshot identities for paths that share the old flattened name', () => {

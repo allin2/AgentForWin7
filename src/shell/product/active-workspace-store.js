@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const SCHEMA_VERSION = 1;
 const FILE_NAME = 'active-workspace.v1.json';
@@ -55,24 +56,39 @@ function createActiveWorkspaceStore(options) {
     }
 
     const record = { schemaVersion: SCHEMA_VERSION, workspacePath };
-    const serialized = `${JSON.stringify(record, null, 2)}\n`;
-    if (Buffer.byteLength(serialized, 'utf8') > MAX_FILE_BYTES) {
+    const serialized = Buffer.from(`${JSON.stringify(record, null, 2)}\n`, 'utf8');
+    if (serialized.length > MAX_FILE_BYTES) {
       throw storeError('A9_ACTIVE_WORKSPACE_STORE_TOO_LARGE', '活动工作区记录超过大小上限。');
     }
     fs.mkdirSync(dataRoot, { recursive: true });
-    const temporaryPath = path.join(dataRoot, `${FILE_NAME}.${process.pid}.${Date.now()}.tmp`);
+    const temporaryPath = path.join(dataRoot, `${FILE_NAME}.${crypto.randomBytes(8).toString('hex')}.tmp`);
+    let closed = false;
     try {
-      fs.writeFileSync(temporaryPath, serialized, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      const fd = fs.openSync(temporaryPath, 'wx', 0o600);
+      try {
+        let offset = 0;
+        while (offset < serialized.length) {
+          const written = fs.writeSync(fd, serialized, offset, serialized.length - offset, null);
+          if (written === 0) throw new Error('Active workspace temporary write made no progress');
+          offset += written;
+        }
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+        closed = true;
+      }
       fs.renameSync(temporaryPath, filePath);
     } catch (_error) {
       let cleanupFailure = null;
       try {
-        if (fs.existsSync(temporaryPath)) fs.unlinkSync(temporaryPath);
+        if (closed) fs.unlinkSync(temporaryPath);
       } catch (cleanupError) {
         // 残留临时文件不影响主错误，但必须可见：附在抛出的错误上并发出带码 warning。
-        cleanupFailure = { code: 'A9_ACTIVE_WORKSPACE_TEMP_CLEANUP_FAILED', operation: 'active_workspace.remove_temporary_file',
-          errno: cleanupError && typeof cleanupError.code === 'string' ? cleanupError.code : 'UNKNOWN' };
-        process.emitWarning(`${cleanupFailure.code}: ${cleanupFailure.errno}`, { type: 'A9CleanupWarning', code: cleanupFailure.code });
+        const errno = cleanupError && typeof cleanupError.code === 'string' ? cleanupError.code : 'UNKNOWN';
+        if (errno !== 'ENOENT') {
+          cleanupFailure = { code: 'A9_ACTIVE_WORKSPACE_TEMP_CLEANUP_FAILED', operation: 'active_workspace.remove_temporary_file', errno };
+          process.emitWarning(`${cleanupFailure.code}: ${errno}`, { type: 'A9CleanupWarning', code: cleanupFailure.code });
+        }
       }
       throw Object.assign(storeError('A9_ACTIVE_WORKSPACE_STORE_WRITE_FAILED', '无法原子保存活动工作区记录。'),
         cleanupFailure ? { cleanupFailure } : {});

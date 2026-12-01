@@ -11,6 +11,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
+import { atomicWrite } from './atomic';
 import { buildContentDiffPreview } from './diff';
 import { copyTreeAsync, forEachTreeFileAsync, hashDirectoryTreeAsync, removeTreeAsync } from './async-tree';
 import { captureAnchor, captureNearestAnchor, DirectoryAnchor, IoGuard, assertAnchor, identityChanged } from './directory-identity';
@@ -515,13 +516,16 @@ export class CheckpointManager {
     // A Turn-entry baseline is immutable. A later tool mutation in the same
     // Turn must not replace it with an already-modified intermediate state.
     if ((role === 'baseline' || role === 'original') && fs.existsSync(target)) return target;
-    const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
-    fs.writeFileSync(tmp, content);
-    if (this.hashBytes(fs.readFileSync(tmp)) !== this.hashBytes(content)) {
-      fs.unlinkSync(tmp);
-      throw new Error(`文件快照完整性校验失败: ${relPath}`);
-    }
-    fs.renameSync(tmp, target);
+    atomicWrite(target, content, {
+      // Turn-entry baselines can contain 2,000 files. Mutation snapshots
+      // must be flushed before a manifest can reference them.
+      flush: role !== 'baseline',
+      verify: (tmpPath) => {
+        if (this.hashBytes(fs.readFileSync(tmpPath)) !== this.hashBytes(content)) {
+          throw new Error(`文件快照完整性校验失败: ${relPath}`);
+        }
+      },
+    });
     return target;
   }
 
@@ -1190,20 +1194,16 @@ export class CheckpointManager {
     checkpoint.updatedAt = new Date().toISOString();
     this.ensureRecoveryDir(this.manifestsRoot);
     const target = this.manifestPath(checkpoint.turnId);
-    const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
     try {
       const serialized = `${JSON.stringify(checkpoint, null, 2)}\n`;
       // Secret checks happen at every caller-controlled path/content ingress.
       // Scanning the complete structural JSON here creates false positives for
       // short header values that happen to occur in schema labels or generated
       // recovery paths; no workspace file content is embedded in this JSON.
-      fs.writeFileSync(tmp, serialized, 'utf8');
-      fs.renameSync(tmp, target);
+      atomicWrite(target, Buffer.from(serialized, 'utf8'));
     } catch (err) {
       // 清单持久化失败必须暴露：撤销保证依赖磁盘事实，不能只在内存成立。
-      try {
-        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
-      } catch (_cleanupErr) { /* best effort */ }
+      if (this.checkpoints.get(checkpoint.turnId) === checkpoint) this.checkpoints.delete(checkpoint.turnId);
       throw new Error(`Checkpoint 清单写入失败 (${target}): ${err instanceof Error ? err.message : String(err)}`);
     }
   }
@@ -1223,8 +1223,8 @@ export class CheckpointManager {
         changes: Object.create(null),
         unrecoverable: Object.create(null),
       };
-      this.checkpoints.set(turnId, checkpoint);
       this.persist(checkpoint);
+      this.checkpoints.set(turnId, checkpoint);
     }
     if (!checkpoint.unrecoverable) checkpoint.unrecoverable = Object.create(null);
     return checkpoint;

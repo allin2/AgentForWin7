@@ -9,7 +9,10 @@ describe('A9 active workspace restart store', () => {
   let root: string;
 
   beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-active-workspace-')); });
-  afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+  afterEach(() => {
+    jest.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
 
   it('atomically persists and reloads a Chinese and space path without task state', () => {
     const workspaceRoot = path.join(root, '中文 空格项目');
@@ -43,6 +46,28 @@ describe('A9 active workspace restart store', () => {
 
     expect(() => store.load()).toThrow(expect.objectContaining({ code: 'A9_ACTIVE_WORKSPACE_STORE_CORRUPT' }));
     expect(fs.readFileSync(filePath)).toEqual(before);
+  });
+
+  it('flushes an exclusive 0600 pointer and cleans it after a failed flush', () => {
+    const dataRoot = path.join(root, 'data');
+    const store = createActiveWorkspaceStore({ dataRoot });
+    const first = path.join(root, 'first');
+    store.save(first);
+    const mutableFs: typeof fs = require('fs');
+    const open = jest.spyOn(mutableFs, 'openSync');
+    const flush = jest.spyOn(mutableFs, 'fsyncSync').mockImplementationOnce(() => { throw new Error('fixture fsync failure'); });
+    const close = jest.spyOn(mutableFs, 'closeSync');
+    const unlink = jest.spyOn(mutableFs, 'unlinkSync');
+
+    expect(() => store.save(path.join(root, 'second')))
+      .toThrow(expect.objectContaining({ code: 'A9_ACTIVE_WORKSPACE_STORE_WRITE_FAILED' }));
+    const [temporary] = open.mock.calls.find(([, flags]) => flags === 'wx')!;
+    expect(open).toHaveBeenCalledWith(temporary, 'wx', 0o600);
+    expect(unlink).toHaveBeenCalledWith(temporary);
+    const closeIndex = close.mock.invocationCallOrder.find(order => order > flush.mock.invocationCallOrder[0])!;
+    expect(closeIndex).toBeLessThan(unlink.mock.invocationCallOrder[0]);
+    expect(store.load().workspacePath).toBe(first);
+    expect(fs.readdirSync(dataRoot)).toEqual([FILE_NAME]);
   });
 
   it('does not bind the host when durable selection cannot be written', async () => {

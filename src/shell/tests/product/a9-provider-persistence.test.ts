@@ -153,6 +153,43 @@ describe('R4: provider config persistence and DPAPI integration', () => {
     });
   }
 
+  it.each([
+    ['a9-provider-config.v1.json', 'EIO'],
+    ['a9-shell-config.v1.json', 'A9_SHELL_CONFIG_WRITE_FAILED'],
+  ])('flushes %s with 0600 and preserves its prior bytes on failure', async (name, errorCode) => {
+    const runtime = makeRuntime();
+    const file = path.join(env.dataRoot, name);
+    const configure = (value: string) => name.includes('provider')
+      ? runtime.configureProvider({ baseUrl: 'https://example.test/v1', model: value, skipProbe: true })
+      : runtime.configureShell({ kind: 'automatic', envOverlay: { BUILD_MODE: value } });
+    const mutableFs: typeof fs = require('fs');
+    const open = jest.spyOn(mutableFs, 'openSync');
+    const flush = jest.spyOn(mutableFs, 'fsyncSync');
+    const close = jest.spyOn(mutableFs, 'closeSync');
+    const rename = jest.spyOn(mutableFs, 'renameSync');
+    const unlink = jest.spyOn(mutableFs, 'unlinkSync');
+    try {
+      await configure('first');
+      expect(open).toHaveBeenCalledWith(expect.stringMatching(/\.tmp-[a-f0-9]{16}$/), 'wx', 0o600);
+      expect(flush).toHaveBeenCalledTimes(1);
+      expect(rename).toHaveBeenCalledWith(expect.any(String), file);
+      expect(flush.mock.invocationCallOrder[0]).toBeLessThan(rename.mock.invocationCallOrder[0]);
+      const before = fs.readFileSync(file);
+
+      flush.mockImplementationOnce(() => { throw Object.assign(new Error('fixture fsync failure'), { code: 'EIO' }); });
+      await expect(configure('second')).rejects.toMatchObject({ code: errorCode });
+      expect(flush).toHaveBeenCalledTimes(2);
+      const failedCloseOrder = close.mock.invocationCallOrder.find(order => order > flush.mock.invocationCallOrder[1])!;
+      expect(failedCloseOrder).toBeLessThan(unlink.mock.invocationCallOrder[0]);
+      expect(rename).toHaveBeenCalledTimes(1);
+      expect(fs.readFileSync(file)).toEqual(before);
+      expect(fs.readdirSync(env.dataRoot).filter(entry => entry.startsWith(`${name}.tmp-`))).toEqual([]);
+    } finally {
+      jest.restoreAllMocks();
+      await runtime.shutdown();
+    }
+  });
+
   it.each([false, true])('A9-42 edit feedback reaches the model and UI projection safely (sensitive=%s)', async (sensitive) => {
     const requests: any[] = [];
     const fixture = await startRecordingModel(requests, { editFeedback: true });
