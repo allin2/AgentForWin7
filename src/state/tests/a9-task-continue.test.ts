@@ -46,7 +46,9 @@ it('recovers only applied turn supplements and binds them to the recovery revisi
   manager.upsertTurn('old', 'task', 'c', 'interrupted', { schemaVersion: 1, outcome: 'cancelled' });
   const saved = manager.getTaskRecovery('/workspace', 'c', 'task')!;
   manager.db.prepare("UPDATE a9_events SET created_at = '2000-01-01' WHERE event_type LIKE 'turn_steering_%'").run();
-  expect(manager.enforceRetention().purgedEvents).toBe(2);
+  expect(manager.enforceRetention()).toEqual({ purgedEvents: 0 });
+  // An installation may already be missing these audit events after old retention.
+  expect(manager.db.prepare("DELETE FROM a9_events WHERE event_type LIKE 'turn_steering_%'").run().changes).toBe(2);
   expect(manager.getTaskRecovery('/workspace', 'c', 'task')).toEqual(saved);
   expect(saved.appliedSteering).toEqual(['只检查已修改文件']);
 });

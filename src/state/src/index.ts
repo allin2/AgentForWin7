@@ -147,6 +147,8 @@ export {
   A9PersistenceManager,
 } from './a9-persistence';
 
+export type { A9StorageDiagnostics, A9StorageDiagnosticsOptions } from './a9-storage-diagnostics';
+
 export {
   CleanupDiagnostic,
   reportCleanupFailure,

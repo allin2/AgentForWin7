@@ -7,7 +7,7 @@
  * - 打开流程 fail-closed：未知 schema 拒绝覆盖；损坏库进入受限诊断模式；
  * - A8 白名单迁移（只读导入工作区与非敏感设置），迁移前备份；
  * - 重启只把活动任务标记为 interrupted，绝不自动重放模型/Shell/Git/审批；
- * - 日志默认保留 90 天并受空间上限约束；
+ * - 显式事件保留操作默认使用 90 天窗口，空间计量为只读诊断；
  * - 同一工作区单写锁（跨窗口/多实例）。
  */
 
@@ -16,6 +16,7 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import { SqliteDatabase } from './sqlite-event-ledger';
 import { reportCleanupFailure } from './cleanup-diagnostics';
+import { A9StorageDiagnostics, A9StorageDiagnosticsOptions, measureStorageDiagnostics } from './a9-storage-diagnostics';
 
 export const A9_SCHEMA_VERSION = 4 as const;
 export const A9_DEFAULT_RETENTION_DAYS = 90;
@@ -286,10 +287,15 @@ export class A9PersistenceManager {
   private constructor(
     readonly db: SqliteDatabase,
     private readonly databasePath: string,
+    private readonly dataRoot: string,
     private readonly retentionDays: number,
   ) {}
 
   getDiagnostics(): A9PersistenceDiagnostic[] { return this.diagnosticBuffer.snapshot(); }
+
+  getStorageDiagnostics(options: A9StorageDiagnosticsOptions): A9StorageDiagnostics {
+    return measureStorageDiagnostics(this.db, this.databasePath, this.dataRoot, options);
+  }
 
   addDiagnostic(diagnostic: A9PersistenceDiagnostic): void { this.diagnosticBuffer.add(diagnostic); }
 
@@ -548,7 +554,10 @@ export class A9PersistenceManager {
       }
     }
 
-    const manager = new A9PersistenceManager(db, options.databasePath, options.retentionDays ?? A9_DEFAULT_RETENTION_DAYS);
+    const manager = new A9PersistenceManager(
+      db, options.databasePath === ':memory:' ? options.databasePath : path.resolve(options.databasePath),
+      path.resolve(options.dataRoot), options.retentionDays ?? A9_DEFAULT_RETENTION_DAYS,
+    );
     let importedA8Workspaces = 0;
     try {
       const initializeSchema = db.transaction(() => {
@@ -3969,18 +3978,48 @@ export class A9PersistenceManager {
   }
 
   /**
-   * 保留策略：删除超过保留期的已结束事件；活动 checkpoint 与审批不删。
+   * 显式保留操作：只删除过期且未被任务、Turn、审批或恢复事实引用的事件。
    */
-  enforceRetention(now: Date = new Date()): { purgedEvents: number } {
+  enforceRetention(now: Date = new Date(), options?: { maxEvents?: number }): { purgedEvents: number } {
+    const maxEvents = options?.maxEvents;
+    if (maxEvents !== undefined && (!Number.isSafeInteger(maxEvents) || maxEvents < 0)) {
+      throw a9PersistenceError('A9_RETENTION_LIMIT_INVALID', 'maxEvents must be a non-negative safe integer');
+    }
     const cutoff = new Date(now.getTime() - this.retentionDays * 24 * 60 * 60 * 1000).toISOString();
-    // ADR-0343: ownership and disposition tool records of a handle that still has a
-    // managed fact row are the evidence that settles or authorizes that fact. They
-    // stay while the row exists; every other expired event is purged as before.
-    const info = this.db.prepare(`DELETE FROM a9_events WHERE created_at < ? AND NOT (
+    if (maxEvents === 0) return { purgedEvents: 0 };
+    // ADR-0343: retain ownership/disposition tool evidence while the handle row exists.
+    // Schema 4 has no checkpoint status. A saved row still backs recovery, even after its Turn ends.
+    // Initial conversation requests can bind directly to a task before any Turn exists.
+    const eligible = `created_at < ? AND NOT (
       kind = 'tool' AND event_type IN ('managed_process_ownership', 'managed_process_disposition')
       AND EXISTS (SELECT 1 FROM a9_managed_processes m WHERE m.handle_id =
         CASE WHEN json_valid(a9_events.payload_json) THEN CASE WHEN json_type(a9_events.payload_json, '$.handleId') = 'text'
-          THEN json_extract(a9_events.payload_json, '$.handleId') END END))`).run(cutoff);
+          THEN json_extract(a9_events.payload_json, '$.handleId') END END))
+      AND NOT EXISTS (
+        SELECT 1 FROM a9_turns t
+        LEFT JOIN a9_tasks k ON k.task_id = t.task_id AND k.session_id = t.session_id
+        WHERE t.turn_id = a9_events.turn_id AND t.session_id = a9_events.session_id
+          AND (t.status NOT IN ('completed','completed_with_warnings','blocked','failed','cancelled')
+            OR k.status NOT IN ('completed','failed','cancelled'))
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM a9_tasks k
+        WHERE k.session_id = a9_events.session_id AND k.status NOT IN ('completed','failed','cancelled')
+          AND k.task_id = ${safeJsonExtract('a9_events.payload_json', '$.taskId')}
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM a9_approvals a
+        WHERE a.session_id = a9_events.session_id AND a.turn_id IS a9_events.turn_id AND a.decision = 'pending'
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM a9_checkpoints c
+        WHERE c.turn_id = a9_events.turn_id AND c.session_id = a9_events.session_id
+      )`;
+    const info = maxEvents === undefined
+      ? this.db.prepare(`DELETE FROM a9_events WHERE ${eligible}`).run(cutoff)
+      : this.db.prepare(`DELETE FROM a9_events WHERE id IN (
+          SELECT id FROM a9_events WHERE ${eligible} ORDER BY id ASC LIMIT ?
+        )`).run(cutoff, maxEvents);
     return { purgedEvents: Number(info.changes ?? 0) };
   }
 

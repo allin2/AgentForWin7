@@ -775,6 +775,10 @@ it('retention keeps evidence of existing managed facts and purges ordinary expir
       pidProbe: { pid: current.pid, status: 'absent', checkedAt: new Date().toISOString() } };
     const disposition = p.dismissRecoveredManagedProcess(input);
     p.db.prepare("DELETE FROM a9_managed_processes WHERE handle_id = 'gone'").run();
+    p.upsertTurn('turn', 'task', 'c', 'completed');
+    p.upsertTask('task', 'c', 'completed');
+    p.upsertTurn('turn-d', 'task-d', 'c', 'completed');
+    p.upsertTask('task-d', 'c', 'completed');
     const before = p.countEvents();
     expect(before).toBe(7);
     // owned, intent, released (h); owned (d); disposition (d) stay. 'gone' and the request purge.
