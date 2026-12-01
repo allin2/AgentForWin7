@@ -69,6 +69,84 @@ function writeRandomTree(root: string, caseIndex: number): number {
 // fixture writes alone approach Jest's 5 s default. Counts and assertions stay.
 const LARGE_FIXTURE_TIMEOUT_MS = 60_000;
 
+// Strict call-to-rejection budget of the A9-64 contract.
+const CANCEL_BUDGET_MS = 200;
+
+/**
+ * Cancels `run` after it has issued the real readdir of `root`, and times call -> rejection.
+ * The stopwatch stops in the catch itself: Jest's rejects/toThrow read error.stack before handing
+ * control back, and the first read resolves source maps. That tooling cost is not product latency.
+ */
+async function expectCanceledDuringScan(root: string, options: {
+  message: string;
+  run: (signal: AbortSignal) => Promise<unknown>;
+  scheduleAbort: (abort: () => void) => void;
+  abortPhases: Array<'readdir' | 'traversal'>;
+}): Promise<void> {
+  const controller = new AbortController();
+  const originalReaddir = fs.promises.readdir;
+  let readdirStart: number | undefined;
+  let readdirEnd: number | undefined;
+  let abortedAt: number | undefined;
+  let abortPhase: 'readdir' | 'traversal' | undefined;
+  let rejectedAt: number | undefined;
+  let failure: any;
+  const abort = () => {
+    abortPhase = readdirEnd === undefined ? 'readdir' : 'traversal';
+    abortedAt = Date.now();
+    controller.abort();
+  };
+  // Transparent: the arguments, the disk enumeration and its result or error are the real ones.
+  const readdir = jest.spyOn(fs.promises, 'readdir').mockImplementation(async (directory: any, readdirOptions?: any) => {
+    if (String(directory) !== root || readdirStart !== undefined) {
+      return originalReaddir.call(fs.promises, directory, readdirOptions as any);
+    }
+    readdirStart = Date.now();
+    const enumeration = originalReaddir.call(fs.promises, directory, readdirOptions as any);
+    options.scheduleAbort(abort);
+    try {
+      return await enumeration;
+    } finally {
+      readdirEnd = Date.now();
+    }
+  });
+  const started = Date.now();
+  try {
+    await options.run(controller.signal);
+  } catch (error) {
+    rejectedAt = Date.now();
+    failure = error;
+  } finally {
+    readdir.mockRestore();
+  }
+
+  // Outside the stopwatch from here on; only this report may read error.stack.
+  const report = (reason: string): Error => {
+    const span = (from: number | undefined, to: number | undefined) =>
+      from === undefined || to === undefined ? 'not reached' : `${to - from} ms`;
+    const frame = String(failure?.stack ?? '').split('\n').find(line => /^\s*at /.test(line));
+    return new Error([
+      `A9-64 cancellation: ${reason}`,
+      `  start→reject: ${span(started, rejectedAt)}`,
+      `  start→abort: ${span(started, abortedAt)} (phase: ${abortPhase ?? 'not reached'})`,
+      `  start→readdirStart: ${span(started, readdirStart)}`,
+      `  start→readdirEnd: ${span(started, readdirEnd)}`,
+      `  abort→reject: ${span(abortedAt, rejectedAt)}`,
+      `  first stack frame: ${frame?.trim() ?? 'not available'}`,
+    ].join('\n'));
+  };
+  if (rejectedAt === undefined) throw report('the operation completed instead of being canceled');
+  expect(failure).toBeInstanceOf(Error);
+  expect(failure.message).toBe(options.message);
+  if (readdirStart === undefined) throw report('the real readdir was never entered');
+  if (abortPhase === undefined || !options.abortPhases.includes(abortPhase)) {
+    throw report(`abort must land in ${options.abortPhases.join(' or ')}`);
+  }
+  if (rejectedAt - started >= CANCEL_BUDGET_MS) {
+    throw report(`start→reject must stay below ${CANCEL_BUDGET_MS} ms`);
+  }
+}
+
 describe('A9-64 responsive list/search', () => {
   let tempDir: string;
 
@@ -285,12 +363,13 @@ describe('A9-64 responsive list/search', () => {
   it('cancels list while a large directory is being scanned', async () => {
     for (let i = 0; i < 10000; i += 1) fs.writeFileSync(path.join(tempDir, `f-${i}.txt`), '');
     const service = new A9WorkspaceService(tempDir);
-    const controller = new AbortController();
-    const started = Date.now();
-    const pending = (service as any).list('', { maxEntries: 10000, signal: controller.signal });
-    setTimeout(() => controller.abort(), 0);
-    await expect(pending).rejects.toThrow('目录读取已取消');
-    expect(Date.now() - started).toBeLessThan(200);
+    await expectCanceledDuringScan(service.workspaceRoot, {
+      message: '目录读取已取消',
+      run: signal => service.list('', { maxEntries: 10000, signal }),
+      // The check phase precedes the next poll, so this fires before readdir can complete.
+      scheduleAbort: abort => { setImmediate(abort); },
+      abortPhases: ['readdir'],
+    });
   }, LARGE_FIXTURE_TIMEOUT_MS);
 
   it('uses operation-specific cancellation text for repeated list and search cancellations', async () => {
@@ -428,12 +507,14 @@ describe('A9-64 responsive list/search', () => {
     expect(limited.truncated).toBe(true);
     expect(limited.truncationReasons).toEqual(['matches']);
     for (let i = 0; i < 10000; i += 1) fs.writeFileSync(path.join(tempDir, `scan-${i}.txt`), '');
-    const controller = new AbortController();
-    const started = Date.now();
-    const pending = (service as any).search('never', { signal: controller.signal, maxMatches: 200 });
-    setTimeout(() => controller.abort(), 10);
-    await expect(pending).rejects.toThrow('搜索已被用户取消');
-    expect(Date.now() - started).toBeLessThan(200);
+    await expectCanceledDuringScan(service.workspaceRoot, {
+      message: '搜索已被用户取消',
+      run: signal => service.search('never', { signal, maxMatches: 200 }),
+      // Still 10 ms, now counted from the real readdir: a fast disk is canceled at the cooperative
+      // yield of the per-file traversal, a slow disk while readdir is still in flight.
+      scheduleAbort: abort => { setTimeout(abort, 10); },
+      abortPhases: ['readdir', 'traversal'],
+    });
   }, LARGE_FIXTURE_TIMEOUT_MS);
 
   it('throws a stable error when the search root cannot be read', async () => {
