@@ -11,12 +11,18 @@ A9-79 第二批办公准备（WPS、内网 IMAP 与离线页面）由负责人�
 范围包括 `scripts/win7-dev/a9-79/` 下的独立 WPS/IMAP 探针、离线 HTML/MHTML 提取模块、开发机检查与本地提交，不改 `src/` 产品代码；第 2 节拟定决策按选项 A 暂保留为任务书内部草案，待 Win7 WPS 与内网 IMAP 实机探测有结果后再定编号。
 经负责人确认，经 `integration/a9-79-staging` 合入私有 `staging/main` 并登记索引。Win7 SP1 x64 实机、企业内网邮箱连接、外部/动态 CSS 可见性、正式门 A/B 与公开发布均为 `NOT_PERFORMED`。
 
+架构治理选项甲收尾批次（负责人 2026-12-01 UTC 批准，协调者转达）为 `APPROVED_FOR_IMPLEMENTATION`。
+实际分支 `fix/gov-option-a`，基线 `91bd84ed…`（`main`）。交付 3 个可独立回退的本地提交：两处既有测试固定时限（`d272c0b5…`）、`D-02` TrustedShell 截断预览（`51bb77ef…`）、`P-02` 17 边界只读对照表与台账订正（纯文档）。
+行为边界：测试提交不改产品代码，不放宽断言。`D-02` 只改 `trusted-shell-runner.ts` 及其契约测试，保持退出码、原始日志、原始字节计数、流式 helper、后台进程与协议，不新增 ADR。对照表与台账不改安全或产品实现。
+验证覆盖 runner、shell 回归，两个测试文件在 4 核忙载下各 20 次，契约测试 50 次，以及最终 HEAD 的 `docs:check`、`verify:tools`、`build` 与 `test:local`。失败先定位再重试。
+仅授权本地提交。合入 `main`、推送、托管 CI、Win10/Win7 实机、正式门 A/B 与发布不在范围内。外部独立复审为 `NOT_PERFORMED`。详情见[统一台账 §10](../plans/ARCHITECTURE_GOVERNANCE_LEDGER.md#10-选项甲收尾批次测试固定时限d-02p-02-对照表与台账订正)。
+
 架构治理 R4 收尾修复根据负责人 `/goal` 与 GPT-6.2 Sol Max 核查发现登记为 `APPROVED_FOR_IMPLEMENTATION`。
 实际分支 `gov/arch-governance-r4-claude`（自 `gov/arch-governance-r4-closeout` 的 `bf61eafb…` 派生），基线 `272049c6…`（`staging/main`），最新代码为 `bc02e2ad…`，其后只有纯文档提交。
 已先后修复第一轮复审 `5f01f76b…` 的 P2-1～P2-5、第二轮复审 `c9b0de0f…` 的 4 项 P2、第三轮复审 `00c75887…` 的 P2-1～P2-6，以及 Claude 自验发现的 4 项条件导出偏差。
 范围为修复 R1 在托管 Windows CI 暴露的 `a9-office-kernel.test.ts` 跨平台测试假设、补齐 `module_graph.mjs` 目录大小写、AST 透明包装/`module.require`/`String.raw`、`package.json` `exports`/`main`/`types`、多段 `node_modules` 跳转与 `@win7-agent/*` 工作区别名检查、清理 `ci.yml` 过时注释及 R2/R3 遗留的 J5 句柄关闭与 `a9-66` 搜索夹具时序定位。不改产品代码与行为、权限、协议或锁文件。
 验证覆盖 `docs:check`、`verify:tools`、`build`、`test:local` 与 `a9-package`，由 Claude Opus 5.5（`xhigh`）在开发机自验闭环；全量 `verify:release` 最近一次 `PASS` 绑定 `7488ad3a…`，其后代码为 `NOT_PERFORMED`。第四轮外部独立复审按负责人指令取消，为 `NOT_PERFORMED`。
-仅授权本地提交，合入 `main`、推送 `staging/main` 与重跑托管 Windows CI 待负责人批准。详情见[统一台账 §9](../plans/ARCHITECTURE_GOVERNANCE_LEDGER.md#9-r4-收尾修复跨平台测试依赖守卫与夹具时序)。
+R4 已按负责人批准随 `91bd84ed…` 合入 `main` 并推送 `staging/main`，托管 CI #46560752891 为 3/3 `PASS`。详情见[统一台账 §9](../plans/ARCHITECTURE_GOVERNANCE_LEDGER.md#9-r4-收尾修复跨平台测试依赖守卫与夹具时序)。
 
 架构治理 R3 根据负责人本轮 `/goal` 指令登记为 `APPROVED_FOR_IMPLEMENTATION`。
 执行分支为 `gov/arch-governance-r3`。起点为本地 R2 提交 `c0cf4652…`。
@@ -40,7 +46,7 @@ Workspace 改动需构建、日常回归和受影响 Shell 定向回归。发布
 不改产品行为、Schema IPC、SQLite Schema、对外错误码、权限与安全语义、依赖与技术栈；超出范围的事项只写入台账的待决策提案。
 必要验证为受影响模块构建与日常回归、新增约束的反例测试和 `npm run docs:check`。台账见 [架构治理统一台账](../plans/ARCHITECTURE_GOVERNANCE_LEDGER.md)。
 仅授权本地提交。第一轮至第九轮独立复审记录保留。按负责人决定（2026-11-30 UTC，协调者转达）取消第十轮外部独立复审，记为 `NOT_PERFORMED`，由单独的 Claude 按 `/goal` 完成开发机自验与收尾。
-R1 已停批收口，不启动 B5；已按负责人批准与 `staging/main`（A9-78）一并合入 `main`（`P-01`、`P-02`、`G-10` 暂未实施）。Win7 实机、正式门 A/B 与公开发布不在范围内。
+R1 已停批收口，不启动 B5；已按负责人批准与 `staging/main`（A9-78）一并合入 `main`（`P-01`、`P-02`、`G-10` 在 R1 未实施，后续处置见台账 §4 与 §10）。Win7 实机、正式门 A/B 与公开发布不在范围内。
 
 本轮 A9-76 Alpha.11 正式验收与发布 为 `APPROVED_FOR_IMPLEMENTATION`。负责人明确选择正式验收。
 实际分支 `release/a9-alpha11`（保留在 Staging 隔离 Alpha.11 候选构建，`4a523ac5…` 起不含 A9-77；工具与守卫修复已并入 `main`），发布基线 `f2ee0f7a…`。范围为版本打包、同包全阶段 Win7 预演、双干净构建、冻结、独立审核、正式门 A/B 和同字节发布。

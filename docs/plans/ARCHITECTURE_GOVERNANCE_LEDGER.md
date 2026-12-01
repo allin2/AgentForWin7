@@ -31,6 +31,7 @@ R1 四批位于 `gov/arch-governance-r1`（`db530d72…`）。第一轮复审修
 该轮确认第八轮 P2-1～P2-3 为 `CLOSED`；7 项 P2 均属 S1（词法器），已在 fix9 按负责人选定的路线 A 修复：删除手写词法器，改用仓库已锁定的 TypeScript AST。
 按负责人决定（2026-11-30 UTC，协调者转达）取消第十轮外部独立复审，记为 `NOT_PERFORMED`，由单独的 Claude 按 `/goal` 完成开发机自验与收尾。
 开发机自验不等于独立复审。第一轮至第九轮的独立复审记录保留，合并 `main` 与推送仍由负责人决定。
+本段为 R1 的历史记录。R1～R4 已合入 `main`，当前基线为 `91bd84ed…`，见 §9.3 第 1 条。后续按选项甲执行的修复、对照表与订正见 §10。
 
 行号约定：§1、§2、§4 中 `文件:行` 若未另注，均指基线 `0dea4bbc` 的位置，即问题发现时的证据。
 当前分支已改动的位置另注“当前”。各批次改动后的现状以 §3 为准。
@@ -54,21 +55,22 @@ R1 四批位于 `gov/arch-governance-r1`（`db530d72…`）。第一轮复审修
 
 ## 2. 统一任务台账
 
-状态取值：`DONE`、`IN_PROGRESS`、`BLOCKED_DECISION`、`DEFERRED`。
+状态取值：`DONE`、`IN_PROGRESS`、`BLOCKED_DECISION`、`DEFERRED`、`CLOSED`。`CLOSED` 表示负责人裁定不做。
+G-02、G-06、G-10、G-11 的状态按 2026-12-01 选项甲更新，依据见 §4 与 §10；其余行保留 R1 原文。
 
 | ID | 问题与证据 | 影响范围 | 预期收益 | 成本与风险 | 验收条件 | 状态 | 阻塞或说明 |
 |---|---|---|---|---|---|---|---|
 | G-01 | Office 宿主内核六处复制：身份形状规则、canonical JSON、深冻结、五字段文件身份、常规文件/目标缺失检查、描述符复核哈希。证据：`src/workspace/src/a9-office-{archive,batch,mail,report,skills,template}.ts` 各自的 `validateIdentity`/`identityKey`/`fileStat`/`absent`/`canonicalJson`/`freeze`，以及 archive/batch 两份 `hashFile` | workspace 包 6 个 Office 服务；经 `A9WorkspaceService` 被 core 工具与 shell 组合根调用 | 每条规则只有一个实现；身份规则或 TOCTOU 哈希序列只改一处 | 低：纯内部函数，错误码保持各模块字面量；计划哈希依赖 canonical JSON 字节，实现逐字保留 | 6 模块错误码不变；canonical JSON 字节不变；内核契约测试含变异反例；workspace 与 shell 回归通过 | `DONE` | 批次 B2；第一轮复审 F3、F4 已于 fix1 修复；第二至八轮复审无本批发现；第九轮复审 `NOT_PERFORMED` |
-| G-02 | Office 相对路径规则分歧：保留内部临时前缀集合不一致。archive 输出拒绝 `archive/batch/transfer/tpl/rep/mail/skl`；mail 拒绝前 6 项；report 拒绝前 5 项；template 拒绝前 4 项；batch 只按 `excluded()` 拒绝 `.git`/`.agent_recovery`/`~$`/隔离区；skills 不接受调用方路径。证据：各文件 `relativeName`/`relativeDir`，逐模块行号见 §4 P-01 表 | Office 工具的输出路径校验（模型可见拒绝码） | 一处维护保留前缀与 Windows 保留名规则 | 统一会让当前允许的路径被拒绝，属于行为变更 | 负责人裁定统一的保留前缀集合后再实施 | `BLOCKED_DECISION` | 见 §4 P-01 与疑似缺陷 D-01 |
+| G-02 | Office 相对路径规则分歧：保留内部临时前缀集合不一致。archive 输出拒绝 `archive/batch/transfer/tpl/rep/mail/skl`；mail 拒绝前 6 项；report 拒绝前 5 项；template 拒绝前 4 项；batch 只按 `excluded()` 拒绝 `.git`/`.agent_recovery`/`~$`/隔离区；skills 不接受调用方路径。证据：各文件 `relativeName`/`relativeDir`，逐模块行号见 §4 P-01 表 | Office 工具的输出路径校验（模型可见拒绝码） | 一处维护保留前缀与 Windows 保留名规则 | 统一会让当前允许的路径被拒绝，属于行为变更 | 负责人裁定统一的保留前缀集合后再实施 | `DEFERRED` | 负责人裁定只收紧输出路径，随下次修改 Office 宿主实施，需新增 1 条 ADR。见 §4 P-01、D-01 与 §10.4 |
 | G-03 | 模块依赖图无自动约束：构建闭包手工声明，测试新增兄弟 `dist` 导入时 `--module X` 定向运行会加载未重建的旧产物；包内产品源码新增兄弟导入也无检查 | `scripts/verify_integration.mjs`、7 个包的测试与源码 | 依赖方向可执行；定向测试不再静默使用旧 `dist` | 低：只读扫描，当前违规 0；存量反向测试依赖建立基线 | 新守卫进入每次 build/test；反例测试证明能拦截新增违规 | `DONE` | 批次 B3；第一轮复审 F1、F2 已于 fix1 修复；第二轮复审 S1（P1）、S2、S3（P2）已于 fix2 修复；第三轮复审 T1、T2（P2，S1 残留）已于 fix3 修复；第四轮复审 P2-1～P2-5（S1 残留）已于 fix4 修复；第五轮复审 P2-1～P2-4（S1 残留）与类静态块差异已于 fix5 修复；第六轮复审 P2-1～P2-3（S1 残留，含 fix5 回退）已于 fix6 修复；第七轮复审 P2-1（S1 残留）与 1 项边缘残留已于 fix7 修复；第八轮复审 P2-1～P2-3（S1 残留）已于 fix8 修复；第九轮复审 P2-1～P2-7（S1 残留，含 fix8 回退）已于 fix9 改用 TypeScript AST 修复，S1 的手写词法器已删除；第十轮外部独立复审按负责人决定取消（`NOT_PERFORMED`） |
 | G-04 | 组合根的兄弟模块定位逻辑三处复制（`../../X`、`../X` 两级候选），错误文本各异。证据：`src/shell/product/main.js:254`、`desktop-host.js:20`、`a9-agent-runtime.js:38` | Shell 主进程启动、A8 宿主、A9 运行时 | 打包布局知识一处维护 | 低；新增 product 文件会波及历史完整性清单，因此只能复用现有文件 | 三处加载路径与错误文本不变；Shell 回归通过 | `DONE` | 批次 B4；第一至八轮复审无本批发现；第九轮复审 `NOT_PERFORMED` |
 | G-05 | 活动对话读取规则两处复制。证据：`src/shell/product/a9-product-ipc.js:91`、`a9-workspace-registry.js:10` | IPC 范围校验、工作区注册表 | 活动对话判定一处维护 | 低 | IPC 与注册表回归通过 | `DONE` | 批次 B4；第一至八轮复审无本批发现；第九轮复审 `NOT_PERFORMED` |
-| G-06 | 凭据脱敏实现分散：gateway `security/index.ts`、runner `trusted-shell-runner.ts:1081`、state `audit.ts`、workspace `review-staging.ts:1079`、shell `a9-agent-runtime.js:851` 等 | 安全边界：日志、审计、持久化前扫描 | 脱敏规则单一来源 | 高：属于安全语义；各处输入类型与覆盖范围不同 | 负责人与安全文档确认统一口径后另立任务 | `BLOCKED_DECISION` | 见 §4 P-02；本轮不改 |
+| G-06 | 凭据脱敏实现分散：实际 17 处脱敏、拦截或过滤边界，位置见[对照表](CREDENTIAL_REDACTION_BOUNDARY_MATRIX.md) | 安全边界：日志、审计、持久化前扫描 | 脱敏规则单一来源 | 高：属于安全语义；各处输入类型与覆盖范围不同 | 负责人与安全文档确认统一口径后另立任务 | `DEFERRED` | 只读对照表已完成。不合并实现，3 类缺口按触发条件逐点立项。见 §4 P-02 |
 | G-07 | 产品源码（`src/<包>/src/**` 与 `src/shell/product/**`，含 renderer）中，除 Office 内核外另有 11 份排序键 JSON 实现。行号在基线 `0dea4bbc` 与当前分支一致，另注者除外。同名 `canonicalJson` 7 份：core `approval-binding.ts:34`、`context-manager.ts:220`；state `store.ts:293`、`a8-persistence.ts:1041`（键排序在同文件 `sortJson`，`:1045`）；workspace `review-staging.ts:228`；runner `approval.ts:176`；shell `desktop-host.js` 基线 `:1840`、当前 `:1837`（B4 在其上方净删 3 行）。不同名 4 份：core `a9-agent-loop.ts:411` `canonicalizeArgsJson`；core `loop-control.ts:119` `canonicalize`（序列化入口 `stableSerialize`，`:115`）；workspace `trusted-write.ts:475` `stableJson`；renderer `conversation-projector.js:198` `stableJson`。Office 宿主在基线另有 4 份 `canonicalJson`（mail `:59`、report `:50`、skills `:108`、template `:57`），B2 已合并为 `a9-office-kernel.ts:20` `officeCanonicalJson`，属 G-01。核对方法：对两个提交的全部 `.ts/.tsx/.mts/.cts/.js/.cjs/.mjs` 文件（排除 `node_modules`、`dist`）做 TypeScript AST 扫描。扫描找出 30 行以内（含匿名函数与回调）、同时含 `Object.keys/entries(…)…sort(` 键排序与 `JSON.stringify` 或自递归的函数，再逐项人工确认，并以同名与同义函数名 grep 复核。产品源码命中数：基线 15、当前 12。不纳入的命中数（基线与当前相同，fix3 在 `0dea4bbc` 与 `f0963edc` 上用同一扫描复核）：测试 `src/*/tests/**` 4，即具名 `canonical`（`src/shell/tests/product/a9-06-driver-entry.cjs:120`）与 3 个匿名测试回调（fix2 记为 3，有误）；工具与发布脚本 `scripts/**` 17，含 `scripts/mvp_acceptance/win7_coordinator/{core,lease}.mjs`；历史候选发布物 `release/**` 26，其中逐版本报告 `a9-win7-*-report.cjs` 23；历史证据 `docs/reports/**` 2；原型 `spikes/**` 1，即 `spikes/02-terminal-containment/acceptance/runner/runner-win7-harness.js:25-31` `sortValue`，同文件 `:33` 的 `canonicalJson` 是不含 `Object.keys` 的 1 行包装，不单独计数（fix2 记为 2，有误）。这些命中含只做键集合比较的校验函数，未逐项定性。`a9-agent-runtime.js:1730` 对句柄数组排序后序列化，不是键排序，不计入 | 审批绑定、工具参数绑定摘要、Runner 审批、Review 暂存、持久化与事件哈希、循环控制、可信写入、Renderer 投影 | 统一可减少哈希口径歧义 | 中高：`undefined`、数组、非有限数值与键排序（`localeCompare` 与默认排序）处理不同，合并会改变已持久化哈希 | 先逐一建立字节级对照，再决定是否合并 | `DEFERRED` | 语义不同，不属于无理由重复；第二轮复审 S4 指出漏列与行号，已于 fix2 订正；第三轮复审 T3 指出 `spikes/**` 口径，已于 fix3 订正 |
 | G-08 | `diceSimilarity` 两份（`readonly.ts:516`、`replace.ts:128`） | 文件名纠错建议、替换锚点提示 | — | — | — | `DEFERRED` | `bigrams` 归一化不同（replace 做 trim+小写），属于不同策略，保留 |
 | G-09 | 下层测试反向依赖组合根：state 测试 4 个文件 require `shell/product`，gateway 测试 1 个文件 require `shell/product/a9-agent-runtime` | state、gateway 测试与 shell 组合根 | 下层包可独立验证 | 中：需把纯函数（历史检索、持久化上下文）下沉到 state | B3 以基线冻结存量并阻止新增；下沉另立批次 | `DEFERRED` | 存量基线见 `scripts/lib/module_graph.mjs`，fix1 起精确到 5 条（源文件, 目标）边 |
-| G-10 | 发布完整性清单逐版本列出 product 文件名（约 20 份 `a9-package-integrity-w*.cjs`） | 打包与历史候选复核 | 新增 product 文件无需改历史清单 | 高：历史候选合同不得改写 | 负责人决定新版本清单的生成方式 | `DEFERRED` | 历史合同冻结；本轮避免新增 product 文件 |
-| G-11 | 巨型文件：`a9-workbench.js` 7643 行、`a9-agent-runtime.js` 5120 行、`a9-persistence.ts` 4943 行 | Renderer、A9 运行时、State | 降低理解与并行修改冲突 | 高：Phase C C1 拆分进行中，多分支并行修改 | 与 Phase C 所有者协调后按职责拆分 | `DEFERRED` | 共享区域，需指定所有者 |
+| G-10 | 发布完整性清单逐版本列出 product 文件名（21 份 `a9-package-integrity*.cjs`，另 1 份 `a9-batch2-package-integrity.cjs`） | 打包与历史候选复核 | 原记录：新增 product 文件无需改历史清单 | 高：历史候选合同不得改写 | 负责人裁定 | `CLOSED` | 原前提不成立：清单只列必含文件并逐项检查存在，新增 product 文件不违反历史清单。不做，见 §4 G-10 |
+| G-11 | 巨型文件：`a9-workbench.js` 7699 行、`a9-agent-runtime.js` 5219 行、`a9-persistence.ts` 4941 行（`91bd84ed…`）。基线 `0dea4bbc…` 为 7643、5120、4943 行 | Renderer、A9 运行时、State | 降低理解与并行修改冲突 | 高：分别承载 UI 状态、运行时闭包状态与 SQLite Schema 4 | 指定所有者后按职责拆分 | `DEFERRED` | Phase C C1 批次 3 已完成，拆出 6 个文件：`a9-card-renderers.js` 与 `a9-runtime-{office,model-failure,redaction,persisted-context,unavailable}.js`。State 未拆。触发条件见 §10.4 |
 | G-12 | 7 包构建模块清单在多处重复：基线 `verify_integration.mjs:27`（当前已迁至 `scripts/lib/module_graph.mjs`）、`build-a9-product-v3.mjs:33`（`RUNTIME_MODULES`）与 `:692`（打包复制的 6 包列表）。`context_project.mjs:105` 的 `MODULE_PROFILES` 不是该清单：它是上下文投影的主题分类表，共 8 键，含非包的 `office`，其 `shell` 指 TrustedShell 主题，不随包增删同步，不纳入本项 | 构建、打包 | 模块增删一处维护 | 打包工具改动需 `verify:release` 与发布合同复核 | B3 先让 verify 入口与守卫共用一份图；打包工具另行处理 | `DEFERRED` | 打包工具属发布路径；打包与上下文脚本 R1 未改，行号基线与当前一致 |
 | G-13 | core 内 4 份相同的 `sha256(string)`（`context-compactor.ts`、`context-manager.ts`、`tool-observation.ts`、`working-memory.ts`） | core | 很小 | 低 | — | `DEFERRED` | 收益不足以单独成批 |
 | G-14 | `a9-office-template.ts` 中 `SAFE_TAG_RE`、`EMPTY_SHA256` 未使用；标签校验实际在 Worker `office-template-core.js:24` 执行 | workspace | 删除死代码 | 低 | `tsc --noUnusedLocals` 无该两项 | `DEFERRED` | 与 B2 目标无关，留作后续小清理 |
@@ -896,25 +898,61 @@ fix9 顺序验证（开发机 Linux，Node 20.17.0，绑定提交 `4304bbc64a648
 - 现状比较：保持现状时，各模块各自维护前缀，新增模块易漏项。统一为全集时，按上表各自新增拒绝，属于模型可见的行为变更。
   transfer 不在六个宿主内，其路径规则只拒绝 `.git`、`.agent_recovery`（`a9-office-transfer.ts:83`），统一时是否纳入另行裁定。
 - 建议：以 archive 的 7 项全集为准，抽取到 `a9-office-kernel.ts`，各模块显式调用。需负责人确认这是可接受的拒绝范围扩大。
+- 输入输出共用（2026-12-01 补充，开发机，`91bd84ed…`）：mail、report、template 的路径规则由输入与输出共用，archive 的前缀规则只用于输出，batch 由 `output` 参数区分。
+
+| 模块 | 规则 | 输入调用 | 输出调用 |
+|---|---|---|---|
+| archive | `a9-office-archive.ts:110-125` | `:364`、`:505`，不启用前缀规则 | `:341` |
+| mail | `a9-office-mail.ts:79-91` | `:320`，Mock 来源文件 | `:657`，目标目录 |
+| report | `a9-office-report.ts:70-81` | `:587` 模板、`:657` 图片 | `:549` |
+| template | `a9-office-template.ts:77-89` | `:582`、`:615`、`:651`、`:1128`、`:1156` | `:494`、`:522`、`:556` |
+| batch | `a9-office-batch.ts:50-54` | `:117`，`output` 为假时不查排除项 | `:117`，`output` 为真 |
+
+- 影响：若在共用函数中直接换成 7 项全集，mail、report、template 会拒绝读取已有的 `.a9-*` 输入文件。
+- 负责人裁定（2026-12-01，选项甲）：只收紧输出路径，输入路径与 transfer 不变。不单独开批，触发条件见 §10.4。
 
 ### P-02 凭据脱敏口径统一（对应 G-06）
 
 - 现状比较：保持现状时，各边界独立维护脱敏模式。统一时，需要定义共享模式表和各边界的输入形态。
 - 建议：先产出一张逐边界对照表（模式、输入类型、截断、测试），再决定是否建立 state 或 core 拥有的共享模式表。本轮不改实现。
+- 结果（2026-12-01，选项甲 B）：[17 边界对照表](CREDENTIAL_REDACTION_BOUNDARY_MATRIX.md)已完成。替换、拒绝、过滤三种动作不同，不建立统一实现。
+- 已登记 3 类缺口：Gateway `#11` 驼峰字段名漏匹配且命中首个模式即返回；State `#14` 区分大小写；Runtime `#1` 缺 UTF-16LE 的 base64。前两类没有产品输出通道，第三类的真实泄漏路径为 `UNKNOWN`。
+- 另登记 10 项附加观察与 2 处未编号的同类实现。其中 O-01（原始日志残缺密钥）、O-03、O-04 仅直接路径，O-02（内存预览）产品可达。均为既有行为，本轮不修改，待负责人逐点裁决。
 
 ### D-01 疑似缺陷：Office 输出可落入其他模块的内部临时前缀
 
 - 现象：template 路径可使用 `.a9-rep-x/`、`.a9-mail-x/`、`.a9-skl-x/` 段；report 可使用 `.a9-mail-x/`、`.a9-skl-x/` 段；mail 可使用 `.a9-skl-x/` 段。
   batch 输出可使用任一 `.a9-<x>-` 段，包括自身的 `.a9-batch-`。逐模块前缀集合见 P-01 表。
-- 影响：这些目录名与其他 Office 模块的临时文件前缀相同，可能被后续清理或扫描逻辑误认。实际影响 `UNKNOWN`，未构造端到端反例。
-- 处置：不在本轮修改；随 P-01 裁定。
+- 影响：这些目录名与其他 Office 模块的临时文件前缀相同，可能被后续清理或扫描逻辑误认。R1 记为 `UNKNOWN`，未构造端到端反例。
+- 实测（2026-12-01，开发机，`51bb77ef…`，`src/workspace` 与 `91bd84ed…` 无差异）：
+  1. batch 计划接受 `.a9-mail-x/a.txt` 与 `.a9-batch-x.txt`。
+  2. archive 计划以 `excluded_temp` 排除 `.a9-mail-x` 整个目录与 `.a9-rep-报告.docx`（规则在 `a9-office-archive.ts:104`）。后果是归档漏文件，漏项列入 `excluded`。
+  3. 文件仍在磁盘。全仓检索未发现按该前缀删除或清扫文件的代码，D-01 不造成文件删除。
+  4. archive 输出拒绝 `.a9-skl-x/out.zip`，返回 `ARCHIVE_PATH_INVALID`。
+- 处置：不在本轮修改；随 P-01 按输出路径收紧。
 
 ### D-02 既有不稳定用例：TrustedShell 截断预览
 
 - 现象：`src/runner/tests/trusted-shell-runner-contract.test.ts` 的 “writes bounded raw logs and preserves exit code despite preview truncation” 在并发负载下返回只有首行的预览，且不含 `[Output truncated` 标记。
 - 证据：B2 日常回归中失败 1 次；无负载隔离复跑 5/5 通过；runner 源码在本分支未改。
   fix4 顺序验证中 `test:local` 再次失败 1 次；runner 单独复跑 5 次中 4 次通过、1 次同现象失败（开发机负载均值约 1.5～2.3）。隔离复跑也会失败，故不稳定性不限于并发负载。
-- 处置：不在本轮修改。建议另立任务检查预览截断与流结束的时序，不放宽断言。
+- 处置（R1）：不在本轮修改。建议另立任务检查预览截断与流结束的时序，不放宽断言。
+- 根因（R2，见 §7.4）：`executeDirect` 按接收块取舍，累计超过 `maxOutputBytes * 4` 时整块丢弃；截断标记只看保留下来的文本。
+- 可达性（2026-12-01，`91bd84ed…`）：
+  1. 打包产品不经过该路径。打包配置强制 `requireRunnerHelper`（`main.js:1157`），helper 固定协议 3（`a9-agent-runtime.js:1581`），非 Win32 时在 `trusted-shell-runner.ts:324` fail-closed。
+  2. 打包产品走 `executeStreamingHelper`，按剩余字节保留前缀，不调用 `truncateOutput`。
+  3. `run_command` 不传 `maxOutputBytes`，直接路径使用默认 65536。受影响的是未打包的开发运行与日常测试门。
+- 处置（2026-12-01，选项甲 A-2）：已在 `51bb77ef…` 修复，状态 `DONE`。行为、验证与残留见 §10.2。
+
+### G-10 关闭说明：新版本完整性清单
+
+- 负责人裁定（2026-12-01，选项甲）：不做，关闭。沿用“历史冻结、新版本渲染”的现有做法。
+- 订正一：历史清单 `REQUIRED_FILES` 是必含项，逐项检查存在（如 `a9-package-integrity-w42.cjs:280`）。新增 product 文件不违反清单；改名或删除必含文件才会违反。
+- 订正二：实际为 21 份 `a9-package-integrity*.cjs`，另有 1 份 `a9-batch2-package-integrity.cjs`。R1 写作“约 20 份”。
+- 反证：C1 拆出的 6 个 product 文件在 `release/win7-product-v3` 与 `scripts/release` 中的引用为 0。
+- 新版本策略已存在：Alpha.4～Alpha.10 从 batch2 模板渲染（`build-a9-product-v3.mjs:1105-1132`），Alpha.11 直接使用 batch2 脚本（`:51`）。
+  batch2 只列 8 个必含 product 文件（`a9-batch2-package-integrity.cjs:49-50`），再按 manifest 双向核对全部文件的数量、大小与 SHA-256（`:100-121`）。
+- 保留约束：不改名、不删除历史清单中的必含文件；历史候选合同不改写。
 
 ## 5. 验证限制
 
@@ -1022,6 +1060,7 @@ Shell 收件箱和提醒运行时套件加载本次 State 编译产物，2 套/3
 
 保留现状的代价是预览受流分块影响，回归偶发失败。可选修复是按剩余字节保留接收块的前缀，并统一由预览截断流程给出提示。
 修复提案覆盖单块、分块、stdout/stderr、UTF-8 边界、原始日志、退出码和取消回收。需单独确认可见输出变更及验证范围。
+后续：负责人已批准修复，实施与验证见 §10.2。
 
 
 ### 7.5 停批与待办
@@ -1168,7 +1207,7 @@ Win10、Win7 实机、真实 Electron 启动、托管 CI 与正式门 A/B 为 `N
    - **未执行范围明细（逐项均为 `NOT_PERFORMED`）**：
      - 全量 `npm run verify:release`（`bf61eafb` 与 `bc02e2ad`）。
      - `--daily` 排除项 `a9-19-baseline-yield`、`a9-batch2-contract` 中的慢检查与 Linux 大小写敏感用例（`bf61eafb` 与 `bc02e2ad`；前两项最近一次 `PASS` 见第 3 条）。
-     - GitHub 托管 Windows Server 2022 CI 对当前本地修复的重新运行（未合入 `main`，未推送 `staging/main`）。
+     - GitHub 托管 Windows Server 2022 CI 对当前本地修复的重新运行（该提交时未合入 `main`，未推送 `staging/main`；后续结果见 §9.3 第 1 条）。
      - Windows 10 目标机验收。
      - Windows 7 SP1 x64 实机验收。
      - Electron 22 真实启动与桌面 UI/GUI 验收。
@@ -1177,8 +1216,77 @@ Win10、Win7 实机、真实 Electron 启动、托管 CI 与正式门 A/B 为 `N
 
 ### 9.3 停批与待负责人决策
 
-R4 收尾修复由执行代理在开发机自验闭环。R1、R2、R3 交付与 R4 修复集中在 `gov/arch-governance-r4-claude` 链上，不再启动新的泛治理批次。第四轮外部独立复审为 `NOT_PERFORMED`。由负责人决策：
-1. 是否将 `gov/arch-governance-r4-claude` 合入 `main` 并推送 `staging/main`（同步纳入 R2、R3 与 A9-79），并重跑 GitHub Actions 验证 Windows 作业。合入、推送与托管 CI 重跑当前均为 `NOT_PERFORMED`。
-2. 合入前是否在 `bc02e2ad` 上补跑全量 `npm run verify:release`。
-3. 是否另立任务处理 2 处既有测试的固定时限：`src/runner/tests/background-process-manager.test.ts:239`（固定等待 100 毫秒）与 `src/shell/tests/product/a9-office-service.test.ts`（Jest 默认 5000 毫秒时限）。建议前者改为按条件等待，后者先分段计时定位；均不放宽断言。
-4. 既定待决策行为事项 `P-01`/`D-01`（Office 保留前缀）、`P-02`（凭据脱敏统一）、`D-02`（Runner 截断预览合同）与 `G-10`（未来版本完整性清单方式）继续保持未改，待负责人分别裁决；`A9-79` 探针接入默认 CI 作为后续单独改进保留。
+R4 收尾修复由执行代理在开发机自验闭环。R1、R2、R3 交付与 R4 修复集中在 `gov/arch-governance-r4-claude` 链上，不再启动新的泛治理批次。第四轮外部独立复审为 `NOT_PERFORMED`。
+以下 4 条原为待负责人决策事项，处置更新于 2026-12-01 UTC：
+1. 合入与推送：已完成。`91bd84ed57e89ead6efe4e530496718222cdeee4`（含 R1～R4、A9-79 与 `a9-64` 取消断言夹具修复）已合入 `main` 并推送 `staging/main`。
+   托管 CI [#46560752891](https://github.com/allin2/win7-coding-agent-staging/actions/runs/46560752891) 绑定该提交，3/3 作业 `PASS`：Ubuntu（文档与工具检查）、macOS（日常测试）、Windows Server 2022（runner、workspace、git-adapter）。托管 CI 不等于 Win10 验收机或 Win7 实机证据。
+2. 全量 `npm run verify:release`：合入前未补跑，仍为 `NOT_PERFORMED`。最近一次全量 `PASS` 绑定 `7488ad3a`。
+3. 2 处既有测试的固定时限：已按选项甲 A-1 在 `d272c0b5…` 处理，见 §10.1。原记录：`src/runner/tests/background-process-manager.test.ts:239`（固定等待 100 毫秒）与 `src/shell/tests/product/a9-office-service.test.ts`（Jest 默认 5000 毫秒时限）。建议前者改为按条件等待，后者先分段计时定位；均不放宽断言。
+4. 行为事项已由负责人按选项甲裁决：`D-02` 修复（§10.2）；`P-02` 先出只读对照表（§10.3）；`G-10` 关闭（§4）；`P-01`/`D-01`、`A9-79` 探针接入默认 CI 与 `G-11` 登记触发条件（§10.4）。
+
+## 10. 选项甲收尾批次（测试固定时限、D-02、P-02 对照表与台账订正）
+
+基线为 `91bd84ed57e89ead6efe4e530496718222cdeee4`（`main`），执行分支 `fix/gov-option-a`。执行代理为 Claude Opus 5.5（`xhigh`）。
+依据为负责人 2026-12-01 UTC 批准的选项甲，由协调者转达。范围登记见[任务索引](../tasks/README.md#当前工作与待批准任务)。
+共 3 个可独立回退的本地提交。前两个改测试与 Runner 直接路径，第三个只改文档。
+全部结论的证据层级为开发机（Linux，Node 20.17.0）。Win10、Win7 实机、Electron 22 真实启动与正式门 A/B 为 `NOT_PERFORMED`。外部独立复审为 `NOT_PERFORMED`，执行代理自验不等于独立复审。
+
+### 10.1 A-1 两处测试固定时限（`d272c0b52dcaddf560f29d19c66a67cc4326eb5e`，只改 2 个测试文件）
+
+- `src/runner/tests/background-process-manager.test.ts`：原 `:221`（150 毫秒）与 `:236`（100 毫秒）改为 5 秒期限的条件轮询，累积两个流的增量。每次轮询都断言不含密钥，比较前去掉换行，跨行拆开的密钥也会命中。
+- 同文件另有 4 个用例的 5 处固定等待（350、600、900、450、550 毫秒）同因失败：只改原定两处时，4 核忙载下 20 次有 5 次失败，均落在这些用例。为满足“整文件 20 次 0 失败”，按同一方式一并修改。环形缓冲用例改由测试触发新日志行，先观察到丢行再产生新行。
+- `src/shell/tests/product/a9-office-service.test.ts`：文件时限 30 秒，单例预算 25 秒。每项用局部变量持有 service 并在 `try/finally` 关闭，删除共享 `services` 与 `afterEach` 的批量关闭。失败或超时输出 `OFFICE_TEST_PHASES`，含启动、终止、关闭三段耗时。产品 50 毫秒超时断言保留。
+- 反例（产品变异，恢复后通过）：后台管理器 5 处变异（取消待定保留、绕过脱敏、下标游标、退出状态、环形上限）均使夹具失败。Office 用例的断言失败与挂死两种红路径均输出三段耗时，挂死后其余用例不受影响。
+- 覆盖限度：stdout 与 stderr 共用游标的变异在入库脚本下不稳定命中，改动前的用例也不命中。把 stderr 行延后 200 毫秒的临时变体能命中，未入库。
+
+| 检查（绑定 `d272c0b5…`） | 结果 |
+|---|---|
+| `npm run test:local -- --module runner --module shell` | 退出 `0`。runner 13 套件 / 300 通过；shell 111 套件 / 2337 通过 + 12 跳过 |
+| 4 个满载进程下 `background-process-manager.test.ts` 连续 20 次 | 20/20 通过，每次 58 项，单次 16.1～27.6 秒 |
+| 4 个满载进程下 `a9-office-service.test.ts` 连续 20 次 | 20/20 通过，每次 5 项，单次 13.7～20.0 秒 |
+
+- 残留：`a9-office-service` 历史首败的触发原因仍为 `UNKNOWN`。本次满载没有复现，新增耗时输出用于下次定位。
+
+### 10.2 A-2 D-02 截断预览（`51bb77efafe985b4d437f0d59a049ec68196e378`）
+
+只改 `src/runner/src/trusted-shell-runner.ts` 与 `src/runner/tests/trusted-shell-runner-contract.test.ts`。不新增 ADR。
+
+- 捕获：`executeDirect` 两个回调改用 `BoundedPreviewCapture`，精确保留 `maxOutputBytes * 4` 字节前缀，外加脱敏重叠区。首个字节被丢弃后不再追加，预览只取决于字节内容，与管道分块无关。
+- 切点：捕获切点不切断 UTF-8、GBK（GB18030）与 UTF-16LE 字符，避免严格解码失败后整体回退；可见切点不切断 UTF-8 字符。
+- 标记：丢弃事实传入 `truncateOutput`，有字节被丢弃时必定输出 `[Output truncated`。
+- 脱敏：有字节被丢弃时，替换后按最长可匹配形态（base64 的 3 倍，即逐字节百分号转义）丢弃文本尾部。只照搬重叠区不够：大量密钥被替换后文本缩短，捕获末尾的残缺密钥会进入可见范围。
+- 不变：退出码、原始日志、`rawStdoutBytes`/`rawStderrBytes`、`executeStreamingHelper`、后台进程与协议。
+- 可见变化：直接路径的空预览或单行预览改为有界前缀加标记。共用 `truncateOutput` 的 helper v2 路径只有一处变化：可见切点不再留下半个字符的替换符。
+- 代价：输出几乎全是密钥且上限很小时，尾部丢弃会让预览为空，只剩截断标记。
+
+新增 26 项回归（契约文件由 45 项增至 71 项）。25 项用可控分块的假子进程，覆盖单块、分块、stderr、UTF-8/GBK/UTF-16LE 切点、密钥跨切点的 4 种形态与取消。1 项用真实 POSIX 进程验证取消。
+同一组用例在 `d272c0b5…` 的产品代码上失败 23 项。15 处产品变异（重叠区、尾部长度、字符对齐、丢弃标记、整块丢弃、累计计数）均使用例失败。
+
+| 检查（绑定 `51bb77ef…`） | 结果 |
+|---|---|
+| `npm run test:local -- --module runner` | 退出 `0`。13 套件 / 326 通过 |
+| `trusted-shell-runner-contract.test.ts` 连续 50 次 | 50/50 通过，每次 71 项，共 399 秒 |
+| `npm run test:local`（7 模块，`--daily`）第 1 次 | `FAIL`，退出 `1`，454 秒。6/7 模块通过。`workspace` 734 通过 / 1 失败 / 2 跳过 |
+| `npm run test:local`（7 模块，`--daily`）第 2 次 | `PASS`，退出 `0`，355 秒。274 套件，5559 通过 / 0 失败 / 14 跳过：gateway 24 套件 / 363，workspace 43 / 735 + 2 跳过，state 33 / 692，core 44 / 1000，runner 13 / 326，git-adapter 6 / 106，shell 111 / 2337 + 12 跳过 |
+
+- 第 1 次失败落在 `src/workspace/tests/unit/a9-64-search-list-responsive.test.ts:208`（list 根目录替换用例），实际错误为 `目录不存在`，期望 `DIRECTORY_READ_FAILED`。`src/workspace` 自 `91bd84ed…` 起无差异。
+- 机理已复现：用例在主线程连续执行 `rename` 与 `symlink`，线程池中的 `fs.promises.stat` 落在两者之间时得到 `ENOENT`，`list` 按 `a9-workspace-service.ts:676` 返回不带代码的错误。占满线程池并拉长间隔后 3/3 复现同一错误文本；空载原样定向 10/10 通过。当次是否由该窗口触发没有直接记录。
+- 产品在两种情况下都拒绝返回数据。该测试文件不在本批授权内，未修改，列入 §10.4。
+
+### 10.3 B P-02 对照表与台账订正（本提交，纯文档）
+
+- 新增[凭据脱敏边界对照表](CREDENTIAL_REDACTION_BOUNDARY_MATRIX.md)，并在[方案索引](README.md)登记。对照表列出 17 处边界、23 个共用文本向量、16 个字段名与 3 类缺口。
+- 订正本台账：G-10 关闭，G-02、G-06、G-11 更新，P-01、P-02、D-01、D-02 补充实测，§9.3 更新。
+- `git diff 51bb77ef..HEAD -- . ':!docs/'` 为空。代码验证结果绑定 `51bb77ef…`。本提交落盘后，执行代理在最终 HEAD 顺序实跑严格 UTF-8/无 BOM/LF 检查、`docs:check`、`verify:tools`、`build`、`test:local` 与 `git diff --check`，结果写入交付报告。
+
+### 10.4 触发条件与待办
+
+| 组 | 事项 | 触发条件 | 落地范围与最少验证 |
+|---|---|---|---|
+| C | `P-01`/`D-01` | 下一次修改 Office 宿主模块（archive、batch、mail、report、template） | 只收紧输出路径：在 `a9-office-kernel.ts` 放 1 个保留前缀判定，由输出路径调用；输入路径与 transfer 不变。新增 1 条 ADR。`npm run test:local -- --module workspace --module shell`，加 5 个模块的输出拒绝与输入仍可读反例 |
+| C | `A9-79` 探针接入默认 CI | 下一次修改 `scripts/win7-dev/a9-79/` | 在 `scripts/verify_project.mjs:25` 的 `tools` 组追加 1 条 `node --test`，只含 3 个 `.test.cjs`；不含 `.ps1`，不改 `ci.yml`。前提是 PATH 有 `openssl`。`npm run verify:tools` |
+| D | `G-11` 巨型文件 | 负责人指定单一所有者，且不在 Alpha.11 正式验收期间 | 每批只抽 1 个无闭包状态的纯函数簇。`node src/shell/scripts/check-product-js.js` 与 `npm run test:local -- --module shell --module state`；产品代码移动后随下一候选做 Win7 实机复验 |
+| B 后续 | `P-02` 的 3 类缺口与附加观察 | 见[对照表 §7](CREDENTIAL_REDACTION_BOUNDARY_MATRIX.md#7-后续处理规则) | 逐点立项，附共用向量的正例与反例 |
+| 新增 | `a9-64` 根目录替换用例的竞态 | 负责人批准，或再次在日常门失败 | 只改夹具：等 `list` 完成首次 `stat` 后再替换目录，使两次系统调用之间不再有窗口。接受两种拒绝错误属于放宽断言，须另行批准。不改产品错误码 |
+
+未执行范围（均为 `NOT_PERFORMED`）：外部独立复审；全量 `npm run verify:release`；`--daily` 排除项（`a9-19-baseline-yield`、`a9-batch2-contract` 慢检查与 Linux 大小写敏感用例）；`fix/gov-option-a` 的托管 CI、合入与推送；Windows Server、Win10 验收机、Win7 SP1 x64 实机；Electron 22 真实启动；正式门 A/B 与公开发布。

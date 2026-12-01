@@ -13,7 +13,8 @@ Accepted ADR 正文不得改写。下表“当前处置”为 2026-09-24 整理�
 
 | 文件 | 文档自述状态 | 当前处置 |
 |---|---|---|
-| [ARCHITECTURE_GOVERNANCE_LEDGER.md](ARCHITECTURE_GOVERNANCE_LEDGER.md) | `DRAFT_READY_FOR_REVIEW` | 架构治理 R1 统一台账：全局概览、候选任务、批次记录与待决策提案；不构成实现授权 |
+| [ARCHITECTURE_GOVERNANCE_LEDGER.md](ARCHITECTURE_GOVERNANCE_LEDGER.md) | `DRAFT_READY_FOR_REVIEW` | 架构治理 R1～R4 与选项甲收尾批次的统一台账：全局概览、候选任务、批次记录与待决策提案；不构成实现授权 |
+| [CREDENTIAL_REDACTION_BOUNDARY_MATRIX.md](CREDENTIAL_REDACTION_BOUNDARY_MATRIX.md) | 只读对照表（2026-12-01） | 台账 P-02/G-06 的 17 处脱敏、拦截、过滤边界：位置、动作、覆盖、可达性、共用测试向量与 3 类缺口；不改实现，不构成实现授权 |
 | [PROJECT_ENGINEERING_OPTIMIZATION_PLAN.md](PROJECT_ENGINEERING_OPTIMIZATION_PLAN.md) | `IMPLEMENTATION_IN_PROGRESS` | 检查与报告试点实施见 ENGINEERING_01；产品整合基线另定，空间删除未授权 |
 | [A9_ALPHA2_DELIVERY_SEQUENCE.md](A9_ALPHA2_DELIVERY_SEQUENCE.md) | 顺序与历史裁决 | 2026-10-01 追加第一批/W42 收尾及第二批候选编号说明；§6 为 2026-10-11 新窗口实施交接：准确 A9-31 基线、A9-32 本地范围、第二批整合与 Win7/Alpha 2 后续门；不构成实现授权，不生成任何 PASS |
 | [A9_BATCH_2_ACCEPTANCE_COVERAGE.md](A9_BATCH_2_ACCEPTANCE_COVERAGE.md) | `DRAFT_PLANNING_ONLY` | 第二批候选与 Alpha 2 需求覆盖台账；不生成任何 PASS |
