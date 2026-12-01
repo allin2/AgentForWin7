@@ -12,7 +12,7 @@
 
 ## 当前交付、进行中的工作与授权
 
-- [刷盘、保留计量与 Electron 门禁](#刷盘顺序保留计量与-electron-门禁) 已在本地实施。等待 Claude Opus 5.5（`high`）独立复核。
+- 刷盘、保留计量与 Electron 门禁的 R2 独立复核为 `NOT_PERFORMED`。待复核的代码提交为 `9fca7e50…`。 [验证计数与独立复核记录](#刷盘顺序保留计量与-electron-门禁)
 
 - [A9-79 第二批办公准备](tasks/A9_79_WPS_AND_INTRANET_MAIL_BATCH2.md) 分支 `dev/a9-79-wps-mail-probes`（`a6d132eb…`）已通过第 4 轮独立只读复审（`P0=0`、`P1=0`、`P2=0`）与 arm64 开发机验证（Node `v22.23.1` 与 Electron `22.3.27` / Node `16.17.1` 各 22/22 `PASS`），并经 `integration/a9-79-staging` 合入私有 `staging/main`，未修改 `src/` 产品代码；第 2 节拟定决策按选项 A 保留在任务书内部草案。Windows PowerShell 5.1、Win7 SP1 x64 真实 WPS、D-013 原生清理、企业内网 IMAP、外部/动态 CSS 可见性、正式门 A/B 与公开推送均为 `NOT_PERFORMED` / `NOT_VERIFIED`。
 
@@ -48,18 +48,27 @@
 
 ### 刷盘顺序、保留计量与 Electron 门禁
 
+修复提交 `9fca7e50…` 在 Linux x64 开发机的五项验证均为 `PASS`。
+两种写后清单 `EPERM` 回归均验证了续写、恢复三个文件和重启加载。
+关闭失败回归覆盖 Workspace、凭据、活动工作区、Provider 和 Shell 设置。
+
 本地分支为 `dev/opt-fsync-retention-gate`。基线为 `e3973eea…`。范围登记为 `3b2c78ff…`。
 刷盘实现为 `3070f855…`。只读计量与保留修复为 `5ce41182…`。Electron 和工具门禁为 `5c89bb10…`。
-三项实现可分别回退。Linux x64 开发机使用 Node 20.17.0，兼容测试使用 Electron 22.3.27 / Node 16.17.1。
+三项实现可分别回退。
+开发机构建和日常回归使用 Node 20.17.0。兼容门禁使用 Electron 22.3.27 / Node 16.17.1。
 
-| 验证入口 | 开发机计数 |
+| 独立复核 | 开发机提交 | 结论 |
+|---|---|---|
+| R1 只读复核（Claude Opus 5.5，`high`） | `a876822d…` | `FAIL`。发现 `P0=0`、`P1=1`、`P2=2`。 |
+| R2 | `9fca7e50…` | `NOT_PERFORMED`。 |
+
+| 验证入口 | Linux x64 开发机计数（代码提交 `9fca7e50…`） |
 |---|---|
-| `npm run docs:check` | 检查 440 个文档文件，含 102 份任务书。 |
-| `npm run verify:tools` | 5 条命令。六个守卫文件共 120 项通过，跳过 0 项。 |
-| `npm run build` | 7 个模块构建通过。8 项静态门通过。67 个 Shell product JS 文件通过语法检查。 |
-| `npm run test:local` | 7 个模块。277 套件，5,575 项通过，14 项跳过。 |
-| `verify_integration.mjs --daily --runtime electron-node` | 6 个模块。189 套件，3,292 项通过，2 项跳过。 |
-| `npm run verify:release` | 发布测试计数与 A9-43 D4 未执行项见最终 HEAD 的 `verify-project-summary` 日志。 |
+| `npm run build` | 7 个模块和 8 项静态门均为 `PASS`。67 个 Shell product JS 文件通过语法检查。 |
+| `npm run verify:tools` | 5 条命令均为 `PASS`。文档工具 29 项 `PASS`。模块依赖反例 269 项 `PASS`。六个守卫文件共 120 项 `PASS`，0 项 `FAIL`，0 项跳过。 |
+| `npm run test:local` | 7 个模块，277 套件。总数 5,597。5,583 项 `PASS`，0 项 `FAIL`，14 项跳过。 |
+| `node scripts/verify_integration.mjs --daily --runtime electron-node` | 6 个模块，189 套件。总数 3,300。3,298 项 `PASS`，0 项 `FAIL`，2 项跳过。 |
+| `npm run verify:release` | 总数 439。423 项 `PASS`，0 项 `FAIL`。16 项 `NOT_PERFORMED`（历史归档缺失 11、历史候选包缺失 2、Windows PowerShell 5.1 缺失 3）。 |
 
 Electron 门禁执行 Gateway、Workspace、Core、Runner、Git Adapter 和 59 个 Shell 套件。
 State 模块与 53 个 Shell 套件共 54 项因原生 SQLite ABI 记为 `NOT_PERFORMED`。
@@ -68,7 +77,7 @@ State 模块与 53 个 Shell 套件共 54 项因原生 SQLite ABI 记为 `NOT_PE
 SQLite `synchronous` 调级、A9-ST04 阶段二自动删除与断点策略留待负责人裁决。
 阶段二的空间上限和永久保留开关也待裁决。
 Win7 开发通道续期与 `authority.cjs:280` 门 A 锁留待负责人裁决。
-Win10 验收机、Win7 实机、正式门 A/B 与托管 macOS CI 均为 `NOT_PERFORMED`。独立复核为 `NOT_PERFORMED`。
+Win10 验收机、Win7 实机、正式门 A/B 与托管 macOS CI 均为 `NOT_PERFORMED`。
 [本批次授权与定向复验](tasks/README.md#刷盘顺序保留计量与-electron-门禁)
 
 ### Phase C 开发分支交接

@@ -28,10 +28,11 @@
 开发机构建使用 Node 20.17.0。所有验证在本地运行。保护既有 `patches/` 与 `sync-to-mac.bundle`。
 
 必要验证覆盖刷盘故障、只读计量、保留保护、守卫依赖闭包与实际 Node 16 反例。
-最终 HEAD 依次执行 `docs:check`、`verify:tools`、`build`、`test:local`、`electron-node`、`verify:release` 和 Git 检查。
+R1 修复的五项开发机验证绑定代码提交 `9fca7e50…`。
+验证入口为 `build`、`verify:tools`、`test:local`、Electron Node 兼容门禁和 `verify:release`。
+`docs:check` 和 Git 终检绑定后续的纯文档提交。
 检查失败时先定位根因。数据损坏、权限越界或完整性硬门失败时停止下游验证。范围外动作等待负责人授权。
 Win10 验收机、Win7 实机、正式门 A/B、推送与发布均为 `NOT_PERFORMED`。
-本地交付后等待 Claude Opus 5.5（`high`）独立复核。
 
 范围登记由 `3b2c78ff…` 提交。Linux x64 开发机定向复验如下。
 
@@ -41,7 +42,7 @@ Win10 验收机、Win7 实机、正式门 A/B、推送与发布均为 `NOT_PERFO
 | `5ce41182…` | [ADR-0380](../DECISIONS.md#adr-0380-a9-st04-只读存储计量与显式保留保护) 的只读计量与事件保护。 | State 定向 360 项 `PASS`。SQLite 3.43.1 实读 `synchronous=1（NORMAL）`。 |
 | `5c89bb10…` | [ADR-0381](../DECISIONS.md#adr-0381-开发机-electron-node-兼容门禁) 的 Electron 门禁与工具守卫。 | 仅安装 Runner 的六个守卫文件共 120 项 `PASS`。迁移后的 SQLite 旅程 1 项 `PASS`。 |
 
-开发机全量计数见 [STATUS 的验证表](../STATUS.md#刷盘顺序保留计量与-electron-门禁)。
+开发机全量计数与独立复核见 [STATUS 的本批次记录](../STATUS.md#刷盘顺序保留计量与-electron-门禁)。
 
 A9-79 第二批办公准备（WPS、内网 IMAP 与离线页面）由负责人批准，执行分支 `dev/a9-79-wps-mail-probes`，基线 `f2ee0f7a…`，提交 `a6d132eb…`。
 范围包括 `scripts/win7-dev/a9-79/` 下的独立 WPS/IMAP 探针、离线 HTML/MHTML 提取模块、开发机检查与本地提交，不改 `src/` 产品代码；第 2 节拟定决策按选项 A 暂保留为任务书内部草案，待 Win7 WPS 与内网 IMAP 实机探测有结果后再定编号。
