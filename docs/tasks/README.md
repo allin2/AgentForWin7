@@ -7,6 +7,32 @@
 历史合同保留原状态与未关闭义务；不构成当前实施授权，也不改判原候选。
 任务书路径保持稳定，不通过移动文件表达生命周期。
 
+### 刷盘顺序、保留计量与 Electron 门禁
+
+本批次为 `APPROVED_FOR_IMPLEMENTATION`。负责人指令由协调者转达。
+实际分支为 `dev/opt-fsync-retention-gate`，基线为 `e3973eea…`。范围限本地实现、验证与提交。
+
+| 交付 | 行为边界 |
+|---|---|
+| 工作区、checkpoint 与四处 Shell 写入补齐刷盘顺序 | 快照、清单和目标按原有业务顺序落盘。Turn 入口 baseline 保持逐文件免刷盘。保留文件格式、错误码和失败清理。 |
+| A9-ST04 阶段一计量与事件保留修复 | 只读计量数据库、恢复目录、迁移备份和 Shell 日志。显式保留调用保护活动记录与托管进程凭据。可按事件 ID 有界分批。SQLite Schema 4 保持原样。 |
+| 日常门禁使用随包 Electron 22 / Node 16 | 在 macOS CI 增加兼容运行。原生 SQLite 不适用项记 `NOT_PERFORMED`。工具组增加六个门 A 与开发通道守卫自测。 |
+
+| 待负责人裁决与 ADR | 本批次边界 |
+|---|---|
+| SQLite `synchronous` 级别 | 仅读取当前连接的实际值。 |
+| A9-ST04 阶段二自动清理与断点策略 | 自动删除、空间上限、永久保留开关与断点策略留待裁决。 |
+| Win7 开发通道续期与门 A 锁 | 保留五处到期时间与 `authority.cjs:280` 的门 A 锁。 |
+
+沿用 Win7 SP1 x64 的 Electron 22.3.27 与 D-014 本地 SQLite Profile。兼容门禁使用随包 Node 16.17.1。
+开发机构建使用 Node 20.17.0。所有验证在本地运行。保护既有 `patches/` 与 `sync-to-mac.bundle`。
+
+必要验证覆盖刷盘故障、只读计量、保留保护、守卫依赖闭包与实际 Node 16 反例。
+最终 HEAD 依次执行 `docs:check`、`verify:tools`、`build`、`test:local`、`electron-node`、`verify:release` 和 Git 检查。
+检查失败时先定位根因。数据损坏、权限越界或完整性硬门失败时停止下游验证。范围外动作等待负责人授权。
+Win10 验收机、Win7 实机、正式门 A/B、推送与发布均为 `NOT_PERFORMED`。
+本地交付后等待 Claude Opus 5.5（`high`）独立复核。
+
 A9-79 第二批办公准备（WPS、内网 IMAP 与离线页面）由负责人批准，执行分支 `dev/a9-79-wps-mail-probes`，基线 `f2ee0f7a…`，提交 `a6d132eb…`。
 范围包括 `scripts/win7-dev/a9-79/` 下的独立 WPS/IMAP 探针、离线 HTML/MHTML 提取模块、开发机检查与本地提交，不改 `src/` 产品代码；第 2 节拟定决策按选项 A 暂保留为任务书内部草案，待 Win7 WPS 与内网 IMAP 实机探测有结果后再定编号。
 经负责人确认，经 `integration/a9-79-staging` 合入私有 `staging/main` 并登记索引。Win7 SP1 x64 实机、企业内网邮箱连接、外部/动态 CSS 可见性、正式门 A/B 与公开发布均为 `NOT_PERFORMED`。
