@@ -1,4 +1,7 @@
-import { BackgroundProcessManager, NativeHelperExecutionResult, NativeHelperRequest } from '../src';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { BackgroundProcessManager, NativeHelperExecutionResult, NativeHelperRequest, PollResult } from '../src';
 
 function helperReady(childPid: number, requestId: string): any {
   return {
@@ -7,6 +10,38 @@ function helperReady(childPid: number, requestId: string): any {
     ready: { childJobAssignmentVerified: true, inputDetached: true, stdoutCaptureReady: true, stderrCaptureReady: true },
     tokenAudit: { source: 'suspended_child_process_token', verified: true, tokenMode: 'current_user', restrictedToken: false, tokenType: 'primary', sameUser: true, lowIntegrity: false, integritySid: 'S-1-16-8192', integrityRid: 8192 },
   };
+}
+
+const POLL_DEADLINE_MS = 5_000;
+
+/** A chunk boundary inside a line becomes a line break in the log; matching must not depend on it. */
+const joined = (text: string) => text.replace(/\r?\n/g, '');
+
+/**
+ * Polls until `reached` accepts the accumulated deltas or the deadline passes, then returns what was read; the
+ * caller asserts the content. A fixed wait only measures how fast the host starts Node. Every poll checks
+ * `forbidden` against everything read so far.
+ */
+async function pollUntil(
+  manager: BackgroundProcessManager,
+  handleId: string,
+  reached: (output: { stdout: string; stderr: string; last: PollResult }) => boolean,
+  forbidden: readonly string[] = [],
+): Promise<{ stdout: string; stderr: string; last: PollResult }> {
+  const deadline = Date.now() + POLL_DEADLINE_MS;
+  let stdout = '', stderr = '';
+  for (;;) {
+    const last = manager.poll(handleId);
+    stdout += last.stdoutDelta;
+    stderr += last.stderrDelta;
+    const output = { stdout, stderr, last };
+    for (const text of forbidden) {
+      expect(joined(stdout)).not.toContain(text);
+      expect(joined(stderr)).not.toContain(text);
+    }
+    if (reached(output) || Date.now() >= deadline) return output;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
 }
 
 describe('A9-02: BackgroundProcessManager', () => {
@@ -34,11 +69,9 @@ describe('A9-02: BackgroundProcessManager', () => {
     expect(handle.pid).toBeDefined();
 
     // 等待输出
-    await new Promise((r) => setTimeout(r, 350));
-
-    const pollResult = manager.poll('bg-test-1');
-    expect(pollResult.status).toBe('running');
-    expect(pollResult.stdoutDelta).toContain('tick');
+    const output = await pollUntil(manager, 'bg-test-1', ({ stdout }) => stdout.includes('tick'));
+    expect(output.last.status).toBe('running');
+    expect(output.stdout).toContain('tick');
 
     // 再次轮询增量为空或仅有新 tick
     const secondPoll = manager.poll('bg-test-1');
@@ -47,7 +80,7 @@ describe('A9-02: BackgroundProcessManager', () => {
     // 停止后台进程：只有清理可证明才标记 stopped。
     const stopped = await manager.stop('bg-test-1');
     expect(stopped.status).toBe('stopped');
-  });
+  }, 15_000);
 
   it('contains a spawned process when durable state persistence fails', async () => {
     const failing = new BackgroundProcessManager(undefined, (text) => text, () => [], () => {
@@ -148,11 +181,10 @@ describe('A9-02: BackgroundProcessManager', () => {
       process.cwd(),
     );
     expect(handle.status).toBe('running');
-    await new Promise((r) => setTimeout(r, 600));
-    const poll = manager.poll('bg-short');
+    const { last: poll } = await pollUntil(manager, 'bg-short', ({ last }) => last.status !== 'running');
     expect(poll.status).toBe('exited');
     expect(poll.exitCode).toBe(7);
-  });
+  }, 15_000);
 
   it('bounds stored logs and reports dropped lines', async () => {
     const handle = await manager.start(
@@ -163,35 +195,45 @@ describe('A9-02: BackgroundProcessManager', () => {
       process.cwd(),
     );
     expect(handle.status).toBe('running');
-    await new Promise((r) => setTimeout(r, 900));
-    const poll = manager.poll('bg-logs');
+    const { last: poll } = await pollUntil(manager, 'bg-logs', ({ last }) => last.status !== 'running');
     expect(poll.status).toBe('exited');
     expect(poll.totalStdoutLines).toBeLessThanOrEqual(2000);
     expect(poll.logsDropped.stdout).toBeGreaterThan(0);
-  });
+  }, 15_000);
 
   it('continues returning new log lines after the bounded ring shifts', async () => {
-    await manager.start(
-      'bg-ring-cursor',
-      'node ring cursor',
-      process.execPath,
-      ['-e', [
-        "for (let i = 0; i < 2300; i++) { console.log('old-out-' + i); console.error('old-err-' + i); }",
-        "setTimeout(() => { console.log('fresh-out'); console.error('fresh-err'); }, 700);",
-        'setTimeout(() => process.exit(0), 1300);',
-      ].join(' ')],
-      process.cwd(),
-    );
-    await new Promise((r) => setTimeout(r, 450));
-    const first = manager.poll('bg-ring-cursor');
-    expect(first.logsDropped.stdout).toBeGreaterThan(0);
-    expect(first.logsDropped.stderr).toBeGreaterThan(0);
+    // The child prints the fresh lines only after this test has polled the shifted ring, so a slow host cannot
+    // deliver old and fresh lines to the same poll and skip the cursor under test.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-bg-ring-'));
+    const trigger = path.join(root, 'fresh');
+    try {
+      await manager.start(
+        'bg-ring-cursor',
+        'node ring cursor',
+        process.execPath,
+        ['-e', [
+          "for (let i = 0; i < 2300; i++) { console.log('old-out-' + i); console.error('old-err-' + i); }",
+          "const wait = setInterval(() => { if (!require('fs').existsSync(process.argv[1])) return;",
+          "clearInterval(wait); console.log('fresh-out'); console.error('fresh-err'); }, 20);",
+        ].join(' '), trigger],
+        process.cwd(),
+      );
+      const first = await pollUntil(manager, 'bg-ring-cursor', ({ stdout, stderr, last }) =>
+        last.logsDropped.stdout > 0 && last.logsDropped.stderr > 0
+        && joined(stdout).includes('old-out-2299') && joined(stderr).includes('old-err-2299'));
+      expect(first.last.logsDropped.stdout).toBeGreaterThan(0);
+      expect(first.last.logsDropped.stderr).toBeGreaterThan(0);
 
-    await new Promise((r) => setTimeout(r, 550));
-    const second = manager.poll('bg-ring-cursor');
-    expect(second.stdoutDelta).toContain('fresh-out');
-    expect(second.stderrDelta).toContain('fresh-err');
-  });
+      fs.writeFileSync(trigger, '', 'utf8');
+      const second = await pollUntil(manager, 'bg-ring-cursor',
+        ({ stdout, stderr }) => stdout.includes('fresh-out') && stderr.includes('fresh-err'));
+      expect(second.stdout).toContain('fresh-out');
+      expect(second.stderr).toContain('fresh-err');
+    } finally {
+      await manager.cleanupAll();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 20_000);
 
   it('recovers after restart by probe-only facts (no auto-replay, PID-reuse flagged)', () => {
     const ownPid = process.pid;
@@ -218,11 +260,11 @@ describe('A9-02: BackgroundProcessManager', () => {
       ['-e', "console.log('out-1'); console.log('out-2'); console.error('err-1'); setTimeout(() => {}, 1000)"],
       process.cwd(),
     );
-    await new Promise((r) => setTimeout(r, 150));
-    const poll = manager.poll('bg-asymmetric-logs');
-    expect(poll.stdoutDelta).toContain('out-2');
-    expect(poll.stderrDelta).toContain('err-1');
-  });
+    const output = await pollUntil(manager, 'bg-asymmetric-logs',
+      ({ stdout, stderr }) => stdout.includes('out-2') && stderr.includes('err-1'));
+    expect(output.stdout).toContain('out-2');
+    expect(output.stderr).toContain('err-1');
+  }, 15_000);
 
   it('redacts a secret split across background output chunks before poll exposure', async () => {
     const secret = 'BG-SPLIT-SECRET';
@@ -233,12 +275,11 @@ describe('A9-02: BackgroundProcessManager', () => {
     );
     const script = "process.stdout.write('BG-SPLIT-'); setTimeout(() => process.stdout.write('SECRET'), 30)";
     await manager.start('bg-secret-split', script, process.execPath, ['-e', script], process.cwd());
-    await new Promise((resolve) => setTimeout(resolve, 100));
-
-    const poll = manager.poll('bg-secret-split');
-    expect(poll.stdoutDelta).toContain('***redacted***');
-    expect(poll.stdoutDelta).not.toContain(secret);
-  });
+    const output = await pollUntil(manager, 'bg-secret-split',
+      ({ stdout }) => stdout.includes('***redacted***'), [secret]);
+    expect(output.stdout).toContain('***redacted***');
+    expect(output.stdout).not.toContain(secret);
+  }, 15_000);
 
   it('retains unconfirmed recovered process facts after managed disposal', async () => {
     manager.adoptRecoveredFact('bg-recovered-dispose', {
