@@ -5,6 +5,7 @@
  * PowerShell UTF-16LE EncodedCommand、CMD /d /s /c verbatim、后台启动不伪造成功、
  * 无默认固定硬超时、taskkill 不冒充隔离。
  */
+import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -600,6 +601,199 @@ describe('A9-02 regression: honest termination and logs', () => {
     expect(confirmed.termination.processTreeReaped).toBe(true);
     expect(confirmed.residueRisk).toBeUndefined();
   });
+});
+
+describe('D-02 direct preview truncation', () => {
+  type Stream = 'stdout' | 'stderr';
+  const suiteRoots = new Set<string>();
+  let logDir: string;
+  beforeAll(() => { logDir = temporaryDirectory('a9-preview-', suiteRoots); });
+  afterAll(() => removeTemporaryDirectories(suiteRoots));
+
+  // A real pipe decides its own chunk sizes. The fake child delivers exactly these chunks to the direct path. The
+  // shell selection is fixed as well: probing it on Windows would start PowerShell for every run.
+  async function runChunks(
+    chunks: readonly (readonly [Stream, Buffer])[],
+    limits: { maxOutputBytes: number; maxOutputLines?: number; signal?: AbortSignal },
+    options: ConstructorParameters<typeof TrustedShellRunner>[0] = {},
+    finish: (close: (code: number | null) => void) => void = (close) => close(0),
+  ) {
+    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), pid: undefined });
+    const selection = jest.spyOn(require('../src/shell-detection'), 'selectShell').mockReturnValue({
+      kind: 'bash', path: '/bin/sh', evidence: 'dev_host_only', reason: 'fixture', available: true,
+    });
+    const spawned = jest.spyOn(require('child_process'), 'spawn').mockImplementation(() => {
+      setImmediate(() => {
+        for (const [stream, bytes] of chunks) child[stream].emit('data', bytes);
+        finish((code) => child.emit('close', code));
+      });
+      return child;
+    });
+    try {
+      const result = await new TrustedShellRunner({ logDir, ...options }).execute({ command: 'unused', maxOutputLines: 10_000, ...limits });
+      expect(spawned).toHaveBeenCalledTimes(1);
+      return result;
+    } finally { spawned.mockRestore(); selection.mockRestore(); }
+  }
+  const split = (stream: Stream, bytes: Buffer, size: number): [Stream, Buffer][] => {
+    const chunks: [Stream, Buffer][] = [];
+    for (let at = 0; at < bytes.length; at += size) chunks.push([stream, bytes.subarray(at, at + size)]);
+    return chunks;
+  };
+  const marker = (bytes: number, lines = 10_000) =>
+    `\n[Output truncated: capped at ${lines} lines / ${bytes} bytes; raw bytes preserved in the log files]`;
+  const body = (text: string, bytes: number) => {
+    expect(text.endsWith(marker(bytes))).toBe(true);
+    return text.slice(0, -marker(bytes).length);
+  };
+  const lines = Buffer.from(Array.from({ length: 400 }, (_, i) => `line ${i}\n`).join(''), 'utf8');
+
+  it.each<[string, Stream, number[]]>([
+    ['one chunk larger than the capture limit', 'stdout', [lines.length]],
+    ['the first line, then the rest', 'stdout', [7, lines.length]],
+    ['a chunk ending exactly at the capture limit', 'stdout', [2048, lines.length]],
+    ['a chunk crossing the capture limit', 'stdout', [2047, 2, lines.length]],
+    ['one byte at a time', 'stdout', Array(lines.length).fill(1)],
+    ['one stderr chunk larger than the capture limit', 'stderr', [lines.length]],
+    ['stderr: the first line, then the rest', 'stderr', [7, lines.length]],
+  ])('returns the same preview and marker for %s', async (_name, stream, sizes) => {
+    const chunks: [Stream, Buffer][] = [];
+    for (let at = 0, n = 0; at < lines.length; at += sizes[n], n += 1) chunks.push([stream, lines.subarray(at, at + sizes[n])]);
+    const result = await runChunks(chunks, { maxOutputBytes: 512, maxOutputLines: 20 }, {}, (close) => close(3));
+    const other = stream === 'stdout' ? 'stderr' : 'stdout';
+    expect(result[stream]).toBe(Array.from({ length: 20 }, (_, i) => `line ${i}`).join('\n') + marker(512, 20));
+    expect(result[other]).toBe('');
+    expect(result).toMatchObject({ status: 'exited', exitCode: 3, truncated: true,
+      rawStdoutBytes: stream === 'stdout' ? lines.length : 0, rawStderrBytes: stream === 'stderr' ? lines.length : 0 });
+    expect(fs.readFileSync(result.logPaths![stream])).toEqual(lines);
+  });
+
+  it('keeps the byte-limited prefix of a single oversized line and leaves output within the limits unmarked', async () => {
+    const line = Buffer.from('0123456789'.repeat(800), 'utf8');
+    const cut = await runChunks([['stdout', line]], { maxOutputBytes: 100 });
+    expect(cut.stdout).toBe(line.toString('utf8', 0, 100) + marker(100));
+    const whole = await runChunks([['stdout', line]], { maxOutputBytes: line.length });
+    expect(whole).toMatchObject({ stdout: line.toString('utf8'), truncated: false });
+  });
+
+  it.each([1, 100, 2047, 2048, 2049, 10_000])('captures exactly four times the byte limit from chunks of %i bytes', async (size) => {
+    const source = '0123456789'.repeat(1000);
+    const seen: string[] = [];
+    const result = await runChunks(split('stdout', Buffer.from(source, 'utf8'), size), { maxOutputBytes: 512 },
+      { redactText: (text) => { if (text) seen.push(text); return text && '#'; } });
+    expect(seen).toEqual([source.slice(0, 2048)]);
+    // The projection is short, so only the dropped bytes can justify the marker.
+    expect(body(result.stdout, 512)).toBe('#');
+    expect(result).toMatchObject({ truncated: true, rawStdoutBytes: source.length });
+  });
+
+  it.each([1, 511, 512, 513, 2048, 12_004])('never cuts a UTF-8 character at either limit (chunks of %i bytes)', async (size) => {
+    for (const lead of ['', 'a', 'ab', 'abc']) {
+      const source = lead + '汉😀'.repeat(1714);
+      const result = await runChunks(split('stdout', Buffer.from(source, 'utf8'), size), { maxOutputBytes: 512 });
+      const text = body(result.stdout, 512);
+      expect(result.encoding).toBe('utf-8');
+      expect(text).not.toContain('\ufffd');
+      expect(source.startsWith(text)).toBe(true);
+      expect(Buffer.byteLength(text, 'utf8')).toBeGreaterThan(512 - 4);
+      expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(512);
+    }
+  });
+
+  it('keeps GBK and UTF-16LE output decodable when the capture limit cuts a character', async () => {
+    for (const lead of ['', 'a']) {
+      const gbk = Buffer.concat([Buffer.from(lead, 'latin1'), ...Array(4000).fill(Buffer.from([0xba, 0xba]))]);
+      const result = await runChunks([['stdout', gbk]], { maxOutputBytes: 512 });
+      expect(result.encoding).toBe('gbk');
+      expect(body(result.stdout, 512)).toBe(lead + '汉'.repeat(Math.floor((512 - lead.length) / 3)));
+    }
+    // With the 2-byte BOM the capture limit falls inside a surrogate pair, and 1 byte later inside a code unit.
+    // Shrinking the text brings that tail into the visible part.
+    for (const maxOutputBytes of [2048, 2048.25]) {
+      const wide = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('😀'.repeat(8000), 'utf16le')]);
+      const utf16 = await runChunks([['stdout', wide]], { maxOutputBytes }, { redactText: (text) => text.replace(/(?:😀)+/gu, '#') });
+      expect(utf16.encoding).toBe('utf-16le');
+      expect(body(utf16.stdout, maxOutputBytes)).toBe('#');
+    }
+  });
+
+  it('never exposes part of a secret that crosses the capture limit, even when redaction shrinks the text', async () => {
+    const secret = 'Zq' + 'abcdefghijklmnopqrstuvwxyz0123456789'.repeat(4);
+    const base64 = Buffer.from(secret, 'utf8').toString('base64');
+    // The product redactor also matches fully percent-escaped forms; escaped Base64 is the longest one.
+    const escaped = (text: string) => Array.from(Buffer.from(text, 'utf8')).map((byte) => `%${byte.toString(16)}`).join('');
+    const forms = [secret, base64, escaped(secret), escaped(base64)];
+    const options = { redactText: (text: string) => forms.reduce((out, form) => out.split(form).join('***redacted***'), text),
+      getSensitiveValues: () => [secret] };
+    for (const value of forms) {
+      // About 150 alignments per form; the longer forms step over a few positions.
+      for (let shift = 0; shift <= value.length; shift += Math.ceil(value.length / 150)) {
+        const dump = Buffer.from('p'.repeat(shift) + `${value} `.repeat(60), 'utf8');
+        const result = await runChunks(split('stdout', dump, 1000), { maxOutputBytes: 512 }, options);
+        expect(result).toMatchObject({ truncated: true, rawStdoutBytes: dump.length });
+        expect(result.stdout).toContain(marker(512));
+        // Three characters are enough to prove that a fragment survived; neither filler nor mark contains them.
+        expect(result.stdout).not.toContain(value.slice(0, 3));
+      }
+    }
+  }, 30_000);
+
+  it('redacts a secret that starts inside the visible part and keeps the preview length with long secrets', async () => {
+    const secret = 'S'.repeat(600);
+    const options = { redactText: (text: string) => text.split(secret).join('***redacted***'), getSensitiveValues: () => [secret] };
+    const crossing = await runChunks([['stdout', Buffer.from('a'.repeat(40) + secret + 'z'.repeat(4000), 'utf8')]], { maxOutputBytes: 64 }, options);
+    expect(body(crossing.stdout, 64)).toBe('a'.repeat(40) + '***redacted***' + 'z'.repeat(10));
+    const plain = await runChunks([['stdout', Buffer.from('q'.repeat(4000), 'utf8')]], { maxOutputBytes: 64 }, options);
+    expect(body(plain.stdout, 64)).toBe('q'.repeat(64));
+    const wide = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('q'.repeat(4000), 'utf16le')]);
+    expect(body((await runChunks([['stdout', wide]], { maxOutputBytes: 64 }, options)).stdout, 64)).toBe('q'.repeat(64));
+  });
+
+  it('does not report truncation when the whole output was captured and fits after redaction', async () => {
+    const secret = 'W'.repeat(300);
+    const text = `${secret} tail`;
+    const result = await runChunks([['stdout', Buffer.from(text, 'utf8')]], { maxOutputBytes: 64 },
+      { redactText: (value) => value.split(secret).join('***redacted***'), getSensitiveValues: () => [secret] });
+    expect(result).toMatchObject({ stdout: '***redacted*** tail', truncated: false, rawStdoutBytes: text.length });
+  });
+
+  it('keeps the marked preview and raw log when a run is cancelled after the capture limit', async () => {
+    const controller = new AbortController();
+    const result = await runChunks([['stdout', lines]], { maxOutputBytes: 512, maxOutputLines: 20, signal: controller.signal }, {}, (close) => {
+      controller.abort();
+      close(null);
+    });
+    expect(result).toMatchObject({ status: 'cancelled', exitCode: null, truncated: true, rawStdoutBytes: lines.length,
+      termination: { requested: true, processTreeReaped: true, containment: 'none' } });
+    expect(result.residueRisk).toBeUndefined();
+    expect(result.stdout).toBe(Array.from({ length: 20 }, (_, i) => `line ${i}`).join('\n') + marker(512, 20));
+    expect(fs.readFileSync(result.logPaths!.stdout)).toEqual(lines);
+  });
+
+  it('reaps a real POSIX process cancelled after a burst and keeps its marked preview and raw log', async () => {
+    // Windows PowerShell relays child output, so a completed child write does not prove this process received it.
+    if (process.platform === 'win32') return;
+    const root = temporaryDirectory('a9-preview-cancel-');
+    const ready = path.join(root, 'ready');
+    const runner = testRunner({ logDir });
+    const controller = new AbortController();
+    const script = `process.stdout.write(Array.from({length:400},(_,i)=>'line '+i).join(String.fromCharCode(10)),`
+      + `()=>require('fs').writeFileSync(${JSON.stringify(ready).replace(/"/g, "'")},''));setInterval(()=>{},1000);`;
+    const execution = runner.execute({ command: nodeScriptCommand(script), signal: controller.signal, maxOutputLines: 20, maxOutputBytes: 512 });
+    const deadline = Date.now() + 10_000;
+    while (!fs.existsSync(ready) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+    const started = fs.existsSync(ready);
+    controller.abort();
+    const result = await execution;
+    if (!result.termination.processTreeReaped) processesStopped = false;
+    expect(started).toBe(true);
+    expect(result.status).toBe('cancelled');
+    expect(result.stdout).toBe(Array.from({ length: 20 }, (_, i) => `line ${i}`).join('\n') + marker(512, 20));
+    expect(result.truncated).toBe(true);
+    expect(result.termination).toMatchObject({ requested: true, processTreeReaped: true, containment: 'none' });
+    expect(result.residueRisk).toBeUndefined();
+    expect(fs.readFileSync(result.logPaths!.stdout, 'utf8')).toContain('line 399');
+  }, 30_000);
 });
 
 describe('A9-02 regression: background start honesty', () => {

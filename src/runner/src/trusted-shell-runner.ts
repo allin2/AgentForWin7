@@ -343,8 +343,9 @@ export class TrustedShellRunner {
     maxOutputLines: number,
   ): Promise<TrustedShellResult> {
     return new Promise<TrustedShellResult>((resolve) => {
-      let stdoutBuffers: Buffer[] = [];
-      let stderrBuffers: Buffer[] = [];
+      const previewSecrets = this.options.getSensitiveValues?.() ?? [];
+      const stdoutPreview = new BoundedPreviewCapture(maxOutputBytes * 4, previewSecrets);
+      const stderrPreview = new BoundedPreviewCapture(maxOutputBytes * 4, previewSecrets);
       let totalStdoutBytes = 0;
       let totalStderrBytes = 0;
       let settled = false;
@@ -381,15 +382,11 @@ export class TrustedShellRunner {
         if (softTimer) clearTimeout(softTimer);
         request.signal?.removeEventListener('abort', onAbort);
 
-        const stdoutBuf = Buffer.concat(stdoutBuffers);
-        const stderrBuf = Buffer.concat(stderrBuffers);
         logCapture.finish();
 
-        const stdoutDecode = decodeShellBytes(stdoutBuf);
-        const stderrDecode = decodeShellBytes(stderrBuf);
-        const { text: stdoutText, truncated: stdoutTruncated } = truncateOutput(this.redact(stdoutDecode.text), maxOutputBytes, maxOutputLines);
-        const { text: stderrText, truncated: stderrTruncated } = truncateOutput(this.redact(stderrDecode.text), maxOutputBytes, maxOutputLines);
-        const truncated = stdoutTruncated || stderrTruncated || totalStdoutBytes > stdoutBuf.length || totalStderrBytes > stderrBuf.length;
+        const { text: stdoutText, truncated: stdoutTruncated, encoding: stdoutEncoding } = this.previewDirect(stdoutPreview, maxOutputBytes, maxOutputLines);
+        const { text: stderrText, truncated: stderrTruncated } = this.previewDirect(stderrPreview, maxOutputBytes, maxOutputLines);
+        const truncated = stdoutTruncated || stderrTruncated;
 
         let status: TrustedShellResult['status'] = 'exited';
         if (isCancelled) status = 'cancelled';
@@ -426,7 +423,7 @@ export class TrustedShellRunner {
           truncated,
           durationMs: Date.now() - startTime,
           shell: shellMeta,
-          encoding: stdoutDecode.encoding,
+          encoding: stdoutEncoding,
           logPaths: logCapture.paths,
           ...(softDurationExceeded ? { softDurationExceeded: true } : {}),
           ...(residueRisk ? { residueRisk: true } : {}),
@@ -482,16 +479,12 @@ export class TrustedShellRunner {
       child.stdout?.on('data', (chunk: Buffer) => {
         totalStdoutBytes += chunk.length;
         logCapture.appendStdout(chunk);
-        if (totalStdoutBytes <= maxOutputBytes * 4) {
-          stdoutBuffers.push(chunk);
-        }
+        stdoutPreview.append(chunk);
       });
       child.stderr?.on('data', (chunk: Buffer) => {
         totalStderrBytes += chunk.length;
         logCapture.appendStderr(chunk);
-        if (totalStderrBytes <= maxOutputBytes * 4) {
-          stderrBuffers.push(chunk);
-        }
+        stderrPreview.append(chunk);
       });
 
       child.on('error', (err) => {
@@ -511,6 +504,19 @@ export class TrustedShellRunner {
         else finalize(code);
       });
     });
+  }
+
+  /** 直接路径预览：只取决于流的字节内容，与管道分块方式无关。 */
+  private previewDirect(capture: BoundedPreviewCapture, maxBytes: number, maxLines: number) {
+    const decoded = decodeShellBytes(capture.finish());
+    let text = this.redact(decoded.text);
+    if (capture.dropped) {
+      // 捕获末尾的残缺密钥无法被匹配，原样留在文本末尾；大量密钥被替换后它会进入可见范围。
+      // 残缺部分短于最长形态，按该长度丢弃尾部即可完全移除。
+      const held = maxEscapedFormBytes(this.options.getSensitiveValues?.() ?? []);
+      text = utf8Prefix(text, Buffer.byteLength(text, 'utf8') - held);
+    }
+    return { ...truncateOutput(text, maxBytes, maxLines, capture.dropped), encoding: decoded.encoding };
   }
 
   // -------------------------------------------------------------------------
@@ -1010,9 +1016,44 @@ export function decodeShellBytes(buffer: Buffer): { text: string; encoding: 'utf
   }
 }
 
-function truncateOutput(content: string, maxBytes: number, maxLines: number): { text: string; truncated: boolean } {
+/** 不超过 maxBytes 个 UTF-8 字节、且不切断字符的最长前缀。 */
+function utf8Prefix(text: string, maxBytes: number): string {
+  const buffer = Buffer.from(text, 'utf8');
+  if (buffer.length <= maxBytes) return text;
+  let end = Math.max(0, Math.floor(maxBytes));
+  while (end > 0 && (buffer[end] & 0xc0) === 0x80) end -= 1;
+  return buffer.toString('utf8', 0, end);
+}
+
+/**
+ * 去掉被捕获上限切断的末尾字符。残留半个字符会让 decodeShellBytes 的严格解码失败：
+ * UTF-8 全文回退成 GBK 乱码，GBK 全文回退成替换字符。编码判定次序与 decodeShellBytes 一致。
+ */
+function trimPartialCharacter(data: Buffer): Buffer {
+  if (data.length >= 2 && data[0] === 0xff && data[1] === 0xfe) {
+    const even = data.length - (data.length % 2);
+    const lastUnit = data.readUInt16LE(even - 2);
+    return data.subarray(0, lastUnit >= 0xd800 && lastUnit <= 0xdbff ? even - 2 : even);
+  }
+  for (const encoding of ['utf-8', 'gbk']) {
+    // UTF-8 与 GB18030 字符最长 4 字节，被切断时末尾最多残留 3 字节。
+    for (let cut = 0; cut <= Math.min(3, data.length); cut += 1) {
+      const prefix = data.subarray(0, data.length - cut);
+      try {
+        new TextDecoder(encoding, { fatal: true }).decode(prefix);
+        return prefix;
+      } catch (_notComplete) {
+        // 继续尝试更短的前缀或下一种编码。
+      }
+    }
+  }
+  return data;
+}
+
+/** dropped 表示捕获阶段已丢弃字节：此时无论保留文本多短，都必须给出截断标记。 */
+function truncateOutput(content: string, maxBytes: number, maxLines: number, dropped = false): { text: string; truncated: boolean } {
   const lines = content.split(/\r?\n/);
-  let truncated = false;
+  let truncated = dropped;
   let resultLines = lines;
 
   if (resultLines.length > maxLines) {
@@ -1021,9 +1062,8 @@ function truncateOutput(content: string, maxBytes: number, maxLines: number): { 
   }
 
   let text = resultLines.join('\n');
-  const textBuffer = Buffer.from(text, 'utf8');
-  if (textBuffer.length > maxBytes) {
-    text = textBuffer.slice(0, maxBytes).toString('utf8');
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+    text = utf8Prefix(text, maxBytes);
     truncated = true;
   }
 
@@ -1032,6 +1072,35 @@ function truncateOutput(content: string, maxBytes: number, maxLines: number): { 
   }
 
   return { text, truncated };
+}
+
+/**
+ * 直接路径单流预览捕获：精确保留上限内的前缀，外加脱敏重叠区，使上限之前开始的密钥仍能被完整匹配。
+ * 重叠区在启动时定长；丢弃首个字节后不再追加，保留字节始终连续。
+ */
+class BoundedPreviewCapture {
+  private readonly chunks: Buffer[] = [];
+  private readonly captureLimit: number;
+  private keptBytes = 0;
+  dropped = false;
+
+  constructor(limit: number, secrets: readonly string[]) {
+    // 输出可能是 UTF-16LE，重叠区按每字符 2 字节预留，丢弃尾部后仍不短于 limit 对应的文本。
+    this.captureLimit = Math.max(0, limit) + 2 * maxEscapedFormBytes(secrets);
+  }
+
+  append(chunk: Buffer): void {
+    const kept = chunk.subarray(0, this.captureLimit - this.keptBytes);
+    if (kept.length < chunk.length) this.dropped = true;
+    if (kept.length === 0) return;
+    this.chunks.push(Buffer.from(kept));
+    this.keptBytes += kept.length;
+  }
+
+  finish(): Buffer {
+    const data = Buffer.concat(this.chunks);
+    return this.dropped ? trimPartialCharacter(data) : data;
+  }
 }
 
 /** 有界原始日志：按字节上限落盘 stdout/stderr，截断记录在文件尾。 */
@@ -1178,6 +1247,15 @@ function sensitiveTextVariants(secret: string): string[] {
     return [percent, percent.toLowerCase(), percent.toUpperCase(), percent.replace(/%20/gi, '+')];
   };
   return Array.from(new Set([secret, ...baseEncodings, ...encodeVariants(secret), ...baseEncodings.flatMap(encodeVariants)]));
+}
+
+/**
+ * 单个秘密各种可匹配文本形态的 UTF-8 字节上界：产品脱敏器接受逐字节百分号转义，
+ * 最长形态是 base64 的逐字符转义（3 倍 base64 长度），原文转义与其余变体都更短。
+ */
+function maxEscapedFormBytes(secrets: readonly string[]): number {
+  return secrets.reduce((max, secret) => Math.max(max, typeof secret === 'string'
+    ? 3 * Buffer.from(secret, 'utf8').toString('base64').length : 0), 0);
 }
 
 function maxSensitiveVariantBytes(secrets: readonly string[]): number {
