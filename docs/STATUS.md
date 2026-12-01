@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新于 2026-12-01 UTC。当前开发工作区 main；本页只保留当前有效基准、进行中的工作与未签发/已知限制声明，已结算历史交付记录迁入 [STATUS_LOG](STATUS_LOG.md#2026-11-17-自-status-迁入的已结算历史交付记录adr-0340)（ADR-0340）。
+更新于 2026-12-01 UTC。当前产品基准为 `main`。本页记录有效基准、当前工作和已知限制。已结算历史记录见 [STATUS_LOG](STATUS_LOG.md#2026-11-17-自-status-迁入的已结算历史交付记录adr-0340)（ADR-0340）。
 
 ## 产品与可试用结果
 
@@ -11,6 +11,8 @@
 - 当前有效需求：[A9 PRD](prds/WIN7_TRUSTED_CODING_AGENT_REQUIREMENTS_V1.md)；后继决定以 [ADR 索引](DECISIONS_INDEX.md) 定位。源码、历史需求和运行结论冲突时按后继决策核实，不以源码替代需求。
 
 ## 当前交付、进行中的工作与授权
+
+- [刷盘、保留计量与 Electron 门禁](#刷盘顺序保留计量与-electron-门禁) 已在本地实施。等待 Claude Opus 5.5（`high`）独立复核。
 
 - [A9-79 第二批办公准备](tasks/A9_79_WPS_AND_INTRANET_MAIL_BATCH2.md) 分支 `dev/a9-79-wps-mail-probes`（`a6d132eb…`）已通过第 4 轮独立只读复审（`P0=0`、`P1=0`、`P2=0`）与 arm64 开发机验证（Node `v22.23.1` 与 Electron `22.3.27` / Node `16.17.1` 各 22/22 `PASS`），并经 `integration/a9-79-staging` 合入私有 `staging/main`，未修改 `src/` 产品代码；第 2 节拟定决策按选项 A 保留在任务书内部草案。Windows PowerShell 5.1、Win7 SP1 x64 真实 WPS、D-013 原生清理、企业内网 IMAP、外部/动态 CSS 可见性、正式门 A/B 与公开推送均为 `NOT_PERFORMED` / `NOT_VERIFIED`。
 
@@ -43,6 +45,31 @@
 - [A9-70](tasks/A9_70_OFFICE_WORKFLOW_BATCH1.md#10-当前交付与接续点)：`APPROVED_FOR_IMPLEMENTATION`。cloud-main 上 OpenCode Hydrogen/xhigh 已基于 `a9-70-p1b` 本地提交 P2～P6 并完成 `claude-opus-5-5`/`high` 独立只读审核（`71b341b..1a3730d` 检出 `P0=0`、`P1=3`、`P2=9`）后的 P1 全量修复与 P2 加固，覆盖流式 ZIP32、DOCX 模板强制数据与边界样张确认门、PPTX 五版式与模板填充、离线单文件 HTML 看板与独立会话 Chromium 108 受限预览、只读邮箱（Worker 隔离、Mock 标 `SURROGATE`、EML/GBK、Win7 危险附件阻断）、办公界面引导/勾选/样张与技能目标确认安装（真实 SQLite checkpoint 撤销）及 `office-lite` 闭包检查。当前均为开发机证据（Node `20.17.0` + Electron `22.3.27`/Node `16.17.1`/Chromium `108`），不声明 Windows Explorer（无 KB2704299 可能乱码 UTF-8 中文名）或 ZIP64，不声明任意排版分页保真，Worker 超时待 Win7 实测；Win10、Win7 实机、正式门 A/B 与公开推送发布为 `NOT_PERFORMED`，不变更 alpha.8 已发布结果。
 - [A9-69](tasks/A9_69_ALPHA8_RELEASE.md)：**COMPLETE，`WIN7-62` 限定接受并已发布**，`A9_69_WIN7_62_PASS_WITH_KNOWN_LIMITS`（`0.3.0-alpha.8`，ADR-0333 / ADR-0320）。本地整合、增量只读独立审核复审（`P0=0`、`P1=0`、`P2=0`）及全量开发机检查已通过，干净源码 `585ea92b…` 单次构建 `Win7CodingAgent-0.3.0-alpha.8-win7-x64.zip`（`111,281,027` 字节、ZIP `3e3970a9…`、manifest `a7ce32a8…`、`3,283` 文件）。Win7 `DEV_CHANNEL` `win762` 取得 **14/14 PASS**（真实 DPAPI 100K/双工作区、非阻塞 `a9.snapshot.get` `326 ms`、128K/队列缩容保留/`auto` 清除及 Chromium 108 DOM；回环 `4` 次，外部模型 `0` 次），运行目录已清理、锁 `inactive`、临时容量例外已移除，证据见本机 `outputs/a9-69-alpha8/win7/RESULT_FINAL.json`。标签 `v0.3.0-alpha.8-win7-62` 准确指向 `585ea92b…`，Pre-release 于 UTC `2026-11-16T06:52:07Z` 公开，4 个附件草稿与公开后回下载核验全部一致，见本机 `outputs/a9-69-alpha8/publish/`；正式门 A/B、双构建与冻结为 `NOT_PERFORMED`。
 - 已结算任务（A9-68 及更早的 A9-4x～A9-6x 交付、ENGINEERING_03～06 环境与 Win7 开发通道记录）的逐项结论、哈希与限制不再在本页重复，见 [STATUS_LOG](STATUS_LOG.md#2026-11-17-自-status-迁入的已结算历史交付记录adr-0340) 与 [任务索引](tasks/README.md)；ADR-0340 规定迁移规则，不改判任何已签结论。
+
+### 刷盘顺序、保留计量与 Electron 门禁
+
+本地分支为 `dev/opt-fsync-retention-gate`。基线为 `e3973eea…`。范围登记为 `3b2c78ff…`。
+刷盘实现为 `3070f855…`。只读计量与保留修复为 `5ce41182…`。Electron 和工具门禁为 `5c89bb10…`。
+三项实现可分别回退。Linux x64 开发机使用 Node 20.17.0，兼容测试使用 Electron 22.3.27 / Node 16.17.1。
+
+| 验证入口 | 开发机计数 |
+|---|---|
+| `npm run docs:check` | 检查 440 个文档文件，含 102 份任务书。 |
+| `npm run verify:tools` | 5 条命令。六个守卫文件共 120 项通过，跳过 0 项。 |
+| `npm run build` | 7 个模块构建通过。8 项静态门通过。67 个 Shell product JS 文件通过语法检查。 |
+| `npm run test:local` | 7 个模块。277 套件，5,575 项通过，14 项跳过。 |
+| `verify_integration.mjs --daily --runtime electron-node` | 6 个模块。189 套件，3,292 项通过，2 项跳过。 |
+| `npm run verify:release` | 发布测试计数与 A9-43 D4 未执行项见最终 HEAD 的 `verify-project-summary` 日志。 |
+
+Electron 门禁执行 Gateway、Workspace、Core、Runner、Git Adapter 和 59 个 Shell 套件。
+State 模块与 53 个 Shell 套件共 54 项因原生 SQLite ABI 记为 `NOT_PERFORMED`。
+开发机真实反例中，`structuredClone` 在 Node 20.17.0 通过，在随包 Node 16.17.1 报 `ReferenceError`。
+
+SQLite `synchronous` 调级、A9-ST04 阶段二自动删除与断点策略留待负责人裁决。
+阶段二的空间上限和永久保留开关也待裁决。
+Win7 开发通道续期与 `authority.cjs:280` 门 A 锁留待负责人裁决。
+Win10 验收机、Win7 实机、正式门 A/B 与托管 macOS CI 均为 `NOT_PERFORMED`。独立复核为 `NOT_PERFORMED`。
+[本批次授权与定向复验](tasks/README.md#刷盘顺序保留计量与-electron-门禁)
 
 ### Phase C 开发分支交接
 
