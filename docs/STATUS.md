@@ -12,7 +12,7 @@
 
 ## 当前交付、进行中的工作与授权
 
-- checkpoint 轮后快照不可变命名修复的 R1 检出 3 项缺陷，已在 `ba6867a1…` 修复并完成开发机验证。分支为 `fix/checkpoint-new-blob-immutability`，基线为 `83d77853…`。R2 独立只读复核为 `NOT_PERFORMED`。 [验证计数与复核状态](#checkpoint-轮后快照不可变命名修复)
+- checkpoint 轮后快照不可变命名修复的 R2 结论为 `FAIL`，2 项 P1 已在 `30937f14…` 修复并完成开发机验证。分支为 `fix/checkpoint-new-blob-immutability`，基线为 `83d77853…`。R3 独立只读复核为 `NOT_PERFORMED`。 [验证计数与复核状态](#checkpoint-轮后快照不可变命名修复)
 
 - 刷盘、保留计量与 Electron 门禁的 R2 独立复核为 `NOT_PERFORMED`。待复核的代码提交为 `9fca7e50…`。 [验证计数与独立复核记录](#刷盘顺序保留计量与-electron-门禁)
 
@@ -157,7 +157,39 @@ Electron 门禁中 State 模块与 53 个 Shell 套件共 54 项因原生 SQLite
 `verify:release` 首次运行因 `/tmp` 空间不足有 161 项 `FAIL`，均为 `ENOSPC`。
 `/tmp` 为 3.9G 内存盘，其他会话的现场占用 3.3G，本次未删除。
 将 `TMPDIR` 指向 `/data` 后重跑，结果见上表。
-Codex GPT-6.2 Sol（`max`）R2 独立只读复核为 `NOT_PERFORMED`。
+R2 改由 Gemini 4 Neon（`high`）执行，结论见下一节。
+
+#### R2 复核缺陷修复
+
+R2 结论为 `FAIL`（P0 0 项、P1 2 项、P2 0 项），2 项 P1 已由 `30937f14…` 修复。
+R2 由 Gemini 4 Neon（`high`）接替 Codex 执行，绑定代码 `ba6867a1…` 与文档 `f296fae6…`。
+R2 确认两项基线修复与 R1 第 1 项悬空链接修复为 `PASS`。
+修复只改 `checkpoint-manager.ts` 与 `a9-checkpoint-hardening.test.ts`。ADR-0382 命名契约不变。开发机五项全量验证均为 `PASS`。
+
+| R2 缺陷 | 修复（代码提交 `30937f14…`） |
+|---|---|
+| P1-1：清单中的 `<bindingDir>/link/../<name>` 与相对路径经 `path.resolve` 词法折叠后通过绑定校验。后续读取直接使用原字符串，内核先解析链接，可读到恢复区外的字节。 | 文件快照路径须为绝对路径，且 `path.resolve` 不改变该字符串。目录快照 `originalSnapshotPath` 与 `currentStateSnapshotPath` 执行同一检查。 |
+| P1-2：无 `newHash` 的外部文件事实沿用同轮直接写入留下的旧 `newHash` 与 `newBlobPath`。仅传 `newBlobPath` 时新路径与旧哈希配对。 | 外部事实无 `newHash` 时清空 `newHash` 与 `newBlobPath`。`newBlobPath` 只与 `newHash` 一同采用。哈希不变时保留已绑定快照。 |
+
+| 回归项 | 开发机结果（代码提交 `30937f14…`） |
+|---|---|
+| 修复前复现 | 源码 `ba6867a1…` 加新回归：10 项新增回归全部 `FAIL`。 |
+| 文件快照路径 | 链接加 `..` 的 `newBlobPath` 与 `originalBlobPath`、`.` 路径段及 2 种相对路径在同步和异步冷加载中均被拒绝。`getTurnDiff` 与异步 Diff/Review 同样拒绝，未读到恢复区外字节。 |
+| 目录快照路径 | 链接加 `..` 与相对路径形式的 `originalSnapshotPath` 在冷加载中被拒绝。恢复区外目录内容与真实快照一致，仅路径检查可拒绝。 |
+| 无哈希外部事实 | `recordExternalFact` 与 `recordExternalFactsBatched` 各 4 种：`modified`、`created` 各配无选项和仅 `newBlobPath`。`newHash` 与 `newBlobPath` 均被清空，冷加载通过，Diff 不显示旧内容。撤销将该文件记为漂移并保留现场。 |
+
+| 验证入口 | Linux x64 开发机计数（代码提交 `30937f14…`） |
+|---|---|
+| `a9-checkpoint-hardening.test.ts` | 68 项 `PASS`，其中新增 10 项。 |
+| `npm run build` | 7 个模块和 8 项静态门均为 `PASS`。67 个 Shell product JS 文件通过语法检查。 |
+| `npm run verify:tools` | 5 条命令均为 `PASS`。文档工具 29 项 `PASS`。模块依赖反例 269 项 `PASS`。六个守卫文件共 120 项 `PASS`，0 项跳过。 |
+| `npm run test:local` | 7 个模块，277 套件，总数 5,627，5,613 项 `PASS`，0 项 `FAIL`，14 项跳过。 |
+| `node scripts/verify_integration.mjs --daily --runtime electron-node` | 6 个模块，189 套件。总数 3,330。3,328 项 `PASS`，0 项 `FAIL`，2 项跳过。 |
+| `npm run verify:release` | 总数 439。423 项 `PASS`，0 项 `FAIL`。16 项 `NOT_PERFORMED`（历史归档缺失 11、历史候选包缺失 2、Windows PowerShell 5.1 缺失 3）。 |
+
+全部计数在 `30937f14…` 上一次运行得出，`TMPDIR` 指向 `/data/home/tmp`。
+Electron 门禁中 State 模块与 53 个 Shell 套件共 54 项因原生 SQLite ABI 记为 `NOT_PERFORMED`。
+Gemini 4 Neon（`high`）R3 独立只读复核为 `NOT_PERFORMED`。
 
 ### Phase C 开发分支交接
 

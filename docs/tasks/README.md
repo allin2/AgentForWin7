@@ -26,13 +26,15 @@
 仅授权本地提交。合入 `main`、推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。
 独立只读复核由 Codex GPT-6.2 Sol（`max`）执行。
 R1 在 `verify:release` 末尾被服务风控中断，未出具结论。中断前检出 3 项代码缺陷，已在本批次范围内修复。
-R2 为 `NOT_PERFORMED`。
+R2 由 Gemini 4 Neon（`high`）接替执行，结论为 `FAIL`（P1 2 项），已在本批次范围内修复。
+R3 由 Gemini 4 Neon（`high`）执行，当前为 `NOT_PERFORMED`。
 
 | 提交 | 内容 | 开发机结果 |
 |---|---|---|
 | `6dca1211…` | 范围登记与 ADR-0382。 | 文档提交，无代码改动。 |
 | `8948eef0…` | Workspace 修复与 11 项新增回归。 | 硬化测试 49 项 `PASS`。五项全量验证见 [STATUS 的本批次记录](../STATUS.md#checkpoint-轮后快照不可变命名修复)。 |
 | `ba6867a1…` | R1 检出 3 项缺陷的修复与 9 项新增回归。 | 硬化测试 58 项 `PASS`。五项全量验证见 [STATUS 的 R1 修复记录](../STATUS.md#r1-复核缺陷修复)。 |
+| `30937f14…` | R2 检出 2 项 P1 的修复与 10 项新增回归。 | 硬化测试 68 项 `PASS`。五项全量验证见 [STATUS 的 R2 修复记录](../STATUS.md#r2-复核缺陷修复)。 |
 
 ### 刷盘顺序、保留计量与 Electron 门禁
 
