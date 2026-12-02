@@ -6036,3 +6036,26 @@ Claude P2-1、P2-3 已补测试，P2-4 已修复；P2-2 按裁决保留为 K7。
   固定段全部为 ASCII，UTF-8 字节数与 UTF-16 单元数相同。中文工作区名每字计 1 个 UTF-16 单元。
 - 保留：旧的未引用 `new-<h32>.bin` 不在本 ADR 回收，留待 A9-ST04 阶段二保留策略统一裁决。ADR-0380 的快照计量包含这些文件。
 - 证据层级：开发机。Win10 验收机、Win7 实机与超长路径实测均为 `NOT_PERFORMED`。
+
+## ADR-0383 目录锚点与配对传输事实使用精确 64 位文件身份
+
+- 状态：Accepted（2026-12-02 UTC，负责人以“按照c推进”批准方案 C，协调者转达）。
+- 背景：托管 CI 运行 `46839271033`（绑定 `9d4802a3…`）的 Windows 作业中，`a9-70-office-transfer.test.ts` 有 11 项失败。
+  Azure `windows-2022` 的 `D:\a\_temp` 上 NTFS File ID 超过 `Number.MAX_SAFE_INTEGER`。
+  `fs.statSync` 默认把 `ino` 转为 IEEE-754 `Number`，低位被截断。新旧目录替换后数值 `ino` 可能相等，绕过 `DIRECTORY_IDENTITY_CHANGED`。
+- 背景：配对传输在 `fs.linkSync(tmp, target)` 之后、删除临时链接之前，目标文件短暂有两个硬链接。
+  此时 Windows `GetFinalPathNameByHandleW` 可能返回 `.a9-transfer-<32hex>` 临时名。叶路径复核报 `A9_TRANSFER_REPARSE`，临时链接未被删除。
+- 决定：`DirectoryAnchor` 新增可选字段 `devId`、`inoId`。两者是 `BigInt` 身份的十进制字符串，可安全写入 JSON。
+  `captureAnchor` 以 `{ bigint: true }` 读取身份并同时写入两组字段。保留数值字段 `dev`、`ino`，供既有调用方读取。
+- 决定：`assertAnchor` 以 `{ bigint: true }` 读取当前身份。锚点有 `devId`、`inoId` 时按十进制字符串比较；缺失时按原数值字段比较。
+- 决定：配对传输的文件事实 `FileFact` 以 `{ bigint: true }` 读取。新增 `devId`、`inoId`、`mtimeNs`、`ctimeNs` 十进制字符串字段。
+  原 `dev`、`ino`、`mtimeMs`、`ctimeMs` 数值字段保留。漂移判定比较整份事实，因此覆盖精确身份与纳秒时间戳。
+- 决定：发布临时链接期间只校验注册、双根、恢复命名空间、四个锚点和全部父目录段，不对目标叶节点做规范路径解析。
+  删除临时链接前按 `BigInt` `dev`、`ino` 复核临时文件身份。临时链接删除后，目标叶节点恢复单链接，再执行一次完整叶路径复核。
+- 兼容：`TransferReceipt` 结构与 `schemaVersion: 1` 不变。`sourceRootDigest`、`targetRootDigest` 先与含 `devId`、`inoId` 的当前锚点摘要比较。
+  不一致时，仅当锚点 `dev`、`ino` 均为安全整数，且与 `devId`、`inoId` 的十进制值相等，才接受旧格式 `{ path, real, dev, ino }` 的摘要。
+  `dev` 或 `ino` 超过 `Number.MAX_SAFE_INTEGER` 时，旧格式摘要无法证明精确身份，回执以 `A9_TRANSFER_RECEIPT_BINDING_INVALID` 拒绝。
+- 降级：旧版本读取新版本写出的回执时，根摘要不匹配，回执被拒绝。用户文件不被覆盖或删除。
+- 不变项：错误码集合、checkpoint Schema 4 与绑定版本 `1`、`2` 保持原样。本 ADR 不引入新依赖。
+  `fs.statSync`、`fs.lstatSync`、`fs.fstatSync` 的 `bigint` 选项在随包 Electron 22.3.27 / Node 16.17.1 中可用。
+- 证据层级：开发机。托管 CI 复验、Win10 验收机与 Win7 实机均为 `NOT_PERFORMED`。

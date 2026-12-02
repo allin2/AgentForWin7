@@ -7,6 +7,24 @@
 历史合同保留原状态与未关闭义务；不构成当前实施授权，也不改判原候选。
 任务书路径保持稳定，不通过移动文件表达生命周期。
 
+### 跨平台 CI 目录身份与配对传输修复
+
+本批次为 `APPROVED_FOR_IMPLEMENTATION`。负责人以“按照c推进”批准方案 C，指令由协调者转达。
+实际分支为 `fix/ci-workspace-win-macos-identity-transfer`，基线为 `main` 的 `9d4802a3…`。
+缺陷来自托管 GitHub Actions 运行 `46839271033`（绑定 `9d4802a3…`）的 macOS 与 Windows 作业。
+
+| 交付 | 行为边界 |
+|---|---|
+| `directory-identity.ts` 目录锚点按 64 位精确身份比较，见 [ADR-0383](../DECISIONS.md#adr-0383-目录锚点与配对传输事实使用精确-64-位文件身份)。 | 保留 `dev`、`ino` 数值字段。错误码 `DIRECTORY_IDENTITY_CHANGED` 不变。 |
+| `a9-office-transfer.ts` 文件事实使用 64 位身份与纳秒时间戳，发布期间不对双硬链接叶节点做规范路径解析。 | 临时链接清理后执行完整叶路径复核。旧格式回执摘要仅在 ADR-0383 条件下接受。其余错误码不变。 |
+| `a9-checkpoint-hardening.test.ts` 修正 macOS 临时目录规范化和 Win32 `..` 折叠前置断言。 | 不放宽 `CheckpointManager` 拒绝未规范化路径的断言。 |
+| `a9-70-office-transfer.test.ts` 补充 64 位身份、发布期叶路径和旧回执摘要回归。 | 不改其他用例的判据。 |
+
+不包括：`src/workspace/` 之外的模块、`TransferReceipt` 结构与 `schemaVersion`、checkpoint Schema、`authority.cjs:280` 与开发通道到期时间。
+必要验证为 `docs:check`、`verify:tools`、Workspace 定向回归、Electron Node 兼容门禁、`test:local` 和 `verify:release`。
+`workspace` 之外的模块因本批次字段变化失败时停止修改并报告。范围外动作等待负责人授权。
+合入 `main`、远端推送、托管 CI 复验、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。
+
 ### checkpoint 轮后快照不可变命名修复
 
 本批次为 `APPROVED_FOR_IMPLEMENTATION`。负责人授权修复两项基线 checkpoint 缺陷，指令由协调者转达。

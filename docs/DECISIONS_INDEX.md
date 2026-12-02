@@ -384,3 +384,4 @@
 | ADR-0380 | A9-ST04 只读存储计量与显式保留保护 | Accepted |
 | ADR-0381 | 开发机 Electron Node 兼容门禁 | Accepted |
 | ADR-0382 | checkpoint 轮后快照按内容不可变命名 | Accepted |
+| ADR-0383 | 目录锚点与配对传输事实使用精确 64 位文件身份 | Accepted |
