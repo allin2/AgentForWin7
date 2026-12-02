@@ -411,6 +411,52 @@ describe('A9-08 checkpoint identity, drift and restart hardening', () => {
       .toThrow(/not bound to its turn and file path/);
   });
 
+  it('rejects directory snapshot paths that are relative or reach the bound location through a link and parent segment', () => {
+    fs.mkdirSync(path.join(root, 'assets'));
+    fs.writeFileSync(path.join(root, 'assets', 'value.txt'), 'original');
+    const turnId = 'turn-dir-unnormalized';
+    const manager = new CheckpointManager(root);
+    const genuine = manager.recordPreMutation(turnId, 'assets').originalSnapshotPath!;
+    const manifestPath = path.join(root, '.agent_recovery', 'checkpoints', `${turnId}.json`);
+    const pristine = fs.readFileSync(manifestPath);
+    // The outside tree has the genuine bytes, so only the path check can refuse it.
+    const outsideRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-dir-unnormalized-'));
+    fs.mkdirSync(path.join(outsideRoot, 'inner'));
+    fs.mkdirSync(path.join(outsideRoot, path.basename(genuine)));
+    for (const entry of fs.readdirSync(genuine)) {
+      fs.copyFileSync(path.join(genuine, entry), path.join(outsideRoot, path.basename(genuine), entry));
+    }
+    const evilLink = path.join(path.dirname(genuine), 'evilLink');
+    let linked = false;
+    try {
+      fs.symlinkSync(path.join(outsideRoot, 'inner'), evilLink, 'junction');
+      linked = true;
+    } catch (error) {
+      if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+    }
+    const relative = path.relative(process.cwd(), genuine);
+    const candidates: string[] = [];
+    if (linked) candidates.push(`${evilLink}${path.sep}..${path.sep}${path.basename(genuine)}`);
+    if (!path.isAbsolute(relative)) candidates.push(relative);
+    expect(candidates.length).toBeGreaterThanOrEqual(process.platform === 'win32' ? 0 : 2);
+    try {
+      for (const candidate of candidates) {
+        // Lexically the candidate names the genuine snapshot; the kernel may not.
+        expect(path.resolve(candidate)).toBe(genuine);
+        const manifest = JSON.parse(pristine.toString('utf8'));
+        manifest.changes.assets.originalSnapshotPath = candidate;
+        fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+        expect(() => new CheckpointManager(root).loadCheckpoint(turnId))
+          .toThrow(/assets\.originalSnapshotPath is not bound to its turn and file path/);
+      }
+    } finally {
+      if (linked) fs.unlinkSync(evilLink);
+      fs.rmSync(outsideRoot, { recursive: true, force: true });
+    }
+    fs.writeFileSync(manifestPath, pristine);
+    expect(new CheckpointManager(root).loadCheckpoint(turnId)!.changes.assets.originalSnapshotPath).toBe(genuine);
+  });
+
   it('rejects a manifest whose file snapshots and hashes are swapped between paths', () => {
     fs.writeFileSync(path.join(root, 'first.txt'), 'first');
     fs.writeFileSync(path.join(root, 'second.txt'), 'second');
@@ -1153,6 +1199,67 @@ describe('ADR-0382 content-addressed post-mutation snapshots', () => {
     expect(await new CheckpointManager(root).loadCheckpointAsync(turnId)).not.toBeNull();
   });
 
+  it('rejects relative and link-traversing bound snapshot paths in sync and async loads without reading outside bytes', async () => {
+    const turnId = 'turn-new-blob-unnormalized';
+    const { manifest, snapshotDir, write } = fixture(turnId);
+    await write('a.txt', 'A1');
+    const pristine = fs.readFileSync(manifest);
+    const aDir = snapshotDir('a.txt');
+    const bound = readManifest(manifest).changes['a.txt'];
+    expect(path.basename(bound.newBlobPath)).toBe(newName('A1'));
+    expect(path.basename(bound.originalBlobPath)).toBe('original.bin');
+    const outsideMarker = 'outside recovery bytes';
+    const outsideRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-new-blob-unnormalized-'));
+    fs.mkdirSync(path.join(outsideRoot, 'inner'));
+    fs.writeFileSync(path.join(outsideRoot, newName('A1')), outsideMarker, 'utf8');
+    fs.writeFileSync(path.join(outsideRoot, 'original.bin'), outsideMarker, 'utf8');
+    const evilLink = path.join(aDir, 'evilLink');
+    const linked = tryLink(path.join(outsideRoot, 'inner'), evilLink, 'junction');
+    const traverse = (field: 'newBlobPath' | 'originalBlobPath') => (linked
+      ? `${evilLink}${path.sep}..${path.sep}${path.basename(bound[field])}` : undefined);
+    const relative = (field: 'newBlobPath' | 'originalBlobPath') => {
+      const candidate = path.relative(process.cwd(), bound[field]);
+      return path.isAbsolute(candidate) ? undefined : candidate;
+    };
+    const cases: Array<[string, 'newBlobPath' | 'originalBlobPath', string | undefined]> = [
+      ['link then parent segment', 'newBlobPath', traverse('newBlobPath')],
+      ['link then parent segment (original role)', 'originalBlobPath', traverse('originalBlobPath')],
+      ['current directory segment', 'newBlobPath', `${aDir}${path.sep}.${path.sep}${newName('A1')}`],
+      ['relative path', 'newBlobPath', relative('newBlobPath')],
+      ['relative path (original role)', 'originalBlobPath', relative('originalBlobPath')],
+    ];
+    let executed = 0;
+    try {
+      for (const [label, field, candidate] of cases) {
+        if (candidate === undefined) continue;
+        executed += 1;
+        // Lexically the candidate names the genuine bound file.
+        expect(path.resolve(candidate)).toBe(bound[field]);
+        // The kernel follows the link before `..`, reaching the outside bytes.
+        if (label.startsWith('link')) expect(fs.readFileSync(candidate, 'utf8')).toBe(outsideMarker);
+        fs.writeFileSync(manifest, pristine);
+        const parsed = readManifest(manifest);
+        parsed.changes['a.txt'][field] = candidate;
+        fs.writeFileSync(manifest, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
+        const pattern = new RegExp(`a\\.txt\\.${field} is not bound to its turn, file path and role`);
+        await expectColdLoadRejects(turnId, pattern);
+        expect(() => new CheckpointManager(root).getTurnDiff(turnId)).toThrow(pattern);
+        await expect(new CheckpointManager(root).getTurnDiffAndReviewAsync(turnId)).rejects.toThrow(pattern);
+      }
+    } finally {
+      if (linked) fs.unlinkSync(evilLink);
+      fs.rmSync(outsideRoot, { recursive: true, force: true });
+    }
+    expect(executed).toBeGreaterThanOrEqual(process.platform === 'win32' ? 1 : cases.length);
+    fs.writeFileSync(manifest, pristine);
+    const restored = new CheckpointManager(root).loadCheckpoint(turnId)!.changes['a.txt'];
+    expect(restored.newBlobPath).toBe(bound.newBlobPath);
+    expect(await new CheckpointManager(root).loadCheckpointAsync(turnId)).not.toBeNull();
+    const diff = new CheckpointManager(root).getTurnDiff(turnId);
+    expect(diff).toEqual([expect.objectContaining({ path: 'a.txt', diffText: expect.stringContaining('+A1') })]);
+    expect(diff[0].diffText).not.toContain(outsideMarker);
+  });
+
   describe('same-Turn direct write followed by Shell facts', () => {
     const coldChecks = async (turnId: string) => {
       const sync = new CheckpointManager(root).loadCheckpoint(turnId)!;
@@ -1269,6 +1376,52 @@ describe('ADR-0382 content-addressed post-mutation snapshots', () => {
       expect(outcome.drifted).toEqual([]);
       if (relPath === 'a.txt') expect(fs.readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('before a.txt');
       else expect(fs.existsSync(path.join(root, relPath))).toBe(false);
+    });
+
+    it.each([
+      ['recordExternalFact', 'modified', 'no options'],
+      ['recordExternalFact', 'created', 'no options'],
+      ['recordExternalFact', 'modified', 'only newBlobPath'],
+      ['recordExternalFact', 'created', 'only newBlobPath'],
+      ['recordExternalFactsBatched', 'modified', 'no options'],
+      ['recordExternalFactsBatched', 'created', 'no options'],
+      ['recordExternalFactsBatched', 'modified', 'only newBlobPath'],
+      ['recordExternalFactsBatched', 'created', 'only newBlobPath'],
+    ] as const)('%s with a %s fact carrying %s and no newHash drops the earlier hash and snapshot and undo fails closed', async (
+      method, action, shape,
+    ) => {
+      const turnId = `turn-mixed-unknown-${method.length}-${action}-${shape.replace(' ', '-')}`;
+      const env = fixture(turnId);
+      const relPath = action === 'modified' ? 'a.txt' : 'fresh.txt';
+      const content = action === 'modified' ? 'A1' : 'F1';
+      if (action === 'modified') await env.write('a.txt', content);
+      else await env.service.write(relPath, content, { turnId, encoding: 'utf-8' });
+      const before = readManifest(env.manifest).changes[relPath];
+      expect(before).toMatchObject({ newHash: sha(content), newBlobPath: path.join(env.snapshotDir(relPath), newName(content)) });
+      // The workspace still holds the earlier bytes, so a stale hash would authorise undo.
+      const options = shape === 'only newBlobPath' ? { newBlobPath: before.newBlobPath as string } : {};
+      if (method === 'recordExternalFact') env.checkpoints.recordExternalFact(turnId, relPath, action, options);
+      else await env.checkpoints.recordExternalFactsBatched(turnId, [{ kind: 'file', path: relPath, action, options }]);
+      for (const record of [readManifest(env.manifest).changes[relPath], env.checkpoints.loadCheckpoint(turnId)!.changes[relPath]]) {
+        expect(record).toMatchObject({
+          action: action === 'modified' ? 'modify' : 'create',
+          originalKind: action === 'modified' ? 'file' : 'absent',
+          newKind: 'file',
+          isDirectory: false,
+        });
+        expect(record.newHash).toBeUndefined();
+        expect(record.newBlobPath).toBeUndefined();
+        expect(record.newTreeHash).toBeUndefined();
+        expect(record.unrecoverable).toBeUndefined();
+      }
+      const { diff } = await coldChecks(turnId);
+      expect(diff).toEqual([expect.objectContaining({ path: relPath })]);
+      expect(diff[0].diffText).not.toContain(`+${content}`);
+      const outcome = new CheckpointManager(root).undoTurn(turnId);
+      expect(outcome).toEqual({
+        restored: [], errors: [], drifted: [expect.stringMatching(new RegExp(`^${relPath.replace('.', '\\.')} \\(文件缺少轮后 SHA-256`))],
+      });
+      expect(fs.readFileSync(path.join(root, relPath), 'utf8')).toBe(content);
     });
   });
 });

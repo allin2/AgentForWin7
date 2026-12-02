@@ -598,6 +598,9 @@ export class CheckpointManager {
    * manifest and after canonicalisation. Neither the Turn directory, the path
    * directory nor the manifest entry may be a link: realpath alone would fold a
    * redirected parent (or another Turn's linked parent) onto the bound location.
+   * The manifest string itself must already be absolute and normalized: later
+   * reads use it verbatim, and the kernel resolves `link/..` through the link
+   * while path.resolve folds it lexically.
    */
   private assertBoundSnapshotLocation(
     candidate: string,
@@ -612,7 +615,8 @@ export class CheckpointManager {
     const lexicalCandidate = path.resolve(candidate);
     const name = path.basename(lexicalCandidate);
     const canonicalSnapshotsRoot = fs.realpathSync(this.snapshotsRoot);
-    if (!this.samePath(path.dirname(lexicalCandidate), path.resolve(bindingDir))
+    if (!this.isNormalizedAbsolute(candidate)
+      || !this.samePath(path.dirname(lexicalCandidate), path.resolve(bindingDir))
       || !this.samePath(artifact, path.join(canonicalSnapshotsRoot, turnId, relPathHash, name))) {
       throw new Error(`${label} is not bound to its turn, file path and role`);
     }
@@ -621,6 +625,11 @@ export class CheckpointManager {
         throw new Error(`${label} is a link, not a bound recovery artifact`);
       }
     }
+  }
+
+  /** True when a manifest path is absolute and path.resolve leaves it unchanged. */
+  private isNormalizedAbsolute(candidate: string): boolean {
+    return path.isAbsolute(candidate) && this.samePath(candidate, path.resolve(candidate));
   }
 
   /** Lexical path equality; Windows paths compare case-insensitively. */
@@ -1012,7 +1021,7 @@ export class CheckpointManager {
               ? (raw.originalSnapshotRole === 'baseline' ? 'baseline' : 'original')
               : 'current';
             const expectedSnapshotPath = fs.realpathSync(this.snapshotPath(requestedTurnId, filePath, role));
-            if (snapshotPath !== expectedSnapshotPath) {
+            if (!this.isNormalizedAbsolute(raw[snapshotField] as string) || snapshotPath !== expectedSnapshotPath) {
               throw new Error(`checkpoint change ${key}.${snapshotField} is not bound to its turn and file path`);
             }
           }
@@ -2055,8 +2064,9 @@ export class CheckpointManager {
    * unchanged. A new or unknown hash drops it, so name and hash never diverge.
    */
   private applyExternalNewFile(record: FileChangeRecord, options: ExternalFactOptions): void {
-    const nextNewHash = options.newHash ?? (options.unrecoverable === true ? undefined : record.newHash);
-    if (options.newBlobPath !== undefined) {
+    // No hash in the fact means the post-state is unknown; an earlier hash is stale.
+    const nextNewHash = options.newHash;
+    if (options.newBlobPath !== undefined && nextNewHash !== undefined) {
       record.newBlobPath = options.newBlobPath;
     } else if (nextNewHash === undefined || nextNewHash !== record.newHash) {
       record.newBlobPath = undefined;
