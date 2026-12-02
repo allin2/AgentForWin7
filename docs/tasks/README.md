@@ -26,6 +26,11 @@
 仅授权本地提交。合入 `main`、推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。
 独立只读复核由 Codex GPT-6.2 Sol（`max`）执行，当前为 `NOT_PERFORMED`。
 
+| 提交 | 内容 | 开发机结果 |
+|---|---|---|
+| `6dca1211…` | 范围登记与 ADR-0382。 | 文档提交，无代码改动。 |
+| `8948eef0…` | Workspace 修复与 11 项新增回归。 | 硬化测试 49 项 `PASS`。五项全量验证见 [STATUS 的本批次记录](../STATUS.md#checkpoint-轮后快照不可变命名修复)。 |
+
 ### 刷盘顺序、保留计量与 Electron 门禁
 
 本批次为 `APPROVED_FOR_IMPLEMENTATION`。负责人指令由协调者转达。

@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新于 2026-12-01 UTC。当前产品基准为 `main`。本页记录有效基准、当前工作和已知限制。已结算历史记录见 [STATUS_LOG](STATUS_LOG.md#2026-11-17-自-status-迁入的已结算历史交付记录adr-0340)（ADR-0340）。
+更新于 2026-12-02 UTC。当前产品基准为 `main`。本页记录有效基准、当前工作和已知限制。已结算历史记录见 [STATUS_LOG](STATUS_LOG.md#2026-11-17-自-status-迁入的已结算历史交付记录adr-0340)（ADR-0340）。
 
 ## 产品与可试用结果
 
@@ -11,6 +11,8 @@
 - 当前有效需求：[A9 PRD](prds/WIN7_TRUSTED_CODING_AGENT_REQUIREMENTS_V1.md)；后继决定以 [ADR 索引](DECISIONS_INDEX.md) 定位。源码、历史需求和运行结论冲突时按后继决策核实，不以源码替代需求。
 
 ## 当前交付、进行中的工作与授权
+
+- checkpoint 轮后快照不可变命名修复在本地分支 `fix/checkpoint-new-blob-immutability` 完成开发机验证。代码提交为 `8948eef0…`，基线为 `83d77853…`。独立只读复核为 `NOT_PERFORMED`。 [验证计数与复核状态](#checkpoint-轮后快照不可变命名修复)
 
 - 刷盘、保留计量与 Electron 门禁的 R2 独立复核为 `NOT_PERFORMED`。待复核的代码提交为 `9fca7e50…`。 [验证计数与独立复核记录](#刷盘顺序保留计量与-electron-门禁)
 
@@ -83,6 +85,39 @@ R2 复核另记录两项基线 `e3973eea…` 既有 checkpoint 缺陷，均不�
 `src/workspace/src/checkpoint-manager.ts:523` 对同轮二次写入原地覆盖固定路径 `new.bin`，清单未落盘即崩溃时与旧清单不匹配（改按内容命名须另立 ADR）。
 Win10 验收机、Win7 实机、正式门 A/B、托管 macOS CI 与远端推送均为 `NOT_PERFORMED`。
 [本批次授权与定向复验](tasks/README.md#刷盘顺序保留计量与-electron-门禁)
+
+### checkpoint 轮后快照不可变命名修复
+
+执行代理在本地分支 `fix/checkpoint-new-blob-immutability` 修复两项基线 checkpoint 缺陷。基线为 `main` 的 `83d77853…`。
+范围登记与 [ADR-0382](DECISIONS.md#adr-0382-checkpoint-轮后快照按内容不可变命名) 由 `6dca1211…` 提交。修复与回归测试由 `8948eef0…` 提交。
+`recordPostMutation` 在快照写入成功后才更新内存记录。`'new'` 快照改为 `new-<h32>.bin` 不可变命名，旧 `new.bin` 清单继续加载。
+Schema 4 与绑定版本 `1`、`2` 保持不变。
+
+| 回归项 | 开发机结果（代码提交 `8948eef0…`） |
+|---|---|
+| 修复前复现 | 基线源码加新回归：两种快照失败与四种写后清单失败的重载均报 `newBlobPath content SHA-256 mismatch`。 |
+| 快照 `fsyncSync` / `renameSync` 失败 | 内存保留 `A1` 事实。续写 `c.txt` 后冷加载成功。撤销恢复 `b.txt`、`c.txt`，`a.txt` 标为漂移。 |
+| 写后清单 `EPERM` 后不续写 | 冷加载、异步冷加载、两种复核均加载旧清单与 `A1` 快照。撤销恢复 `b.txt`，`a.txt` 标为漂移。 |
+| 旧 `new.bin` 与安全反例 | 旧清单的加载、Diff、Review 与撤销通过。13 类伪造、错绑、越界与链接在同步和异步加载中均被拒绝。 |
+| 同名残留与 `A1 → A2 → A1` | 残留内容不一致时拒绝记录且不覆盖。重复内容复用同一文件，Diff 与撤销通过。 |
+
+| 验证入口 | Linux x64 开发机计数（代码提交 `8948eef0…`） |
+|---|---|
+| `a9-checkpoint-hardening.test.ts` | 49 项 `PASS`，其中新增 11 项。 |
+| `npm run build` | 7 个模块和 8 项静态门均为 `PASS`。67 个 Shell product JS 文件通过语法检查。 |
+| `npm run verify:tools` | 5 条命令均为 `PASS`。文档工具 29 项 `PASS`。模块依赖反例 269 项 `PASS`。六个守卫文件共 120 项 `PASS`，0 项跳过。 |
+| `npm run test:local` | 第 2 次全量为 `PASS`：7 个模块，277 套件，总数 5,608，5,594 项 `PASS`，0 项 `FAIL`，14 项跳过。 |
+| `node scripts/verify_integration.mjs --daily --runtime electron-node` | 6 个模块，189 套件。总数 3,311。3,309 项 `PASS`，0 项 `FAIL`，2 项跳过。 |
+| `npm run verify:release` | 总数 439。423 项 `PASS`，0 项 `FAIL`。16 项 `NOT_PERFORMED`（历史归档缺失 11、历史候选包缺失 2、Windows PowerShell 5.1 缺失 3）。 |
+
+`test:local` 第 1 次全量在 Shell 的 `a9-visible-waits.test.ts` 有 1 项 `FAIL`。
+失败点是关停日志刷新后缺少 `background_manager_dispose` 开始记录，同一用例的关停阶段断言已通过。
+该失败的触发原因为 `UNKNOWN`。单独复跑 3 次均为 41 项 `PASS`，第 2 次全量为 `PASS`。
+Electron 门禁中 State 模块与 53 个 Shell 套件共 54 项因原生 SQLite ABI 记为 `NOT_PERFORMED`。
+旧的未引用 `new-<h32>.bin` 留待 A9-ST04 阶段二保留策略裁决。
+Codex GPT-6.2 Sol（`max`）独立只读复核 R1 为 `NOT_PERFORMED`。
+合入 `main`、远端推送、Win10 验收机、Win7 实机、超长路径实测与正式门 A/B 均为 `NOT_PERFORMED`。
+[本批次授权](tasks/README.md#checkpoint-轮后快照不可变命名修复)
 
 ### Phase C 开发分支交接
 
