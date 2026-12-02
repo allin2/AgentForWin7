@@ -91,8 +91,9 @@ Electron 门禁中 State 模块与 53 个 Shell 套件共 54 项因原生 SQLite
 | `npm run verify:tools` | 5 条命令均为 `PASS`（文档工具 29 项、模块依赖反例 269 项、守卫测试 120 项）。 |
 | `npm run test:local`（非 Workspace 模块）、`npm run verify:release` | 针对 `7954287e…` 为 `NOT_PERFORMED`（上一次通过绑定 `5f6a5dc9…`）。 |
 
-Windows 与 macOS 路径语义只在开发机以模拟方式覆盖。托管 CI 复验、Win10 验收机与 Win7 实机均为 `NOT_PERFORMED`，修复在真实 Windows 与 macOS 上的结果为 `UNKNOWN`。
-独立复核、合入 `main`、远端推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。
+Gemini 4 Neon（`high`）R2 独立只读复核裁定 **`PASS`**（`P0=0`、`P1=0`、`P2=0`，关闭 `P1-1`/`P2-1`/`P2-2`），绑定代码提交 `7954287e…` 与文档提交 `3dc48843…`（证据层级：Linux x64 开发机 Node `20.17.0` 及 Electron `22.3.27` / Node `16.17.1`）。
+本批次已按负责人方案 C 授权（“按照c推进”）由 `fix/ci-workspace-win-macos-identity-transfer` 快进合入本地 `main`。
+Windows 与 macOS 路径语义仅在开发机以模拟方式覆盖，真实 Windows 与 macOS 上的结果待私有 `staging/main` 托管 CI 复验；公开 `origin` 推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。
 [本批次授权](tasks/README.md#跨平台-ci-目录身份与配对传输修复)
 
 ### 刷盘顺序、保留计量与 Electron 门禁
