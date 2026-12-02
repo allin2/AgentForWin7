@@ -113,8 +113,13 @@ export function assertAnchor(anchor: DirectoryAnchor, label = '路径'): void {
   } catch (error) {
     throw identityChanged(label, String((error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN'));
   }
-  const devOk = anchor.devId !== undefined ? stat.dev.toString(10) === anchor.devId : Number(stat.dev) === anchor.dev;
-  const inoOk = anchor.inoId !== undefined ? stat.ino.toString(10) === anchor.inoId : Number(stat.ino) === anchor.ino;
+  const hasExact = anchor.devId !== undefined || anchor.inoId !== undefined;
+  const devOk = hasExact
+    ? typeof anchor.devId === 'string' && stat.dev.toString(10) === anchor.devId
+    : Number(stat.dev) === anchor.dev;
+  const inoOk = hasExact
+    ? typeof anchor.inoId === 'string' && stat.ino.toString(10) === anchor.inoId
+    : Number(stat.ino) === anchor.ino;
   if (!stat.isDirectory() || !samePath(real, anchor.real) || !inoOk || !devOk) {
     throw identityChanged(label);
   }

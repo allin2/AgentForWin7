@@ -473,11 +473,15 @@ describe('A9-70 paired transfer current dist', () => {
     const tempNames = (dir: string) => fs.readdirSync(dir).filter(n => n.startsWith('.a9-transfer-'));
     const codeOf = (fn: () => unknown): unknown => { try { fn(); } catch (error) { return (error as { code?: unknown }).code; } return undefined; };
     /** Overrides only BigInt stat results for chosen paths, keeping every other field real. */
-    const fakeIno = (pick: (p: string) => bigint | undefined) => {
+    const fakeStat = (pick: (p: string) => { dev?: bigint; ino?: bigint } | undefined) => {
       const rawFs: any = require('fs'), stat = rawFs.statSync;
       jest.spyOn(rawFs, 'statSync').mockImplementation((p: any, o?: any) => {
-        const real = stat(p, o), ino = o?.bigint ? pick(String(p)) : undefined;
-        return ino === undefined ? real : Object.assign(Object.create(Object.getPrototypeOf(real)), real, { ino });
+        const real = stat(p, o), override = o?.bigint ? pick(String(p)) : undefined;
+        if (!override) return real;
+        return Object.assign(Object.create(Object.getPrototypeOf(real)), real, {
+          ...(override.dev !== undefined ? { dev: override.dev } : {}),
+          ...(override.ino !== undefined ? { ino: override.ino } : {}),
+        });
       });
     };
     /** Emulates Windows GetFinalPathNameByHandleW: while the publication temp hard
@@ -503,7 +507,7 @@ describe('A9-70 paired transfer current dist', () => {
       const { captureAnchor, assertAnchor } = require('../../dist/directory-identity');
       const dir = path.join(target, 'sub'); fs.mkdirSync(dir);
       let current = oldIno;
-      fakeIno(p => (p === dir ? current : undefined));
+      fakeStat(p => (p === dir ? { ino: current } : undefined));
       const anchor = captureAnchor(dir);
       expect(anchor).toMatchObject({ ino: Number(oldIno), inoId: oldIno.toString(10) });
       expect(codeOf(() => assertAnchor(anchor))).toBeUndefined();
@@ -549,12 +553,39 @@ describe('A9-70 paired transfer current dist', () => {
       expect(fs.readFileSync(dest)).toEqual(bytes); expect(tempNames(source)).toEqual([]);
     });
 
+    it('assertAnchor fails closed on partial, empty, or malformed exact IDs while keeping paired numeric fallback', () => {
+      const { captureAnchor, assertAnchor } = require('../../dist/directory-identity');
+      const anchor = captureAnchor(target);
+      expect(codeOf(() => assertAnchor(anchor))).toBeUndefined();
+
+      for (const bad of [
+        { ...anchor, inoId: undefined },
+        { ...anchor, devId: undefined },
+        { ...anchor, devId: '' },
+        { ...anchor, inoId: '' },
+        { ...anchor, inoId: '0' + anchor.inoId },
+        { ...anchor, inoId: `${anchor.inoId} ` },
+        { ...anchor, inoId: 'invalid' },
+        { ...anchor, devId: 'invalid' },
+        { ...anchor, inoId: 123 as any },
+      ]) {
+        expect(codeOf(() => assertAnchor(bad))).toBe('DIRECTORY_IDENTITY_CHANGED');
+      }
+
+      const numericOnly = { ...anchor };
+      delete numericOnly.devId;
+      delete numericOnly.inoId;
+      expect(codeOf(() => assertAnchor(numericOnly))).toBeUndefined();
+      expect(codeOf(() => assertAnchor({ ...numericOnly, ino: anchor.ino + 1 }))).toBe('DIRECTORY_IDENTITY_CHANGED');
+      expect(codeOf(() => assertAnchor({ ...numericOnly, dev: anchor.dev + 1 }))).toBe('DIRECTORY_IDENTITY_CHANGED');
+    });
+
     it.each([
       [4242n, 'A9_TRANSFER_RECONCILED'],
       [9007199254740993n, 'A9_TRANSFER_RECEIPT_BINDING_INVALID'],
     ])('reconcile of a legacy root digest with target ino %s gives %s', async (ino, expected) => {
       const result = await move(); expect(result.code).toBe('A9_TRANSFER_MOVED');
-      fakeIno(p => (p === target ? ino : undefined));
+      fakeStat(p => (p === source ? { dev: 1n, ino: 4241n } : p === target ? { dev: 1n, ino } : undefined));
       // Pre-ADR-0383 writers hashed { path, real, dev, ino } with Number identity.
       const legacyDigest = (dir: string) => {
         const st = fs.statSync(dir, { bigint: true });
