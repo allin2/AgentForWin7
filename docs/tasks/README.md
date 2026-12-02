@@ -23,12 +23,12 @@
 必要验证为定向回归、`build`、`verify:tools`、`test:local`、Electron Node 兼容门禁和 `verify:release`。
 `docs:check` 与 Git 终检绑定最终纯文档提交。
 数据损坏、权限越界或完整性硬门失败时停止下游验证。范围外动作等待负责人授权。
-仅授权本地提交。合入 `main`、推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。
-独立只读复核由 Codex GPT-6.2 Sol（`max`）执行。
+已按负责人“合并”指令快进合入本地 `main`。远端推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。
+独立只读复核由 Codex GPT-6.2 Sol（`max`）启动 R1。
 R1 在 `verify:release` 末尾被服务风控中断，未出具结论。中断前检出 3 项代码缺陷，已在本批次范围内修复。
 R2 由 Gemini 4 Neon（`high`）接替执行，结论为 `FAIL`（P1 2 项），已在本批次范围内修复。
 R3 由 Gemini 4 Neon（`high`）执行，结论为 `FAIL`（P1 1 项、P2 1 项），已在本批次范围内修复。
-R4 由 Gemini 4 Neon（`high`）执行，当前为 `NOT_PERFORMED`。
+R4 由 Gemini 4 Neon（`high`）执行，绑定代码 `27d28028…` 与文档 `26b990bb…`，结论为 `PASS`（`P0=0`、`P1=0`、`P2=0`）。
 
 | 提交 | 内容 | 开发机结果 |
 |---|---|---|

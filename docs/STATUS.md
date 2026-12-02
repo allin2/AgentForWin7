@@ -12,9 +12,9 @@
 
 ## 当前交付、进行中的工作与授权
 
-- checkpoint 轮后快照不可变命名修复的 R3 结论为 `FAIL`，P1 与 P2 各 1 项已在 `27d28028…` 修复并完成开发机验证。分支为 `fix/checkpoint-new-blob-immutability`，基线为 `83d77853…`。R4 独立只读复核为 `NOT_PERFORMED`。 [验证计数与复核状态](#checkpoint-轮后快照不可变命名修复)
+- checkpoint 轮后快照不可变命名修复已完成开发机实施与四轮复核收口，R4 独立只读复核（Gemini 4 Neon，`high`，绑定代码 `27d28028…` 与文档 `26b990bb…`）结论为 `PASS`（`P0=0`、`P1=0`、`P2=0`）。该分支 `fix/checkpoint-new-blob-immutability`（基线 `83d77853…`）已按负责人指令快进合入本地 `main`。远端推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。 [验证计数与复核状态](#checkpoint-轮后快照不可变命名修复)
 
-- 刷盘、保留计量与 Electron 门禁的 R2 独立复核为 `NOT_PERFORMED`。待复核的代码提交为 `9fca7e50…`。 [验证计数与独立复核记录](#刷盘顺序保留计量与-electron-门禁)
+- 刷盘、保留计量与 Electron 门禁已完成开发机实施与两轮复核收口，R2 独立只读复核（Claude Opus 5.5，`high`，绑定代码 `9fca7e50…` 与文档 `751cb86d…`）结论为 `PASS`（`P0=0`、`P1=0`、`P2=0`），已按负责人指令于 `83d7785…` 合入本地 `main`。远端推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。 [验证计数与独立复核记录](#刷盘顺序保留计量与-electron-门禁)
 
 - [A9-79 第二批办公准备](tasks/A9_79_WPS_AND_INTRANET_MAIL_BATCH2.md) 分支 `dev/a9-79-wps-mail-probes`（`a6d132eb…`）已通过第 4 轮独立只读复审（`P0=0`、`P1=0`、`P2=0`）与 arm64 开发机验证（Node `v22.23.1` 与 Electron `22.3.27` / Node `16.17.1` 各 22/22 `PASS`），并经 `integration/a9-79-staging` 合入私有 `staging/main`，未修改 `src/` 产品代码；第 2 节拟定决策按选项 A 保留在任务书内部草案。Windows PowerShell 5.1、Win7 SP1 x64 真实 WPS、D-013 原生清理、企业内网 IMAP、外部/动态 CSS 可见性、正式门 A/B 与公开推送均为 `NOT_PERFORMED` / `NOT_VERIFIED`。
 
@@ -225,7 +225,9 @@ R3 确认 R2 的 P1-2（无 `newHash` 外部事实沿用旧哈希）为 `CLOSED`
 
 全部计数在 `27d28028…` 上一次运行得出，`TMPDIR` 指向 `/data/home/tmp`。
 Electron 门禁中 State 模块与 53 个 Shell 套件共 54 项因原生 SQLite ABI 记为 `NOT_PERFORMED`。
-Gemini 4 Neon（`high`）R4 独立只读复核为 `NOT_PERFORMED`。
+Gemini 4 Neon（`high`）R4 独立只读复核绑定代码 `27d28028…` 与文档 `26b990bb…`，结论为 `PASS`（`P0=0`、`P1=0`、`P2=0`，R3 `P1-1` 与 `P2-1` 均 `CLOSED`，独立执行 15 项目录绑定反例全部在目录树扫描前拒绝，`verify:release` 在评审侧记为 `NOT_PERFORMED`）。
+分支 `fix/checkpoint-new-blob-immutability` 已按负责人“合并”指令快进合入本地 `main`。
+远端推送、Win10 验收机、Win7 实机、托管 macOS CI 与正式门 A/B 均为 `NOT_PERFORMED`。
 
 ### Phase C 开发分支交接
 
