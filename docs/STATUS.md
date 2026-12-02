@@ -12,6 +12,8 @@
 
 ## 当前交付、进行中的工作与授权
 
+- 跨平台 CI 目录身份与配对传输修复已完成开发机实施，六项验证均为 `PASS`。执行代理在本地分支 `fix/ci-workspace-win-macos-identity-transfer`（基线 `9d4802a3…`）提交代码 `5f6a5dc9…`。托管 CI 复验、独立复核、合入 `main`、远端推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。 [验证计数](#跨平台-ci-目录身份与配对传输修复)
+
 - checkpoint 轮后快照不可变命名修复已完成开发机实施与四轮复核收口，R4 独立只读复核（Gemini 4 Neon，`high`，绑定代码 `27d28028…` 与文档 `26b990bb…`）结论为 `PASS`（`P0=0`、`P1=0`、`P2=0`）。该分支 `fix/checkpoint-new-blob-immutability`（基线 `83d77853…`）已按负责人指令快进合入本地 `main`。远端推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。 [验证计数与复核状态](#checkpoint-轮后快照不可变命名修复)
 
 - 刷盘、保留计量与 Electron 门禁已完成开发机实施与两轮复核收口，R2 独立只读复核（Claude Opus 5.5，`high`，绑定代码 `9fca7e50…` 与文档 `751cb86d…`）结论为 `PASS`（`P0=0`、`P1=0`、`P2=0`），已按负责人指令于 `83d7785…` 合入本地 `main`。远端推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。 [验证计数与独立复核记录](#刷盘顺序保留计量与-electron-门禁)
@@ -47,6 +49,42 @@
 - [A9-70](tasks/A9_70_OFFICE_WORKFLOW_BATCH1.md#10-当前交付与接续点)：`APPROVED_FOR_IMPLEMENTATION`。cloud-main 上 OpenCode Hydrogen/xhigh 已基于 `a9-70-p1b` 本地提交 P2～P6 并完成 `claude-opus-5-5`/`high` 独立只读审核（`71b341b..1a3730d` 检出 `P0=0`、`P1=3`、`P2=9`）后的 P1 全量修复与 P2 加固，覆盖流式 ZIP32、DOCX 模板强制数据与边界样张确认门、PPTX 五版式与模板填充、离线单文件 HTML 看板与独立会话 Chromium 108 受限预览、只读邮箱（Worker 隔离、Mock 标 `SURROGATE`、EML/GBK、Win7 危险附件阻断）、办公界面引导/勾选/样张与技能目标确认安装（真实 SQLite checkpoint 撤销）及 `office-lite` 闭包检查。当前均为开发机证据（Node `20.17.0` + Electron `22.3.27`/Node `16.17.1`/Chromium `108`），不声明 Windows Explorer（无 KB2704299 可能乱码 UTF-8 中文名）或 ZIP64，不声明任意排版分页保真，Worker 超时待 Win7 实测；Win10、Win7 实机、正式门 A/B 与公开推送发布为 `NOT_PERFORMED`，不变更 alpha.8 已发布结果。
 - [A9-69](tasks/A9_69_ALPHA8_RELEASE.md)：**COMPLETE，`WIN7-62` 限定接受并已发布**，`A9_69_WIN7_62_PASS_WITH_KNOWN_LIMITS`（`0.3.0-alpha.8`，ADR-0333 / ADR-0320）。本地整合、增量只读独立审核复审（`P0=0`、`P1=0`、`P2=0`）及全量开发机检查已通过，干净源码 `585ea92b…` 单次构建 `Win7CodingAgent-0.3.0-alpha.8-win7-x64.zip`（`111,281,027` 字节、ZIP `3e3970a9…`、manifest `a7ce32a8…`、`3,283` 文件）。Win7 `DEV_CHANNEL` `win762` 取得 **14/14 PASS**（真实 DPAPI 100K/双工作区、非阻塞 `a9.snapshot.get` `326 ms`、128K/队列缩容保留/`auto` 清除及 Chromium 108 DOM；回环 `4` 次，外部模型 `0` 次），运行目录已清理、锁 `inactive`、临时容量例外已移除，证据见本机 `outputs/a9-69-alpha8/win7/RESULT_FINAL.json`。标签 `v0.3.0-alpha.8-win7-62` 准确指向 `585ea92b…`，Pre-release 于 UTC `2026-11-16T06:52:07Z` 公开，4 个附件草稿与公开后回下载核验全部一致，见本机 `outputs/a9-69-alpha8/publish/`；正式门 A/B、双构建与冻结为 `NOT_PERFORMED`。
 - 已结算任务（A9-68 及更早的 A9-4x～A9-6x 交付、ENGINEERING_03～06 环境与 Win7 开发通道记录）的逐项结论、哈希与限制不再在本页重复，见 [STATUS_LOG](STATUS_LOG.md#2026-11-17-自-status-迁入的已结算历史交付记录adr-0340) 与 [任务索引](tasks/README.md)；ADR-0340 规定迁移规则，不改判任何已签结论。
+
+### 跨平台 CI 目录身份与配对传输修复
+
+执行代理在本地分支 `fix/ci-workspace-win-macos-identity-transfer` 修复托管 CI 运行 `46839271033` 暴露的问题。基线为 `main` 的 `9d4802a3…`。
+范围登记与 [ADR-0383](DECISIONS.md#adr-0383-目录锚点与配对传输事实使用精确-64-位文件身份) 由 `ae95bf63…` 提交。修复与回归测试由 `5f6a5dc9…` 提交。
+以下结论的证据层级均为 Linux x64 开发机，绑定代码提交 `5f6a5dc9…`。
+
+| CI 失败 | 根因 | 修复 |
+|---|---|---|
+| macOS：`R4 directory snapshot binding` 7 项 | 测试临时根未规范化，`/var` 与 `/private/var` 不一致。 | 测试临时根改用 `fs.realpathSync`。 |
+| Windows：`a9-checkpoint-hardening.test.ts` 2 项 | 前置断言假设先解析链接再折叠 `..`。Win32 先词法折叠 `..`。 | 该前置断言只在非 Win32 执行。拒绝未规范化路径的断言在全平台保留。 |
+| Windows：`a9-70-office-transfer.test.ts` 11 项 | 64 位 File ID 被截断为 `Number`。发布期间双硬链接叶节点可能解析为临时名。 | 目录锚点与文件事实按 64 位精确身份比较。发布期间只跳过该端点叶节点的规范路径解析。 |
+
+| 新增回归 | 开发机结果 |
+|---|---|
+| `ino` 为 `9007199254740992n` 与 `9007199254740993n` 的目录替换 | `assertAnchor` 与 `execute()` 均报 `DIRECTORY_IDENTITY_CHANGED`。新目录保持为空，源文件不变。 |
+| 仅在 `nlink === 2` 时叶节点解析为临时链接 | `execute()` 与 `executeUndo()` 均成功。叶节点恢复单链接，无临时链接残留。 |
+| 临时链接删除后叶节点仍解析到别处 | 移动与撤销均报 `A9_TRANSFER_REPARSE`。临时链接已清理，另一端文件保留。 |
+| 旧格式根摘要回执 | `ino` 为 `4242` 时对账与撤销通过。`ino` 为 `9007199254740993` 时报 `A9_TRANSFER_RECEIPT_BINDING_INVALID`。 |
+
+修复前复现：基线产品源码加新回归，6 项中 5 项 `FAIL`。旧格式拒绝用例在修复前后均为 `PASS`。
+
+| 验证入口 | Linux x64 开发机计数（代码提交 `5f6a5dc9…`） |
+|---|---|
+| `npm run docs:check` | `PASS`，检查 440 个文件、102 个任务书。 |
+| `npm run verify:tools` | 5 条命令均为 `PASS`。文档工具 29 项 `PASS`。模块依赖反例 269 项 `PASS`。六个守卫文件共 120 项 `PASS`，0 项跳过。 |
+| `npm run test:local -- --module workspace` | 43 套件，总数 789。787 项 `PASS`，0 项 `FAIL`，2 项跳过。 |
+| `node scripts/verify_integration.mjs --daily --runtime electron-node` | Electron 22.3.27 / Node 16.17.1。6 个模块，189 套件，总数 3,343。3,341 项 `PASS`，0 项 `FAIL`，2 项跳过。 |
+| `npm run test:local` | Node 20.17.0。7 个模块，277 套件，总数 5,640。5,626 项 `PASS`，0 项 `FAIL`，14 项跳过。 |
+| `npm run verify:release` | 总数 439。423 项 `PASS`，0 项 `FAIL`。16 项 `NOT_PERFORMED`（历史归档缺失 11、历史候选包缺失 2、Windows PowerShell 5.1 缺失 3）。 |
+
+Electron 门禁中 State 模块与 53 个 Shell 套件共 54 项因原生 SQLite ABI 记为 `NOT_PERFORMED`。
+`test:local` 第 1 次全量即为 `PASS`。`workspace` 之外的模块无失败。
+Windows 与 macOS 路径语义只在开发机以模拟方式覆盖。托管 CI 复验为 `NOT_PERFORMED`，修复在真实 Windows 与 macOS 上的结果为 `UNKNOWN`。
+独立复核、合入 `main`、远端推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。
+[本批次授权](tasks/README.md#跨平台-ci-目录身份与配对传输修复)
 
 ### 刷盘顺序、保留计量与 Electron 门禁
 
