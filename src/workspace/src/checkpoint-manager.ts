@@ -593,6 +593,26 @@ export class CheckpointManager {
   }
 
   /**
+   * Directory snapshots bind exactly like file snapshots: a normalized
+   * absolute manifest string whose lexical parent is the unlinked
+   * `snapshots/<turnId>/<relPathHash>/` directory and whose name is
+   * `<role>.dir`. Location and role are checked before any byte is scanned.
+   */
+  private validateBoundDirectory(
+    candidate: unknown,
+    turnId: string,
+    relPath: string,
+    role: 'baseline' | 'original' | 'current',
+    label: string,
+    notBoundMessage: string,
+  ): string {
+    const artifact = this.assertRecoveryArtifact(candidate, this.snapshotsRoot, label, 'directory');
+    this.assertBoundSnapshotLocation(candidate as string, artifact, turnId, relPath, label, notBoundMessage);
+    if (path.basename(artifact) !== `${role}.dir`) throw new Error(notBoundMessage);
+    return artifact;
+  }
+
+  /**
    * A bound file snapshot must sit directly in the unredirected
    * `snapshots/<turnId>/<relPathHash>/` directory, both as written in the
    * manifest and after canonicalisation. Neither the Turn directory, the path
@@ -600,7 +620,9 @@ export class CheckpointManager {
    * redirected parent (or another Turn's linked parent) onto the bound location.
    * The manifest string itself must already be absolute and normalized: later
    * reads use it verbatim, and the kernel resolves `link/..` through the link
-   * while path.resolve folds it lexically.
+   * while path.resolve folds it lexically. Directory snapshots
+   * (`<role>.dir`) use the same check; `notBoundMessage` keeps their
+   * established diagnostics.
    */
   private assertBoundSnapshotLocation(
     candidate: string,
@@ -608,6 +630,7 @@ export class CheckpointManager {
     turnId: string,
     relPath: string,
     label: string,
+    notBoundMessage = `${label} is not bound to its turn, file path and role`,
   ): void {
     const relPathHash = this.hashBytes(Buffer.from(relPath, 'utf8'));
     const turnDir = path.join(this.snapshotsRoot, turnId);
@@ -618,7 +641,7 @@ export class CheckpointManager {
     if (!this.isNormalizedAbsolute(candidate)
       || !this.samePath(path.dirname(lexicalCandidate), path.resolve(bindingDir))
       || !this.samePath(artifact, path.join(canonicalSnapshotsRoot, turnId, relPathHash, name))) {
-      throw new Error(`${label} is not bound to its turn, file path and role`);
+      throw new Error(notBoundMessage);
     }
     for (const entry of [turnDir, bindingDir, lexicalCandidate]) {
       if (fs.lstatSync(entry).isSymbolicLink()) {
@@ -1014,17 +1037,14 @@ export class CheckpointManager {
       }
       for (const snapshotField of ['originalSnapshotPath', 'currentStateSnapshotPath']) {
         if (raw[snapshotField] !== undefined) {
-          const snapshotPath = this.assertRecoveryArtifact(raw[snapshotField], this.snapshotsRoot, `checkpoint change ${key}.${snapshotField}`, 'directory');
-          this.assertSnapshotNotSensitive(snapshotPath, `checkpoint change ${key}.${snapshotField}`);
-          if (bound) {
-            const role = snapshotField === 'originalSnapshotPath'
-              ? (raw.originalSnapshotRole === 'baseline' ? 'baseline' : 'original')
-              : 'current';
-            const expectedSnapshotPath = fs.realpathSync(this.snapshotPath(requestedTurnId, filePath, role));
-            if (!this.isNormalizedAbsolute(raw[snapshotField] as string) || snapshotPath !== expectedSnapshotPath) {
-              throw new Error(`checkpoint change ${key}.${snapshotField} is not bound to its turn and file path`);
-            }
-          }
+          const label = `checkpoint change ${key}.${snapshotField}`;
+          const role = snapshotField === 'originalSnapshotPath'
+            ? (raw.originalSnapshotRole === 'baseline' ? 'baseline' : 'original')
+            : 'current';
+          const snapshotPath = this.validateBoundDirectory(
+            raw[snapshotField], requestedTurnId, filePath, role, label, `${label} is not bound to its turn and file path`,
+          );
+          this.assertSnapshotNotSensitive(snapshotPath, label);
           const expectedTreeHash = snapshotField === 'originalSnapshotPath' ? raw.originalTreeHash : raw.currentStateTreeHash;
           if (expectedTreeHash !== undefined && this.hashDirectoryTree(snapshotPath) !== expectedTreeHash) {
             throw new Error(`checkpoint change ${key}.${snapshotField} tree SHA-256 mismatch`);
@@ -1083,11 +1103,12 @@ export class CheckpointManager {
         if (!this.isPlainRecord(raw)) throw new Error(`checkpoint external baseline directory is invalid: ${relPath}`);
         this.assertWorkspaceRelativePath(relPath, 'checkpoint external baseline directory path');
         this.assertNotSensitive(relPath, 'checkpoint external baseline directory path');
-        const artifact = this.assertRecoveryArtifact(raw.snapshotPath, this.snapshotsRoot, 'checkpoint external baseline directory', 'directory');
-        const expectedPath = fs.realpathSync(this.snapshotPath(requestedTurnId, relPath, 'baseline'));
-        if (artifact !== expectedPath || typeof raw.treeHash !== 'string'
-          || this.hashDirectoryTree(artifact) !== raw.treeHash) {
-          throw new Error(`checkpoint external baseline directory binding is invalid: ${relPath}`);
+        const bindingInvalid = `checkpoint external baseline directory binding is invalid: ${relPath}`;
+        const artifact = this.validateBoundDirectory(
+          raw.snapshotPath, requestedTurnId, relPath, 'baseline', `checkpoint external baseline directory ${relPath}`, bindingInvalid,
+        );
+        if (typeof raw.treeHash !== 'string' || this.hashDirectoryTree(artifact) !== raw.treeHash) {
+          throw new Error(bindingInvalid);
         }
         this.assertSnapshotNotSensitive(artifact, 'checkpoint external baseline directory');
         directories[relPath] = raw as unknown as PersistedExternalBaseline['directories'][string];

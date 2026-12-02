@@ -1425,3 +1425,222 @@ describe('ADR-0382 content-addressed post-mutation snapshots', () => {
     });
   });
 });
+
+describe('R4 directory snapshot binding', () => {
+  const sha = (value: string) => crypto.createHash('sha256').update(Buffer.from(value, 'utf8')).digest('hex');
+  let root: string;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-checkpoint-dir-binding-'));
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const tryLink = (target: string, link: string): boolean => {
+    try {
+      fs.symlinkSync(target, link, 'junction');
+      return true;
+    } catch (error) {
+      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return false;
+      throw error;
+    }
+  };
+
+  const expectColdLoadRejects = async (turnId: string, pattern: RegExp) => {
+    expect(() => new CheckpointManager(root).loadCheckpoint(turnId)).toThrow(pattern);
+    await expect(new CheckpointManager(root).loadCheckpointAsync(turnId)).rejects.toThrow(pattern);
+  };
+
+  const recoveryRoot = () => path.join(root, '.agent_recovery');
+  const snapshotsRoot = () => path.join(recoveryRoot(), 'snapshots');
+  const manifestPath = (turnId: string) => path.join(recoveryRoot(), 'checkpoints', `${turnId}.json`);
+  const readManifest = (turnId: string) => JSON.parse(fs.readFileSync(manifestPath(turnId), 'utf8'));
+  const writeManifest = (turnId: string, manifest: unknown) => {
+    fs.writeFileSync(manifestPath(turnId), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  };
+  const bindingDir = (turnId: string, relPath: string) => path.join(snapshotsRoot(), turnId, sha(relPath));
+
+  it('rejects unnormalized external baseline directory paths in sync, async and reconciliation loads', async () => {
+    const turnId = 'turn-baseline-dir-unnormalized';
+    fs.mkdirSync(path.join(root, 'base'));
+    fs.writeFileSync(path.join(root, 'base', 'child.txt'), 'turn-entry', 'utf8');
+    await new A9WorkspaceService(root).freezeTurnBaseline(turnId);
+    const genuine = readManifest(turnId).externalBaseline.directories.base.snapshotPath as string;
+    expect(genuine).toBe(path.join(bindingDir(turnId, 'base'), 'baseline.dir'));
+    const pristine = fs.readFileSync(manifestPath(turnId));
+    // Validation hashes the lexically resolved path; undo would use the manifest string verbatim.
+    const outsideRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-baseline-dir-outside-'));
+    fs.mkdirSync(path.join(outsideRoot, 'inner'));
+    fs.mkdirSync(path.join(outsideRoot, 'baseline.dir'));
+    fs.writeFileSync(path.join(outsideRoot, 'baseline.dir', 'outside-marker.txt'), 'outside', 'utf8');
+    const evilLink = path.join(bindingDir(turnId, 'base'), 'evilLink');
+    const linked = tryLink(path.join(outsideRoot, 'inner'), evilLink);
+    const relative = path.relative(process.cwd(), genuine);
+    const cases: Array<[string, string | undefined]> = [
+      ['link then parent segment', linked ? `${evilLink}${path.sep}..${path.sep}baseline.dir` : undefined],
+      ['current directory segment', `${bindingDir(turnId, 'base')}${path.sep}.${path.sep}baseline.dir`],
+      ['relative path', path.isAbsolute(relative) ? undefined : relative],
+    ];
+    const pattern = /checkpoint external baseline directory binding is invalid: base/;
+    fs.rmSync(path.join(root, 'base'), { recursive: true, force: true });
+    let executed = 0;
+    try {
+      for (const [label, candidate] of cases) {
+        if (candidate === undefined) continue;
+        executed += 1;
+        // Lexically the candidate names the genuine snapshot; the kernel may not.
+        expect(path.resolve(candidate)).toBe(genuine);
+        // The kernel follows the link before `..`, reaching the outside tree.
+        if (label.startsWith('link')) expect(fs.readdirSync(candidate)).toEqual(['outside-marker.txt']);
+        const manifest = JSON.parse(pristine.toString('utf8'));
+        manifest.externalBaseline.directories.base.snapshotPath = candidate;
+        writeManifest(turnId, manifest);
+        const tampered = fs.readFileSync(manifestPath(turnId));
+        await expectColdLoadRejects(turnId, pattern);
+        // Reconciliation must not copy the path into a change record or persist anything.
+        const service = new A9WorkspaceService(root);
+        await expect(service.reconcilePendingExternalBaseline(turnId)).rejects.toThrow(pattern);
+        expect(() => service.getCheckpointManager().undoTurn(turnId)).toThrow(pattern);
+        expect(fs.readFileSync(manifestPath(turnId))).toEqual(tampered);
+        expect(fs.existsSync(path.join(root, 'base'))).toBe(false);
+        expect(fs.readdirSync(genuine)).toEqual([]);
+      }
+    } finally {
+      if (linked) fs.unlinkSync(evilLink);
+      fs.rmSync(outsideRoot, { recursive: true, force: true });
+    }
+    expect(executed).toBeGreaterThanOrEqual(process.platform === 'win32' ? 1 : cases.length);
+
+    fs.writeFileSync(manifestPath(turnId), pristine);
+    const service = new A9WorkspaceService(root);
+    const reconciled = await service.reconcilePendingExternalBaseline(turnId);
+    const persisted = readManifest(turnId);
+    expect(persisted.changes.base.originalSnapshotPath).toBe(genuine);
+    expect(service.getCheckpointManager().confirmExternalUndo(turnId, reconciled!.confirmationId)).toBe(true);
+    const outcome = service.getCheckpointManager().undoTurn(turnId);
+    expect(outcome.errors).toEqual([]);
+    expect(outcome.drifted).toEqual([]);
+    expect(fs.readFileSync(path.join(root, 'base', 'child.txt'), 'utf8')).toBe('turn-entry');
+    expect(fs.existsSync(path.join(root, 'base', 'outside-marker.txt'))).toBe(false);
+  });
+
+  type Target = 'originalSnapshotPath' | 'currentStateSnapshotPath' | 'externalBaseline';
+  const targets: Array<[Target, string, string]> = [
+    ['originalSnapshotPath', 'assets', 'original.dir'],
+    ['currentStateSnapshotPath', 'node', 'current.dir'],
+    ['externalBaseline', 'base', 'baseline.dir'],
+  ];
+  const patternFor = (target: Target, relPath: string) => (target === 'externalBaseline'
+    ? new RegExp(`checkpoint external baseline directory (${relPath} is a link|binding is invalid: ${relPath})`)
+    : new RegExp(`${relPath}\\.${target} (is a link|is not bound to its turn and file path)`));
+
+  /** Builds every directory snapshot kind for one Turn from identical workspace contents. */
+  const buildTurn = async (turnId: string) => {
+    for (const name of ['assets', 'node', 'base']) fs.rmSync(path.join(root, name), { recursive: true, force: true });
+    fs.mkdirSync(path.join(root, 'assets'));
+    fs.writeFileSync(path.join(root, 'assets', 'value.txt'), 'assets', 'utf8');
+    fs.writeFileSync(path.join(root, 'node'), 'node file', 'utf8');
+    fs.mkdirSync(path.join(root, 'base'));
+    const service = new A9WorkspaceService(root);
+    await service.freezeTurnBaseline(turnId);
+    const manager = service.getCheckpointManager();
+    manager.recordPreMutation(turnId, 'assets');
+    manager.recordPreMutation(turnId, 'node');
+    fs.rmSync(path.join(root, 'node'));
+    fs.mkdirSync(path.join(root, 'node'));
+    fs.writeFileSync(path.join(root, 'node', 'value.txt'), 'node dir', 'utf8');
+    manager.recordPreMutation(turnId, 'node');
+    const manifest = readManifest(turnId);
+    expect(path.basename(manifest.changes.assets.originalSnapshotPath)).toBe('original.dir');
+    expect(path.basename(manifest.changes.node.currentStateSnapshotPath)).toBe('current.dir');
+    expect(path.basename(manifest.externalBaseline.directories.base.snapshotPath)).toBe('baseline.dir');
+  };
+
+  /** Keeps only the directory snapshot under test, so no other artifact can refuse first. */
+  const isolate = (turnId: string, target: Target) => {
+    const manifest = readManifest(turnId);
+    if (target === 'externalBaseline') {
+      manifest.changes = {};
+      manifest.externalBaseline.files = {};
+      manifest.externalBaseline.directories = { base: manifest.externalBaseline.directories.base };
+    } else {
+      const relPath = target === 'originalSnapshotPath' ? 'assets' : 'node';
+      const record = manifest.changes[relPath];
+      delete record.originalBlobPath;
+      delete record.originalHash;
+      manifest.changes = { [relPath]: record };
+      delete manifest.externalBaseline;
+    }
+    writeManifest(turnId, manifest);
+    return fs.readFileSync(manifestPath(turnId));
+  };
+  const setField = (turnId: string, target: Target, relPath: string, value: string) => {
+    const manifest = readManifest(turnId);
+    if (target === 'externalBaseline') manifest.externalBaseline.directories[relPath].snapshotPath = value;
+    else manifest.changes[relPath][target] = value;
+    writeManifest(turnId, manifest);
+  };
+  const getField = (turnId: string, target: Target, relPath: string): string => {
+    const manifest = readManifest(turnId);
+    return target === 'externalBaseline'
+      ? manifest.externalBaseline.directories[relPath].snapshotPath
+      : manifest.changes[relPath][target];
+  };
+
+  it.each(targets)('rejects %s reached through a linked alias of its binding directory', async (target, relPath, name) => {
+    const turnId = `turn-dir-alias-${relPath}`;
+    await buildTurn(turnId);
+    const pristine = isolate(turnId, target);
+    const genuine = getField(turnId, target, relPath);
+    expect(new CheckpointManager(root).loadCheckpoint(turnId)).not.toBeNull();
+    const alias = path.join(snapshotsRoot(), 'other-alias');
+    if (!tryLink(bindingDir(turnId, relPath), alias)) return;
+    try {
+      const candidate = path.join(alias, name);
+      // The alias resolves to the genuine bound bytes.
+      expect(fs.realpathSync(candidate)).toBe(fs.realpathSync(genuine));
+      setField(turnId, target, relPath, candidate);
+      await expectColdLoadRejects(turnId, patternFor(target, relPath));
+    } finally {
+      fs.unlinkSync(alias);
+    }
+    fs.writeFileSync(manifestPath(turnId), pristine);
+    expect(getField(turnId, target, relPath)).toBe(genuine);
+    expect(new CheckpointManager(root).loadCheckpoint(turnId)).not.toBeNull();
+    expect(await new CheckpointManager(root).loadCheckpointAsync(turnId)).not.toBeNull();
+  });
+
+  it.each(targets)('rejects %s when turn-2 binding or Turn directories link to turn-1', async (target, relPath, name) => {
+    const first = `turn-1-${relPath}`;
+    const second = `turn-2-${relPath}`;
+    await buildTurn(first);
+    await buildTurn(second);
+    isolate(second, target);
+    expect(getField(second, target, relPath)).toBe(path.join(bindingDir(second, relPath), name));
+    expect(new CheckpointManager(root).loadCheckpoint(second)).not.toBeNull();
+    const redirect = async (genuineDir: string, otherDir: string) => {
+      const moved = `${genuineDir}-moved`;
+      fs.renameSync(genuineDir, moved);
+      if (!tryLink(otherDir, genuineDir)) {
+        fs.renameSync(moved, genuineDir);
+        return;
+      }
+      try {
+        // The genuine manifest path now resolves to turn-1 bytes with an identical tree hash.
+        expect(fs.realpathSync(getField(second, target, relPath)))
+          .toBe(fs.realpathSync(path.join(bindingDir(first, relPath), name)));
+        await expectColdLoadRejects(second, patternFor(target, relPath));
+      } finally {
+        fs.unlinkSync(genuineDir);
+        fs.renameSync(moved, genuineDir);
+      }
+    };
+    await redirect(bindingDir(second, relPath), bindingDir(first, relPath));
+    await redirect(path.join(snapshotsRoot(), second), path.join(snapshotsRoot(), first));
+    expect(new CheckpointManager(root).loadCheckpoint(second)).not.toBeNull();
+    expect(await new CheckpointManager(root).loadCheckpointAsync(second)).not.toBeNull();
+  });
+});
