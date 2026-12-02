@@ -27,8 +27,9 @@
 
 | 提交 | 内容 | 开发机结果 |
 |---|---|---|
-| `ae95bf63…` | 范围登记与 ADR-0383。 | 文档提交，无代码改动。 |
+| `ae95bf6c…` | 范围登记与 ADR-0383。 | 文档提交，无代码改动。 |
 | `5f6a5dc9…` | Workspace 修复、两处测试前置修正与 6 项新增回归。 | 两个定向测试文件共 126 项 `PASS`、1 项跳过。六项验证见 [STATUS 的本批次记录](../STATUS.md#跨平台-ci-目录身份与配对传输修复)。 |
+| `7954287e…` | 修复 R1 P1-1/P2-1：`assertAnchor` 强制成对精确字段校验并补充单测；旧格式根摘要回归固定 `source`/`target` 模拟 `dev`/`ino`。 | Workspace `788` `PASS`/`2` 跳过，Electron 22 Node 16 `788` `PASS`/`2` 跳过，`verify:tools` 5 条命令 `PASS`。非 Workspace 模块复跑与正式发布门本次为 `NOT_PERFORMED`。 |
 
 ### checkpoint 轮后快照不可变命名修复
 

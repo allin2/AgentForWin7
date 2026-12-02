@@ -53,8 +53,9 @@
 ### 跨平台 CI 目录身份与配对传输修复
 
 执行代理在本地分支 `fix/ci-workspace-win-macos-identity-transfer` 修复托管 CI 运行 `46839271033` 暴露的问题。基线为 `main` 的 `9d4802a3…`。
-范围登记与 [ADR-0383](DECISIONS.md#adr-0383-目录锚点与配对传输事实使用精确-64-位文件身份) 由 `ae95bf63…` 提交。修复与回归测试由 `5f6a5dc9…` 提交。
-以下结论的证据层级均为 Linux x64 开发机，绑定代码提交 `5f6a5dc9…`。
+范围登记与 [ADR-0383](DECISIONS.md#adr-0383-目录锚点与配对传输事实使用精确-64-位文件身份) 由 `ae95bf6c…` 提交。首发修复与回归测试由 `5f6a5dc9…` 提交。
+Gemini 4 Neon（`high`）R1 独立复核裁定 `FAIL`（`P0=0`、`P1=1`、`P2=2`），指出旧格式根摘要测试未固定 `source` 的 64 位身份、`assertAnchor` 单侧字段未 fail-closed，以及 `ae95bf6c…` 笔误。
+R1 修复代码提交为 `7954287e…`。以下两张历史基线表格绑定代码提交 `5f6a5dc9…`，证据层级为 Linux x64 开发机。
 
 | CI 失败 | 根因 | 修复 |
 |---|---|---|
@@ -82,7 +83,15 @@
 
 Electron 门禁中 State 模块与 53 个 Shell 套件共 54 项因原生 SQLite ABI 记为 `NOT_PERFORMED`。
 `test:local` 第 1 次全量即为 `PASS`。`workspace` 之外的模块无失败。
-Windows 与 macOS 路径语义只在开发机以模拟方式覆盖。托管 CI 复验为 `NOT_PERFORMED`，修复在真实 Windows 与 macOS 上的结果为 `UNKNOWN`。
+
+| 验证入口 | Linux x64 开发机计数（R1 修复代码提交 `7954287e…`） |
+|---|---|
+| `npm run test:local -- --module workspace` | Node 20.17.0。43 套件，总数 790（含 `assertAnchor` 半残缺/异常 `devId`/`inoId` 新增回归）。788 项 `PASS`，0 项 `FAIL`，2 项跳过。 |
+| `node scripts/verify_integration.mjs --daily --module workspace --runtime electron-node` | Electron 22.3.27 / Node 16.17.1。43 套件，总数 790。788 项 `PASS`，0 项 `FAIL`，2 项跳过，0 项因 SQLite ABI 记为 `NOT_PERFORMED`。 |
+| `npm run verify:tools` | 5 条命令均为 `PASS`（文档工具 29 项、模块依赖反例 269 项、守卫测试 120 项）。 |
+| `npm run test:local`（非 Workspace 模块）、`npm run verify:release` | 针对 `7954287e…` 为 `NOT_PERFORMED`（上一次通过绑定 `5f6a5dc9…`）。 |
+
+Windows 与 macOS 路径语义只在开发机以模拟方式覆盖。托管 CI 复验、Win10 验收机与 Win7 实机均为 `NOT_PERFORMED`，修复在真实 Windows 与 macOS 上的结果为 `UNKNOWN`。
 独立复核、合入 `main`、远端推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。
 [本批次授权](tasks/README.md#跨平台-ci-目录身份与配对传输修复)
 
