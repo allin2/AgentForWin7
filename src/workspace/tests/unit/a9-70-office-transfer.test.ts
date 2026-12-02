@@ -576,8 +576,11 @@ describe('A9-70 paired transfer current dist', () => {
       delete numericOnly.devId;
       delete numericOnly.inoId;
       expect(codeOf(() => assertAnchor(numericOnly))).toBeUndefined();
-      expect(codeOf(() => assertAnchor({ ...numericOnly, ino: anchor.ino + 1 }))).toBe('DIRECTORY_IDENTITY_CHANGED');
-      expect(codeOf(() => assertAnchor({ ...numericOnly, dev: anchor.dev + 1 }))).toBe('DIRECTORY_IDENTITY_CHANGED');
+      // Host File IDs on NTFS/ReFS can exceed Number.MAX_SAFE_INTEGER, where `ino + 1 === ino`.
+      const differentIno = anchor.ino === 1 ? 2 : 1;
+      const differentDev = anchor.dev === 1 ? 2 : 1;
+      expect(codeOf(() => assertAnchor({ ...numericOnly, ino: differentIno }))).toBe('DIRECTORY_IDENTITY_CHANGED');
+      expect(codeOf(() => assertAnchor({ ...numericOnly, dev: differentDev }))).toBe('DIRECTORY_IDENTITY_CHANGED');
     });
 
     it.each([
