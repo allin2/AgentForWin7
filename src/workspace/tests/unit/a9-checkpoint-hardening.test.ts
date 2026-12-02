@@ -1,3 +1,4 @@
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -110,7 +111,7 @@ describe('A9-08 checkpoint identity, drift and restart hardening', () => {
         throw Object.assign(new Error('fixture post-mutation manifest EPERM'), { code: 'EPERM' });
       }
       renameSync(from, to);
-      if (path.basename(String(to)) === 'new.bin') newBlobPublished = true;
+      if (/^new-[a-f0-9]{32}\.bin$/.test(path.basename(String(to)))) newBlobPublished = true;
     });
     try {
       await expect(write('a.txt', 'after a')).rejects.toThrow(/Checkpoint 清单写入失败.*fixture post-mutation manifest EPERM/);
@@ -712,5 +713,321 @@ describe('A9-08 checkpoint identity, drift and restart hardening', () => {
 
     expect(replaced).toBe(true);
     expect(fs.readFileSync(target, 'utf8')).toBe('user-after-install');
+  });
+});
+
+describe('ADR-0382 content-addressed post-mutation snapshots', () => {
+  const sha = (value: string) => crypto.createHash('sha256').update(Buffer.from(value, 'utf8')).digest('hex');
+  const newName = (content: string) => `new-${sha(content).slice(0, 32)}.bin`;
+  const names = ['a.txt', 'b.txt', 'c.txt'];
+  let root: string;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-checkpoint-new-blob-'));
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const fixture = (turnId: string) => {
+    for (const name of names) fs.writeFileSync(path.join(root, name), `before ${name}`, 'utf8');
+    const service = new A9WorkspaceService(root);
+    const checkpoints = service.getCheckpointManager();
+    const recoveryRoot = checkpoints.getRecoveryRoot();
+    const manifest = path.join(recoveryRoot, 'checkpoints', `${turnId}.json`);
+    const snapshotDir = (relPath: string, turn = turnId) => path.join(recoveryRoot, 'snapshots', turn, sha(relPath));
+    const write = async (name: string, content: string, turn = turnId) => {
+      await service.read(name, { encoding: 'utf-8' });
+      return service.write(name, content, { turnId: turn, encoding: 'utf-8' });
+    };
+    const isNewSnapshot = (to: unknown, relPath: string) => path.dirname(String(to)) === snapshotDir(relPath)
+      && path.basename(String(to)).startsWith('new');
+    return { service, checkpoints, recoveryRoot, manifest, snapshotDir, write, isNewSnapshot };
+  };
+
+  const readManifest = (manifest: string) => JSON.parse(fs.readFileSync(manifest, 'utf8'));
+
+  it.each(['fsyncSync', 'renameSync'] as const)(
+    'keeps the published a.txt facts when the second new snapshot fails in %s',
+    async (failing) => {
+      const turnId = `turn-new-blob-${failing.replace('Sync', '')}`;
+      const { checkpoints, snapshotDir, write } = fixture(turnId);
+      await write('b.txt', 'after b');
+      await write('a.txt', 'A1');
+      const aDir = snapshotDir('a.txt');
+      const mutableFs: typeof fs = require('fs');
+      let failed = false;
+      if (failing === 'fsyncSync') {
+        const open = fs.openSync;
+        const fsync = fs.fsyncSync;
+        const temporary = new Map<number, string>();
+        jest.spyOn(mutableFs, 'openSync').mockImplementation((file, flags, mode) => {
+          const fd = open(file, flags, mode);
+          if (flags === 'wx') temporary.set(fd, String(file));
+          return fd;
+        });
+        jest.spyOn(mutableFs, 'fsyncSync').mockImplementation((fd) => {
+          if (!failed && path.dirname(temporary.get(fd) ?? '') === aDir) {
+            failed = true;
+            throw Object.assign(new Error('fixture new snapshot fsync EIO'), { code: 'EIO' });
+          }
+          fsync(fd);
+        });
+      } else {
+        const rename = fs.renameSync;
+        jest.spyOn(mutableFs, 'renameSync').mockImplementation((from, to) => {
+          if (!failed && path.dirname(String(to)) === aDir && path.basename(String(to)).startsWith('new')) {
+            failed = true;
+            throw Object.assign(new Error('fixture new snapshot rename EPERM'), { code: 'EPERM' });
+          }
+          rename(from, to);
+        });
+      }
+      try {
+        await expect(write('a.txt', 'A2')).rejects.toThrow(/fixture new snapshot/);
+      } finally {
+        jest.restoreAllMocks();
+      }
+      expect(failed).toBe(true);
+      expect(fs.readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('A2');
+      const memory = checkpoints.loadCheckpoint(turnId)!.changes['a.txt'];
+      expect(memory.newHash).toBe(sha('A1'));
+      expect(fs.readFileSync(memory.newBlobPath!, 'utf8')).toBe('A1');
+      expect(fs.readdirSync(aDir).sort()).toEqual([newName('A1'), 'original.bin']);
+
+      await write('c.txt', 'after c');
+      const reloaded = new CheckpointManager(root);
+      const checkpoint = reloaded.loadCheckpoint(turnId);
+      expect(checkpoint!.changes['a.txt'].newHash).toBe(sha('A1'));
+      expect(path.basename(checkpoint!.changes['a.txt'].newBlobPath!)).toBe(newName('A1'));
+
+      const outcome = reloaded.undoTurn(turnId);
+      expect(outcome.errors).toEqual([]);
+      expect(outcome.drifted).toEqual([expect.stringContaining('a.txt')]);
+      expect(outcome.restored.map(result => result.split(' ')[0]).sort()).toEqual(['b.txt', 'c.txt']);
+      expect(fs.readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('A2');
+      expect(fs.readFileSync(path.join(root, 'b.txt'), 'utf8')).toBe('before b.txt');
+      expect(fs.readFileSync(path.join(root, 'c.txt'), 'utf8')).toBe('before c.txt');
+      expect(new CheckpointManager(root).loadCheckpoint(turnId)).toBeDefined();
+    },
+  );
+
+  it.each(['cold-sync', 'cold-async', 'revalidate', 'revalidate-async'] as const)(
+    'loads the old manifest and A1 snapshot after the second a.txt manifest write fails (%s)',
+    async (mode) => {
+      const turnId = `turn-new-blob-crash-${mode}`;
+      const { checkpoints, manifest, write, isNewSnapshot } = fixture(turnId);
+      await write('b.txt', 'after b');
+      await write('a.txt', 'A1');
+      const mutableFs: typeof fs = require('fs');
+      const rename = fs.renameSync;
+      let published = false;
+      let failed = false;
+      jest.spyOn(mutableFs, 'renameSync').mockImplementation((from, to) => {
+        if (String(to) === manifest && published && !failed) {
+          failed = true;
+          throw Object.assign(new Error('fixture post-mutation manifest EPERM'), { code: 'EPERM' });
+        }
+        rename(from, to);
+        if (isNewSnapshot(to, 'a.txt')) published = true;
+      });
+      try {
+        await expect(write('a.txt', 'A2')).rejects.toThrow(/Checkpoint 清单写入失败.*fixture post-mutation manifest EPERM/);
+      } finally {
+        jest.restoreAllMocks();
+      }
+      expect(failed).toBe(true);
+      expect(fs.readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('A2');
+
+      let manager: CheckpointManager;
+      let checkpoint;
+      if (mode === 'cold-sync') {
+        manager = new CheckpointManager(root);
+        checkpoint = manager.loadCheckpoint(turnId);
+      } else if (mode === 'cold-async') {
+        manager = new CheckpointManager(root);
+        checkpoint = await manager.loadCheckpointAsync(turnId);
+      } else if (mode === 'revalidate') {
+        manager = checkpoints;
+        manager.revalidatePersistedTurns();
+        checkpoint = manager.loadCheckpoint(turnId);
+      } else {
+        manager = checkpoints;
+        await manager.revalidatePersistedTurnsAsync();
+        checkpoint = await manager.loadCheckpointAsync(turnId);
+      }
+      expect(checkpoint).toBeDefined();
+      const record = checkpoint!.changes['a.txt'];
+      expect(record.newHash).toBe(sha('A1'));
+      expect(path.basename(record.newBlobPath!)).toBe(newName('A1'));
+      expect(fs.readFileSync(record.newBlobPath!, 'utf8')).toBe('A1');
+
+      const outcome = manager.undoTurn(turnId);
+      expect(outcome.errors).toEqual([]);
+      expect(outcome.drifted).toEqual([expect.stringContaining('a.txt')]);
+      expect(outcome.restored.map(result => result.split(' ')[0])).toEqual(['b.txt']);
+      expect(fs.readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('A2');
+      expect(fs.readFileSync(path.join(root, 'b.txt'), 'utf8')).toBe('before b.txt');
+      expect(fs.readFileSync(path.join(root, 'c.txt'), 'utf8')).toBe('before c.txt');
+    },
+  );
+
+  it('keeps legacy new.bin manifests loadable, reviewable and undoable', async () => {
+    const turnId = 'turn-legacy-new-bin';
+    const { manifest, snapshotDir, write } = fixture(turnId);
+    await write('a.txt', 'A1');
+    const parsed = readManifest(manifest);
+    const legacy = path.join(snapshotDir('a.txt'), 'new.bin');
+    fs.renameSync(parsed.changes['a.txt'].newBlobPath, legacy);
+    parsed.changes['a.txt'].newBlobPath = legacy;
+    fs.writeFileSync(manifest, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
+
+    const cold = new CheckpointManager(root);
+    expect(cold.loadCheckpoint(turnId)!.changes['a.txt'].newBlobPath).toBe(legacy);
+    expect(cold.getTurnDiff(turnId)).toEqual([expect.objectContaining({ path: 'a.txt', diffText: expect.stringContaining('+A1') })]);
+    expect(cold.getTurnReview(turnId)!.files).toEqual([expect.objectContaining({ path: 'a.txt', additions: 1, deletions: 1 })]);
+    const asyncPreview = await new CheckpointManager(root).getTurnDiffAndReviewAsync(turnId);
+    expect(asyncPreview.diff).toEqual(cold.getTurnDiff(turnId));
+    expect(asyncPreview.review).toEqual(cold.getTurnReview(turnId));
+
+    // A restarted writer continues the legacy Turn with an immutable snapshot.
+    const restarted = new A9WorkspaceService(root);
+    await restarted.read('a.txt', { encoding: 'utf-8' });
+    await restarted.write('a.txt', 'A2', { turnId, encoding: 'utf-8' });
+    expect(fs.readFileSync(legacy, 'utf8')).toBe('A1');
+    expect(fs.readdirSync(snapshotDir('a.txt')).sort()).toEqual([newName('A2'), 'new.bin', 'original.bin']);
+    expect(path.basename(readManifest(manifest).changes['a.txt'].newBlobPath)).toBe(newName('A2'));
+
+    const outcome = new CheckpointManager(root).undoTurn(turnId);
+    expect(outcome).toEqual({ restored: [expect.stringMatching(/^a\.txt/)], errors: [], drifted: [] });
+    expect(fs.readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('before a.txt');
+  });
+
+  it('keeps the legacy new.bin undo path intact without a later write', async () => {
+    const turnId = 'turn-legacy-new-bin-undo';
+    const { manifest, snapshotDir, write } = fixture(turnId);
+    await write('a.txt', 'A1');
+    const parsed = readManifest(manifest);
+    const legacy = path.join(snapshotDir('a.txt'), 'new.bin');
+    fs.renameSync(parsed.changes['a.txt'].newBlobPath, legacy);
+    parsed.changes['a.txt'].newBlobPath = legacy;
+    fs.writeFileSync(manifest, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
+
+    expect(await new CheckpointManager(root).loadCheckpointAsync(turnId)).toBeDefined();
+    const outcome = new CheckpointManager(root).undoTurn(turnId);
+    expect(outcome).toEqual({ restored: [expect.stringMatching(/^a\.txt/)], errors: [], drifted: [] });
+    expect(fs.readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('before a.txt');
+  });
+
+  it('rejects forged, rebound, escaped and linked new snapshot paths in sync and async loads', async () => {
+    const turnId = 'turn-new-blob-tamper';
+    const otherTurn = 'turn-new-blob-other';
+    const { manifest, snapshotDir, write } = fixture(turnId);
+    await write('a.txt', 'A1');
+    await write('b.txt', 'B1');
+    await write('a.txt', 'A1', otherTurn);
+    const pristine = fs.readFileSync(manifest);
+    const real = readManifest(manifest).changes['a.txt'].newBlobPath as string;
+    const aDir = snapshotDir('a.txt');
+    expect(path.basename(real)).toBe(newName('A1'));
+    const outside = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'a9-new-blob-outside-')), newName('A1'));
+    fs.copyFileSync(real, outside);
+    const copyTo = (target: string) => {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.copyFileSync(real, target);
+      return target;
+    };
+    const trySymlink = (target: string, link: string): boolean => {
+      try {
+        fs.symlinkSync(target, link, 'file');
+        return true;
+      } catch (error) {
+        if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return false;
+        throw error;
+      }
+    };
+    const cases: Array<[string, () => string | undefined]> = [
+      ['name hash differs from newHash', () => copyTo(path.join(aDir, newName('other')))],
+      ['full-length hash name', () => copyTo(path.join(aDir, `new-${sha('A1')}.bin`))],
+      ['uppercase hash name', () => copyTo(path.join(aDir, `new-${sha('A1').slice(0, 32).toUpperCase()}.bin`))],
+      ['forged name new-evil.bin', () => copyTo(path.join(aDir, 'new-evil.bin'))],
+      ['forged name new-.bin', () => copyTo(path.join(aDir, 'new-.bin'))],
+      ['other role file name', () => copyTo(path.join(aDir, 'current.bin'))],
+      ['other Turn binding', () => path.join(snapshotDir('a.txt', otherTurn), newName('A1'))],
+      ['other file binding', () => copyTo(path.join(snapshotDir('b.txt'), newName('A1')))],
+      ['nested directory', () => copyTo(path.join(aDir, 'nested', newName('A1')))],
+      ['traversal into other Turn', () => path.join(aDir, '..', '..', otherTurn, sha('a.txt'), newName('A1'))],
+      ['outside recovery root', () => outside],
+      ['symlink to outside file', () => {
+        const link = path.join(aDir, newName('linked'));
+        return trySymlink(outside, link) ? link : undefined;
+      }],
+      ['symlink replacing the bound name', () => {
+        const legacy = copyTo(path.join(aDir, 'new.bin'));
+        fs.renameSync(real, `${real}.held`);
+        return trySymlink(legacy, real) ? real : undefined;
+      }],
+    ];
+    let executed = 0;
+    for (const [, tamper] of cases) {
+      fs.writeFileSync(manifest, pristine);
+      const candidate = tamper();
+      if (candidate === undefined) continue;
+      executed += 1;
+      const parsed = readManifest(manifest);
+      parsed.changes['a.txt'].newBlobPath = candidate;
+      fs.writeFileSync(manifest, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
+      expect(() => new CheckpointManager(root).loadCheckpoint(turnId)).toThrow(/newBlobPath/);
+      await expect(new CheckpointManager(root).loadCheckpointAsync(turnId)).rejects.toThrow(/newBlobPath/);
+      if (fs.existsSync(`${real}.held`)) {
+        fs.rmSync(real, { force: true });
+        fs.renameSync(`${real}.held`, real);
+      }
+    }
+    expect(executed).toBeGreaterThanOrEqual(process.platform === 'win32' ? 11 : cases.length);
+    fs.writeFileSync(manifest, pristine);
+    expect(new CheckpointManager(root).loadCheckpoint(turnId)!.changes['a.txt'].newBlobPath).toBe(real);
+    fs.rmSync(path.dirname(outside), { recursive: true, force: true });
+  });
+
+  it('rejects a corrupt residue at the immutable name instead of trusting or overwriting it', async () => {
+    const turnId = 'turn-new-blob-residue';
+    const { checkpoints, manifest, snapshotDir, write } = fixture(turnId);
+    await write('a.txt', 'A1');
+    const residue = path.join(snapshotDir('a.txt'), newName('A2'));
+    fs.writeFileSync(residue, 'corrupt residue', 'utf8');
+
+    await expect(write('a.txt', 'A2')).rejects.toThrow(/拒绝覆盖/);
+    expect(fs.readFileSync(residue, 'utf8')).toBe('corrupt residue');
+    expect(checkpoints.loadCheckpoint(turnId)!.changes['a.txt'].newHash).toBe(sha('A1'));
+    expect(path.basename(readManifest(manifest).changes['a.txt'].newBlobPath)).toBe(newName('A1'));
+    expect(new CheckpointManager(root).loadCheckpoint(turnId)!.changes['a.txt'].newHash).toBe(sha('A1'));
+  });
+
+  it('writes, validates, previews and undoes A1 -> A2 -> A1 with one immutable file per content', async () => {
+    const turnId = 'turn-new-blob-repeat';
+    const { manifest, snapshotDir, write } = fixture(turnId);
+    await write('a.txt', 'A1');
+    const first = path.join(snapshotDir('a.txt'), newName('A1'));
+    const firstIdentity = fs.statSync(first);
+    await write('a.txt', 'A2');
+    await write('a.txt', 'A1');
+
+    expect(fs.readdirSync(snapshotDir('a.txt')).sort()).toEqual([newName('A1'), newName('A2'), 'original.bin'].sort());
+    expect(fs.statSync(first).ino).toBe(firstIdentity.ino);
+    expect(fs.statSync(first).mtimeMs).toBe(firstIdentity.mtimeMs);
+    expect(fs.readFileSync(path.join(snapshotDir('a.txt'), newName('A2')), 'utf8')).toBe('A2');
+    const record = readManifest(manifest).changes['a.txt'];
+    expect(record).toMatchObject({ newHash: sha('A1'), newBlobPath: first });
+
+    const cold = new CheckpointManager(root);
+    expect(cold.getTurnDiff(turnId)).toEqual([expect.objectContaining({ path: 'a.txt', diffText: expect.stringContaining('+A1') })]);
+    expect((await new CheckpointManager(root).getTurnDiffAndReviewAsync(turnId)).review!.files)
+      .toEqual([expect.objectContaining({ path: 'a.txt', additions: 1, deletions: 1 })]);
+    const outcome = cold.undoTurn(turnId);
+    expect(outcome).toEqual({ restored: [expect.stringMatching(/^a\.txt/)], errors: [], drifted: [] });
+    expect(fs.readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('before a.txt');
   });
 });

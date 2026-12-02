@@ -30,6 +30,15 @@ const CHECKPOINT_YIELD_MAX_STEPS = 64;
 export const EXTERNAL_FACT_BATCH_OPERATIONS = 256;
 /** A9-61: a manifest rewritten during cooperative validation is re-validated, then falls back to sync. */
 const COOPERATIVE_LOAD_ATTEMPTS = 3;
+/**
+ * ADR-0382: post-mutation file snapshots are immutable and content-addressed
+ * inside their Turn and path directory. The name carries the first 128 bits of
+ * the content SHA-256 (32 hex characters) to fit the Win7 MAX_PATH budget.
+ */
+const NEW_SNAPSHOT_HASH_CHARS = 32;
+const NEW_SNAPSHOT_NAME = /^new-([a-f0-9]{32})\.bin$/;
+/** ADR-0382: name written before content addressing; existing manifests stay loadable. */
+const LEGACY_NEW_SNAPSHOT_NAME = 'new.bin';
 
 function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
@@ -498,8 +507,18 @@ export class CheckpointManager {
     if (this.hashFile(blobPath) !== name) throw new Error(`${label} content SHA-256 mismatch`);
   }
 
-  private fileSnapshotPath(turnId: string, relPath: string, role: 'baseline' | 'original' | 'current' | 'new'): string {
-    return path.join(this.snapshotsRoot, turnId, this.hashBytes(Buffer.from(relPath, 'utf8')), `${role}.bin`);
+  /** Directory that binds every file snapshot to its Turn and workspace path. */
+  private fileSnapshotDir(turnId: string, relPath: string): string {
+    return path.join(this.snapshotsRoot, turnId, this.hashBytes(Buffer.from(relPath, 'utf8')));
+  }
+
+  private fileSnapshotPath(turnId: string, relPath: string, role: 'baseline' | 'original' | 'current'): string {
+    return path.join(this.fileSnapshotDir(turnId, relPath), `${role}.bin`);
+  }
+
+  /** ADR-0382: immutable post-mutation snapshot name derived from the content SHA-256. */
+  private newSnapshotPath(turnId: string, relPath: string, contentHash: string): string {
+    return path.join(this.fileSnapshotDir(turnId, relPath), `new-${contentHash.slice(0, NEW_SNAPSHOT_HASH_CHARS)}.bin`);
   }
 
   private storeBoundFile(
@@ -511,17 +530,29 @@ export class CheckpointManager {
     this.assertSafeTurnId(turnId);
     this.assertNotSensitive(relPath, 'checkpoint path');
     this.assertNotSensitive(content, 'checkpoint file content');
-    const target = this.fileSnapshotPath(turnId, relPath, role);
+    const contentHash = this.hashBytes(content);
+    const target = role === 'new'
+      ? this.newSnapshotPath(turnId, relPath, contentHash)
+      : this.fileSnapshotPath(turnId, relPath, role);
     this.ensureRecoveryDir(path.dirname(target));
     // A Turn-entry baseline is immutable. A later tool mutation in the same
     // Turn must not replace it with an already-modified intermediate state.
     if ((role === 'baseline' || role === 'original') && fs.existsSync(target)) return target;
+    // ADR-0382: a committed manifest may already reference this name. Reuse
+    // only a regular file with identical bytes; never replace it in place.
+    if (role === 'new' && fs.existsSync(target)) {
+      const stat = fs.lstatSync(target);
+      if (!stat.isFile() || this.hashFile(target) !== contentHash) {
+        throw new Error(`文件快照不可变路径已存在不同内容，拒绝覆盖: ${relPath}`);
+      }
+      return target;
+    }
     atomicWrite(target, content, {
       // Turn-entry baselines can contain 2,000 files. Mutation snapshots
       // must be flushed before a manifest can reference them.
       flush: role !== 'baseline',
       verify: (tmpPath) => {
-        if (this.hashBytes(fs.readFileSync(tmpPath)) !== this.hashBytes(content)) {
+        if (this.hashBytes(fs.readFileSync(tmpPath)) !== contentHash) {
           throw new Error(`文件快照完整性校验失败: ${relPath}`);
         }
       },
@@ -538,8 +569,12 @@ export class CheckpointManager {
     label: string,
   ): void {
     const artifact = this.assertRecoveryArtifact(candidate, this.snapshotsRoot, label, 'file');
-    const expectedPath = fs.realpathSync(this.fileSnapshotPath(turnId, relPath, role));
-    if (artifact !== expectedPath) throw new Error(`${label} is not bound to its turn, file path and role`);
+    if (role === 'new') {
+      this.assertBoundNewSnapshot(candidate as string, artifact, expectedHash, turnId, relPath, label);
+    } else {
+      const expectedPath = fs.realpathSync(this.fileSnapshotPath(turnId, relPath, role));
+      if (artifact !== expectedPath) throw new Error(`${label} is not bound to its turn, file path and role`);
+    }
     if (typeof expectedHash !== 'string' || !/^[a-f0-9]{64}$/.test(expectedHash)) {
       throw new Error(`${label} content SHA-256 mismatch`);
     }
@@ -547,6 +582,36 @@ export class CheckpointManager {
     const content = fs.readFileSync(artifact);
     if (this.hashBytes(content) !== expectedHash) throw new Error(`${label} content SHA-256 mismatch`);
     this.assertNotSensitive(content, `${label} content`);
+  }
+
+  /**
+   * ADR-0382: a post-mutation snapshot is either the legacy `new.bin` or
+   * `new-<32 hex>.bin` whose hex equals the first 128 bits of the declared
+   * SHA-256. Both must sit directly in the directory of this Turn and path, and
+   * the manifest entry itself must not be a link. Content is checked by the caller.
+   */
+  private assertBoundNewSnapshot(
+    candidate: string,
+    artifact: string,
+    expectedHash: unknown,
+    turnId: string,
+    relPath: string,
+    label: string,
+  ): void {
+    if (fs.lstatSync(path.resolve(candidate)).isSymbolicLink()) {
+      throw new Error(`${label} is a link, not a bound recovery artifact`);
+    }
+    const name = path.basename(artifact);
+    const contentName = NEW_SNAPSHOT_NAME.exec(name);
+    const bindingDir = this.fileSnapshotDir(turnId, relPath);
+    if (!fs.existsSync(bindingDir) || path.dirname(artifact) !== fs.realpathSync(bindingDir)
+      || (name !== LEGACY_NEW_SNAPSHOT_NAME && !contentName)) {
+      throw new Error(`${label} is not bound to its turn, file path and role`);
+    }
+    if (contentName && (typeof expectedHash !== 'string' || !/^[a-f0-9]{64}$/.test(expectedHash)
+      || contentName[1] !== expectedHash.slice(0, NEW_SNAPSHOT_HASH_CHARS))) {
+      throw new Error(`${label} name does not match its declared SHA-256`);
+    }
   }
 
   private assertSnapshotNotSensitive(root: string, label: string): void {
@@ -1624,42 +1689,44 @@ export class CheckpointManager {
       timestamp: new Date().toISOString(),
     };
 
+    // Compute every post-state fact first. Hashing or snapshot I/O can fail;
+    // the published record changes only after all of it succeeded, so a failed
+    // snapshot never pairs a new hash with the previous snapshot path.
+    let next: Partial<FileChangeRecord>;
     if (action === 'delete') {
-      if (existing.action !== 'create') existing.action = 'delete';
-      existing.newKind = 'absent';
-      existing.newHash = undefined;
-      existing.newBlobPath = undefined;
-      existing.newTreeHash = undefined;
+      next = {
+        action: existing.action !== 'create' ? 'delete' : existing.action,
+        newKind: 'absent',
+        newHash: undefined,
+        newBlobPath: undefined,
+        newTreeHash: undefined,
+      };
     } else if (fs.existsSync(absPath) && fs.statSync(absPath).isFile()) {
+      let nextHash: string;
+      let nextBlobPath: string | undefined;
       if (precomputed.skipNewBlob === true) {
-        existing.newHash = precomputed.fileHash && /^[a-f0-9]{64}$/.test(precomputed.fileHash)
+        nextHash = precomputed.fileHash && /^[a-f0-9]{64}$/.test(precomputed.fileHash)
           ? precomputed.fileHash
           : this.hashFile(absPath);
-        existing.newBlobPath = undefined;
+        nextBlobPath = undefined;
       } else {
         const content = fs.readFileSync(absPath);
-        existing.newHash = this.hashBytes(content);
+        nextHash = this.hashBytes(content);
         // New content is needed only for Diff. If it contains a known secret,
         // retain the post-state hash for safe undo but never copy plaintext into
         // recovery storage.
-        existing.newBlobPath = this.containsSensitiveData(content)
+        nextBlobPath = this.containsSensitiveData(content)
           ? undefined
           : this.storeBoundFile(content, turnId, targetPath, 'new');
       }
-      existing.newTreeHash = undefined;
-      existing.isDirectory = false;
-      existing.newKind = 'file';
+      next = { newHash: nextHash, newBlobPath: nextBlobPath, newTreeHash: undefined, isDirectory: false, newKind: 'file' };
     } else if (fs.existsSync(absPath) && fs.statSync(absPath).isDirectory()) {
-      existing.newHash = undefined;
-      existing.newBlobPath = undefined;
-      existing.newTreeHash = precomputed.directoryTreeHash ?? this.hashDirectoryTree(absPath);
-      existing.isDirectory = true;
-      existing.newKind = 'directory';
+      const nextTreeHash = precomputed.directoryTreeHash ?? this.hashDirectoryTree(absPath);
+      next = { newHash: undefined, newBlobPath: undefined, newTreeHash: nextTreeHash, isDirectory: true, newKind: 'directory' };
     } else {
-      existing.newHash = undefined;
-      existing.newBlobPath = undefined;
-      existing.newKind = 'absent';
+      next = { newHash: undefined, newBlobPath: undefined, newKind: 'absent' };
     }
+    Object.assign(existing, next);
 
     // The target and any new blob have already changed. Keep their facts in
     // memory if the manifest write fails, so the next write can persist them.
