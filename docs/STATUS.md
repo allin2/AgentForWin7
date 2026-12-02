@@ -12,7 +12,7 @@
 
 ## 当前交付、进行中的工作与授权
 
-- checkpoint 轮后快照不可变命名修复的 R2 结论为 `FAIL`，2 项 P1 已在 `30937f14…` 修复并完成开发机验证。分支为 `fix/checkpoint-new-blob-immutability`，基线为 `83d77853…`。R3 独立只读复核为 `NOT_PERFORMED`。 [验证计数与复核状态](#checkpoint-轮后快照不可变命名修复)
+- checkpoint 轮后快照不可变命名修复的 R3 结论为 `FAIL`，P1 与 P2 各 1 项已在 `27d28028…` 修复并完成开发机验证。分支为 `fix/checkpoint-new-blob-immutability`，基线为 `83d77853…`。R4 独立只读复核为 `NOT_PERFORMED`。 [验证计数与复核状态](#checkpoint-轮后快照不可变命名修复)
 
 - 刷盘、保留计量与 Electron 门禁的 R2 独立复核为 `NOT_PERFORMED`。待复核的代码提交为 `9fca7e50…`。 [验证计数与独立复核记录](#刷盘顺序保留计量与-electron-门禁)
 
@@ -189,7 +189,43 @@ R2 确认两项基线修复与 R1 第 1 项悬空链接修复为 `PASS`。
 
 全部计数在 `30937f14…` 上一次运行得出，`TMPDIR` 指向 `/data/home/tmp`。
 Electron 门禁中 State 模块与 53 个 Shell 套件共 54 项因原生 SQLite ABI 记为 `NOT_PERFORMED`。
-Gemini 4 Neon（`high`）R3 独立只读复核为 `NOT_PERFORMED`。
+R3 由 Gemini 4 Neon（`high`）执行，结论见下一节。
+
+#### R3 复核缺陷修复
+
+R3 结论为 `FAIL`（P0 0 项、P1 1 项、P2 1 项），2 项缺陷已由 `27d28028…` 修复。
+R3 由 Gemini 4 Neon（`high`）执行，绑定代码 `30937f14…` 与文档 `ab3d7933…`。
+R3 确认 R2 的 P1-2（无 `newHash` 外部事实沿用旧哈希）为 `CLOSED`。
+修复只改 `checkpoint-manager.ts` 与 `a9-checkpoint-hardening.test.ts`。ADR-0382 命名契约不变。开发机五项全量验证均为 `PASS`。
+
+| R3 缺陷 | 修复（代码提交 `27d28028…`） |
+|---|---|
+| P1-1：`externalBaseline.directories[*].snapshotPath` 未检查路径是否为规范绝对路径。链接加 `..`、`.` 路径段与相对路径在冷加载中通过。对账会把该字符串原样复制到 `originalSnapshotPath`，撤销会沿原字符串访问恢复区外目录。 | 3 处目录快照字段改用文件快照的同一绑定检查。字段为 `changes[*].originalSnapshotPath`、`changes[*].currentStateSnapshotPath` 与 `externalBaseline.directories[*].snapshotPath`。 |
+| P2-1：目录快照只比较规范路径，未检查父目录链接。`<snapshotsRoot>/other-alias/<role>.dir` 与链接到 `turn-1` 的 `turn-2` 绑定目录均通过。 | 清单字符串须为规范绝对路径，词法父目录须为绑定目录。Turn 目录、绑定目录与快照目录三层均不得为链接。快照目录名须为 `<role>.dir`。检查在扫描目录树之前执行。 |
+
+`validateCheckpointSteps` 中恢复区路径字段共 7 个，修复后全部经同一绑定检查。
+`pairedTransfers[*].path` 与 `unrecoverable[*].path` 为工作区事实路径，不指向恢复区工件。
+既有诊断文本不变：变更目录快照仍报 `is not bound to its turn and file path`，基线目录仍报 `checkpoint external baseline directory binding is invalid`。
+
+| 回归项 | 开发机结果（代码提交 `27d28028…`） |
+|---|---|
+| 修复前复现 | 源码 `30937f14…` 加新回归：7 项新增回归全部 `FAIL`。 |
+| 基线目录路径 | 链接加 `..`、`.` 路径段与相对路径在同步和异步冷加载中均被拒绝。对账与撤销同样拒绝，清单字节不变，未恢复恢复区外目录内容。 |
+| 绑定目录别名 | `<snapshotsRoot>/other-alias/<role>.dir` 在 3 个字段的同步和异步冷加载中均被拒绝。 |
+| 跨 Turn 链接 | `turn-2` 的绑定目录或 Turn 目录链接到 `turn-1` 时，3 个字段的同步和异步冷加载均被拒绝。移除链接后冷加载通过。 |
+
+| 验证入口 | Linux x64 开发机计数（代码提交 `27d28028…`） |
+|---|---|
+| `a9-checkpoint-hardening.test.ts` | 75 项 `PASS`，其中新增 7 项。 |
+| `npm run build` | 7 个模块和 8 项静态门均为 `PASS`。67 个 Shell product JS 文件通过语法检查。 |
+| `npm run verify:tools` | 5 条命令均为 `PASS`。文档工具 29 项 `PASS`。模块依赖反例 269 项 `PASS`。六个守卫文件共 120 项 `PASS`，0 项跳过。 |
+| `npm run test:local` | 7 个模块，277 套件，总数 5,634，5,620 项 `PASS`，0 项 `FAIL`，14 项跳过。 |
+| `node scripts/verify_integration.mjs --daily --runtime electron-node` | 6 个模块，189 套件。总数 3,337。3,335 项 `PASS`，0 项 `FAIL`，2 项跳过。 |
+| `npm run verify:release` | 总数 439。423 项 `PASS`，0 项 `FAIL`。16 项 `NOT_PERFORMED`（历史归档缺失 11、历史候选包缺失 2、Windows PowerShell 5.1 缺失 3）。 |
+
+全部计数在 `27d28028…` 上一次运行得出，`TMPDIR` 指向 `/data/home/tmp`。
+Electron 门禁中 State 模块与 53 个 Shell 套件共 54 项因原生 SQLite ABI 记为 `NOT_PERFORMED`。
+Gemini 4 Neon（`high`）R4 独立只读复核为 `NOT_PERFORMED`。
 
 ### Phase C 开发分支交接
 
