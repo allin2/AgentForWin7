@@ -95,7 +95,8 @@ Gemini 4 Neon（`high`）R2 独立只读复核裁定 **`PASS`**（`P0=0`、`P1=0
 本批次已按负责人方案 C 授权（“按照c推进”）由 `fix/ci-workspace-win-macos-identity-transfer` 快进合入本地 `main` 并推送私有 `staging/main`（`1058a855…`）。
 私有托管 CI 运行 `46853533216`（绑定 `1058a855…`）结果：Ubuntu `Docs and tool checks` `PASS`；macOS `Daily tests` 与 `Daily tests on Electron 22 (Node 16)` 均 `PASS`；Windows `runner` 与 `git-adapter`（`106/106`）`PASS`，`workspace` `42/43` 套件 `PASS`（`a9-checkpoint-hardening.test.ts` 与既有 11 项配对传输失败用例均已 `PASS`），仅新增回归 `a9-70-office-transfer.test.ts:579` 因 Azure `windows-2022` NTFS 高位 `ino` 下 IEEE-754 float64 `ino + 1 === ino` 失败。
 测试-only 修复提交为 `7ad02a20…`（仅改 `a9-70-office-transfer.test.ts:579-580`，产品源码相对 `7954287e…` 未变更）；Linux x64 开发机 Node `20.17.0` 与 Electron `22.3.27` / Node `16.17.1` 下 `a9-70-office-transfer.test.ts` 定向复测均为 `52 PASS / 1 跳过 / 0 FAIL`。
-Windows CI 复验结果待重新推送私有 `staging/main` 实测；公开 `origin` 推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。
+私有托管 CI 运行 `46855477550`（绑定 `587e7b95…`）结果：Ubuntu `Docs and tool checks` `PASS`（440 文件、102 任务书、`verify:tools` 5 条命令）；macOS `Daily tests`（Workspace 43/43 套件、`789 PASS / 1 跳过`）与 `Daily tests on Electron 22 (Node 16)`（6 模块、Workspace 43/43 套件 `789 PASS / 1 跳过`，54 项因 SQLite ABI 记为 `NOT_PERFORMED`）均 `PASS`；Windows 第 1 轮中本批次修复目标 `a9-checkpoint-hardening.test.ts` 与 `a9-70-office-transfer.test.ts` 均 `PASS`，仅既有 `a9-66-67-directory-identity.test.ts:342` 触发偶发 5 秒 NTFS 超时，`--failed` 重跑（第 2 轮）后 **`PASS`**（`runner` 13/13 套件 `325 PASS / 1 跳过`、`workspace` 43/43 套件 `787 PASS / 3 跳过`、`git-adapter` 6/6 套件 `106 PASS`）。
+Win7 实机验证将由本地 macOS 宿主机在负责人授权新 `DEV_CHANNEL` 截止时间与 ADR 续期后开展；公开 `origin` 推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。
 [本批次授权](tasks/README.md#跨平台-ci-目录身份与配对传输修复)
 
 ### 刷盘顺序、保留计量与 Electron 门禁

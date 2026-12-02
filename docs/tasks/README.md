@@ -24,7 +24,7 @@
 必要验证为 `docs:check`、`verify:tools`、Workspace 定向回归、Electron Node 兼容门禁、`test:local` 和 `verify:release`。
 `workspace` 之外的模块因本批次字段变化失败时停止修改并报告。范围外动作等待负责人授权。
 Gemini 4 Neon（`high`）R2 独立只读复核裁定 `PASS`（`P0=0`、`P1=0`、`P2=0`，关闭 `P1-1`/`P2-1`/`P2-2`），绑定代码提交 `7954287e…` 与文档提交 `3dc48843…`（Linux x64 开发机 Node `20.17.0` 与 Electron `22.3.27` / Node `16.17.1`）。
-已按负责人方案 C 授权（“按照c推进”）快进合入本地 `main`。私有 `staging/main` 托管 CI 运行 `46853533216`（`1058a855…`）中 Ubuntu 文档工具、`macOS`（含 Electron 22 / Node 16）、Windows `runner`/`git-adapter` 与 `a9-checkpoint-hardening.test.ts` 均 `PASS`；Windows `a9-70-office-transfer.test.ts:579` 因 `ino + 1` float64 舍入失败，已提交测试修复 `7ad02a20…` 并待复验私有 `staging/main` CI。公开 `origin` 推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。
+已按负责人方案 C 授权（“按照c推进”）快进合入本地 `main`。私有 `staging/main` 托管 CI 运行 `46855477550`（`587e7b95…`）中 Ubuntu 文档工具、`macOS`（含 Electron 22 / Node 16）均 `PASS`；Windows 第 1 轮中 `a9-checkpoint-hardening.test.ts` 与 `a9-70-office-transfer.test.ts` 均 `PASS`，仅既有 `a9-66-67-directory-identity.test.ts:342` 触发 5 秒 NTFS 超时，`--failed` 重跑（第 2 轮）后 **`PASS`**（Windows 三模块全通过）。后续 Win7 实机验证将由本地 macOS 宿主机在负责人授权新 `DEV_CHANNEL` 截止时间与 ADR 续期后开展；公开 `origin` 推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。
 
 | 提交 | 内容 | 开发机结果 |
 |---|---|---|
@@ -33,6 +33,7 @@ Gemini 4 Neon（`high`）R2 独立只读复核裁定 `PASS`（`P0=0`、`P1=0`、
 | `7954287e…` | 修复 R1 P1-1/P2-1：`assertAnchor` 强制成对精确字段校验并补充单测；旧格式根摘要回归固定 `source`/`target` 模拟 `dev`/`ino`。 | Workspace `788` `PASS`/`2` 跳过，Electron 22 Node 16 `788` `PASS`/`2` 跳过，`verify:tools` 5 条命令 `PASS`。非 Workspace 模块复跑与正式发布门本次为 `NOT_PERFORMED`。 |
 | `3dc48843…` | 关闭 R1 P2-2 哈希笔误并绑定 `7954287e…` 验证数据。 | R2 独立只读复核 `PASS`（`P0=0`/`P1=0`/`P2=0`）。 |
 | `7ad02a20…` | 修复 `a9-70-office-transfer.test.ts:579-580` 高位 `ino` float64 `+1` 舍入断言（不改产品源码）。 | 开发机 Node 20 与 Electron 22 / Node 16 定向测试 `52 PASS / 1 跳过 / 0 FAIL`。 |
+| `587e7b95…` | 补录 CI `#46853533216` 与 `7ad02a20…` 状态文档并触发私有 `staging/main` 复验。 | 托管 CI `#46855477550` 三平台全 `PASS`（Ubuntu、macOS 含 Electron 22 / Node 16、Windows `--failed` 第 2 轮）。 |
 
 ### checkpoint 轮后快照不可变命名修复
 
