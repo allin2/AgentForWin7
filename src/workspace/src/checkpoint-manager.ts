@@ -540,12 +540,20 @@ export class CheckpointManager {
     if ((role === 'baseline' || role === 'original') && fs.existsSync(target)) return target;
     // ADR-0382: a committed manifest may already reference this name. Reuse
     // only a regular file with identical bytes; never replace it in place.
-    if (role === 'new' && fs.existsSync(target)) {
-      const stat = fs.lstatSync(target);
-      if (!stat.isFile() || this.hashFile(target) !== contentHash) {
-        throw new Error(`文件快照不可变路径已存在不同内容，拒绝覆盖: ${relPath}`);
+    // lstat, not existsSync: a dangling link must be refused, never replaced.
+    if (role === 'new') {
+      let stat: fs.Stats | undefined;
+      try {
+        stat = fs.lstatSync(target);
+      } catch (err: any) {
+        if (err?.code !== 'ENOENT') throw err;
       }
-      return target;
+      if (stat) {
+        if (!stat.isFile() || this.hashFile(target) !== contentHash) {
+          throw new Error(`文件快照不可变路径已存在不同内容，拒绝覆盖: ${relPath}`);
+        }
+        return target;
+      }
     }
     atomicWrite(target, content, {
       // Turn-entry baselines can contain 2,000 files. Mutation snapshots
@@ -569,11 +577,11 @@ export class CheckpointManager {
     label: string,
   ): void {
     const artifact = this.assertRecoveryArtifact(candidate, this.snapshotsRoot, label, 'file');
+    this.assertBoundSnapshotLocation(candidate as string, artifact, turnId, relPath, label);
     if (role === 'new') {
-      this.assertBoundNewSnapshot(candidate as string, artifact, expectedHash, turnId, relPath, label);
-    } else {
-      const expectedPath = fs.realpathSync(this.fileSnapshotPath(turnId, relPath, role));
-      if (artifact !== expectedPath) throw new Error(`${label} is not bound to its turn, file path and role`);
+      this.assertBoundNewSnapshot(artifact, expectedHash, label);
+    } else if (path.basename(artifact) !== `${role}.bin`) {
+      throw new Error(`${label} is not bound to its turn, file path and role`);
     }
     if (typeof expectedHash !== 'string' || !/^[a-f0-9]{64}$/.test(expectedHash)) {
       throw new Error(`${label} content SHA-256 mismatch`);
@@ -585,27 +593,51 @@ export class CheckpointManager {
   }
 
   /**
-   * ADR-0382: a post-mutation snapshot is either the legacy `new.bin` or
-   * `new-<32 hex>.bin` whose hex equals the first 128 bits of the declared
-   * SHA-256. Both must sit directly in the directory of this Turn and path, and
-   * the manifest entry itself must not be a link. Content is checked by the caller.
+   * A bound file snapshot must sit directly in the unredirected
+   * `snapshots/<turnId>/<relPathHash>/` directory, both as written in the
+   * manifest and after canonicalisation. Neither the Turn directory, the path
+   * directory nor the manifest entry may be a link: realpath alone would fold a
+   * redirected parent (or another Turn's linked parent) onto the bound location.
    */
-  private assertBoundNewSnapshot(
+  private assertBoundSnapshotLocation(
     candidate: string,
     artifact: string,
-    expectedHash: unknown,
     turnId: string,
     relPath: string,
     label: string,
   ): void {
-    if (fs.lstatSync(path.resolve(candidate)).isSymbolicLink()) {
-      throw new Error(`${label} is a link, not a bound recovery artifact`);
+    const relPathHash = this.hashBytes(Buffer.from(relPath, 'utf8'));
+    const turnDir = path.join(this.snapshotsRoot, turnId);
+    const bindingDir = path.join(turnDir, relPathHash);
+    const lexicalCandidate = path.resolve(candidate);
+    const name = path.basename(lexicalCandidate);
+    const canonicalSnapshotsRoot = fs.realpathSync(this.snapshotsRoot);
+    if (!this.samePath(path.dirname(lexicalCandidate), path.resolve(bindingDir))
+      || !this.samePath(artifact, path.join(canonicalSnapshotsRoot, turnId, relPathHash, name))) {
+      throw new Error(`${label} is not bound to its turn, file path and role`);
     }
+    for (const entry of [turnDir, bindingDir, lexicalCandidate]) {
+      if (fs.lstatSync(entry).isSymbolicLink()) {
+        throw new Error(`${label} is a link, not a bound recovery artifact`);
+      }
+    }
+  }
+
+  /** Lexical path equality; Windows paths compare case-insensitively. */
+  private samePath(left: string, right: string): boolean {
+    return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
+  }
+
+  /**
+   * ADR-0382: a post-mutation snapshot is either the legacy `new.bin` or
+   * `new-<32 hex>.bin` whose hex equals the first 128 bits of the declared
+   * SHA-256. Its location is checked by assertBoundSnapshotLocation and its
+   * content by the caller.
+   */
+  private assertBoundNewSnapshot(artifact: string, expectedHash: unknown, label: string): void {
     const name = path.basename(artifact);
     const contentName = NEW_SNAPSHOT_NAME.exec(name);
-    const bindingDir = this.fileSnapshotDir(turnId, relPath);
-    if (!fs.existsSync(bindingDir) || path.dirname(artifact) !== fs.realpathSync(bindingDir)
-      || (name !== LEGACY_NEW_SNAPSHOT_NAME && !contentName)) {
+    if (name !== LEGACY_NEW_SNAPSHOT_NAME && !contentName) {
       throw new Error(`${label} is not bound to its turn, file path and role`);
     }
     if (contentName && (typeof expectedHash !== 'string' || !/^[a-f0-9]{64}$/.test(expectedHash)
@@ -1975,8 +2007,7 @@ export class CheckpointManager {
       record.action = 'create';
       record.originalKind = 'absent';
       record.newKind = 'file';
-      record.newBlobPath = options.newBlobPath ?? record.newBlobPath;
-      record.newHash = options.newHash ?? record.newHash;
+      this.applyExternalNewFile(record, options);
     } else if (action === 'modified') {
       const preserveCreate = options.unrecoverable !== true && Boolean(existing)
         && (record.originalKind === 'absent' || record.action === 'create');
@@ -1992,8 +2023,7 @@ export class CheckpointManager {
         record.originalHash = options.originalHash;
         record.originalArtifactRole = 'baseline';
       }
-      record.newBlobPath = options.newBlobPath ?? record.newBlobPath;
-      record.newHash = options.newHash ?? record.newHash;
+      this.applyExternalNewFile(record, options);
     } else {
       const preserveCreate = options.unrecoverable !== true && Boolean(existing)
         && (record.originalKind === 'absent' || record.action === 'create');
@@ -2002,6 +2032,11 @@ export class CheckpointManager {
         record.originalKind = 'file';
       }
       record.newKind = 'absent';
+      // A same-Turn direct write may have left post-mutation file facts.
+      record.newHash = undefined;
+      record.newBlobPath = undefined;
+      record.newTreeHash = undefined;
+      record.isDirectory = false;
       const baselineEarlier = checkpoint.externalBaseline
         && Date.parse(checkpoint.externalBaseline.frozenAt) <= Date.parse(record.timestamp);
       if (options.originalBlobPath && (!record.originalBlobPath || baselineEarlier)) {
@@ -2012,6 +2047,23 @@ export class CheckpointManager {
     }
     if (options.unrecoverable === true) record.unrecoverable = true;
     checkpoint.changes[relPath] = record;
+  }
+
+  /**
+   * Post-Shell file state. An earlier same-Turn direct write may have bound a
+   * `new-<h32>.bin` snapshot; it stays only while the observed bytes are
+   * unchanged. A new or unknown hash drops it, so name and hash never diverge.
+   */
+  private applyExternalNewFile(record: FileChangeRecord, options: ExternalFactOptions): void {
+    const nextNewHash = options.newHash ?? (options.unrecoverable === true ? undefined : record.newHash);
+    if (options.newBlobPath !== undefined) {
+      record.newBlobPath = options.newBlobPath;
+    } else if (nextNewHash === undefined || nextNewHash !== record.newHash) {
+      record.newBlobPath = undefined;
+    }
+    record.newHash = nextNewHash;
+    record.newTreeHash = undefined;
+    record.isDirectory = false;
   }
 
   /**

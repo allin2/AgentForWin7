@@ -1030,4 +1030,245 @@ describe('ADR-0382 content-addressed post-mutation snapshots', () => {
     expect(outcome).toEqual({ restored: [expect.stringMatching(/^a\.txt/)], errors: [], drifted: [] });
     expect(fs.readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('before a.txt');
   });
+
+  const tryLink = (target: string, link: string, type: 'file' | 'junction'): boolean => {
+    try {
+      fs.symlinkSync(target, link, type);
+      return true;
+    } catch (error) {
+      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return false;
+      throw error;
+    }
+  };
+
+  const expectColdLoadRejects = async (turnId: string, pattern: RegExp) => {
+    expect(() => new CheckpointManager(root).loadCheckpoint(turnId)).toThrow(pattern);
+    await expect(new CheckpointManager(root).loadCheckpointAsync(turnId)).rejects.toThrow(pattern);
+  };
+
+  it.each(['dangling symlink', 'directory'] as const)(
+    'refuses a %s already occupying the immutable new snapshot name without replacing it',
+    async (occupant) => {
+      const turnId = `turn-new-blob-occupied-${occupant === 'directory' ? 'dir' : 'link'}`;
+      const { checkpoints, manifest, snapshotDir, write } = fixture(turnId);
+      await write('a.txt', 'A1');
+      const occupied = path.join(snapshotDir('a.txt'), newName('A2'));
+      const dangling = path.join(root, 'missing-target.bin');
+      if (occupant === 'directory') fs.mkdirSync(occupied);
+      else if (!tryLink(dangling, occupied, 'file')) return;
+      expect(fs.existsSync(occupied)).toBe(occupant === 'directory');
+
+      await expect(write('a.txt', 'A2')).rejects.toThrow(/拒绝覆盖/);
+
+      const stat = fs.lstatSync(occupied);
+      if (occupant === 'directory') {
+        expect(stat.isDirectory()).toBe(true);
+        expect(fs.readdirSync(occupied)).toEqual([]);
+      } else {
+        expect(stat.isSymbolicLink()).toBe(true);
+        expect(fs.readlinkSync(occupied)).toBe(dangling);
+        expect(fs.existsSync(dangling)).toBe(false);
+      }
+      expect(checkpoints.loadCheckpoint(turnId)!.changes['a.txt'].newHash).toBe(sha('A1'));
+      expect(path.basename(readManifest(manifest).changes['a.txt'].newBlobPath)).toBe(newName('A1'));
+      expect(new CheckpointManager(root).loadCheckpoint(turnId)!.changes['a.txt'].newHash).toBe(sha('A1'));
+    },
+  );
+
+  it('rejects bound snapshot paths reached through linked parent directories in sync and async loads', async () => {
+    const turnId = 'turn-new-blob-parent-link';
+    const { recoveryRoot, manifest, snapshotDir, write } = fixture(turnId);
+    await write('a.txt', 'A1');
+    await write('b.txt', 'B1');
+    const pristine = fs.readFileSync(manifest);
+    const snapshotsRoot = path.join(recoveryRoot, 'snapshots');
+    const turnDir = path.join(snapshotsRoot, turnId);
+    const aDir = snapshotDir('a.txt');
+    const bound = readManifest(manifest).changes['a.txt'];
+    expect(path.basename(bound.newBlobPath)).toBe(newName('A1'));
+    expect(path.basename(bound.originalBlobPath)).toBe('original.bin');
+    const created: string[] = [];
+    const link = (target: string, at: string): boolean => {
+      if (!tryLink(target, at, 'junction')) return false;
+      created.push(at);
+      return true;
+    };
+    const rewrite = (field: 'newBlobPath' | 'originalBlobPath', candidate: string) => {
+      const parsed = readManifest(manifest);
+      parsed.changes['a.txt'][field] = candidate;
+      fs.writeFileSync(manifest, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
+    };
+    const cases: Array<[string, 'newBlobPath' | 'originalBlobPath', () => string | undefined]> = [
+      ['other Turn path directory linked to the bound directory', 'newBlobPath', () => {
+        const otherTurnDir = path.join(snapshotsRoot, 'turn-new-blob-parent-other');
+        fs.mkdirSync(otherTurnDir, { recursive: true });
+        const linked = path.join(otherTurnDir, sha('a.txt'));
+        return link(aDir, linked) ? path.join(linked, newName('A1')) : undefined;
+      }],
+      ['other Turn directory linked to the bound Turn', 'newBlobPath', () => {
+        const linked = path.join(snapshotsRoot, 'turn-new-blob-parent-alias');
+        return link(turnDir, linked) ? path.join(linked, sha('a.txt'), newName('A1')) : undefined;
+      }],
+      ['other file path directory linked to the bound directory', 'newBlobPath', () => {
+        const linked = path.join(turnDir, sha('not-a.txt'));
+        return link(aDir, linked) ? path.join(linked, newName('A1')) : undefined;
+      }],
+      ['other Turn directory linked to the bound Turn (original role)', 'originalBlobPath', () => {
+        const linked = path.join(snapshotsRoot, 'turn-new-blob-parent-alias-original');
+        return link(turnDir, linked) ? path.join(linked, sha('a.txt'), 'original.bin') : undefined;
+      }],
+    ];
+    let executed = 0;
+    for (const [, field, tamper] of cases) {
+      fs.writeFileSync(manifest, pristine);
+      const candidate = tamper();
+      if (candidate === undefined) continue;
+      executed += 1;
+      // The redirected path resolves to the genuine bound bytes.
+      expect(fs.realpathSync(candidate)).toBe(fs.realpathSync(field === 'newBlobPath' ? bound.newBlobPath : bound.originalBlobPath));
+      rewrite(field, candidate);
+      await expectColdLoadRejects(turnId, new RegExp(`a\\.txt\\.${field} is not bound`));
+      while (created.length > 0) fs.unlinkSync(created.pop()!);
+    }
+    expect(executed).toBe(cases.length);
+
+    // The manifest keeps its genuine paths while the bound directories become links.
+    fs.writeFileSync(manifest, pristine);
+    const movedPathDir = path.join(snapshotsRoot, 'moved-path-dir');
+    fs.renameSync(aDir, movedPathDir);
+    expect(link(movedPathDir, aDir)).toBe(true);
+    await expectColdLoadRejects(turnId, /a\.txt\.(original|new)BlobPath (is a link|is not bound)/);
+    fs.unlinkSync(created.pop()!);
+    fs.renameSync(movedPathDir, aDir);
+
+    const movedTurnDir = path.join(snapshotsRoot, 'moved-turn-dir');
+    fs.renameSync(turnDir, movedTurnDir);
+    expect(link(movedTurnDir, turnDir)).toBe(true);
+    await expectColdLoadRejects(turnId, /BlobPath (is a link|is not bound)/);
+    fs.unlinkSync(created.pop()!);
+    fs.renameSync(movedTurnDir, turnDir);
+
+    const restored = new CheckpointManager(root).loadCheckpoint(turnId)!.changes['a.txt'];
+    expect(restored.newBlobPath).toBe(bound.newBlobPath);
+    expect(await new CheckpointManager(root).loadCheckpointAsync(turnId)).not.toBeNull();
+  });
+
+  describe('same-Turn direct write followed by Shell facts', () => {
+    const coldChecks = async (turnId: string) => {
+      const sync = new CheckpointManager(root).loadCheckpoint(turnId)!;
+      const asyncLoaded = (await new CheckpointManager(root).loadCheckpointAsync(turnId))!;
+      expect(asyncLoaded.changes).toEqual(sync.changes);
+      const cold = new CheckpointManager(root);
+      const diff = cold.getTurnDiff(turnId);
+      const review = cold.getTurnReview(turnId);
+      const combined = await new CheckpointManager(root).getTurnDiffAndReviewAsync(turnId);
+      expect(combined.diff).toEqual(diff);
+      expect(combined.review).toEqual(review);
+      return { record: sync.changes, diff, review };
+    };
+
+    // As in the agent loop, the Shell baseline is frozen at Turn entry,
+    // before the first side-effect tool, and collected after the Shell call.
+    const directAndShell = async (turnId: string, shell: () => void) => {
+      const env = fixture(turnId);
+      const baseline = await env.service.freezeTurnBaseline(turnId);
+      await env.write('a.txt', 'A1');
+      expect(path.basename(readManifest(env.manifest).changes['a.txt'].newBlobPath)).toBe(newName('A1'));
+      shell();
+      await env.service.collectExternalChanges(turnId, baseline);
+      return env;
+    };
+
+    it('drops the A1 snapshot when Shell rewrites a.txt to A2 and undoes to the Turn-entry bytes', async () => {
+      const turnId = 'turn-mixed-modify';
+      const { manifest } = await directAndShell(turnId, () => fs.writeFileSync(path.join(root, 'a.txt'), 'A2', 'utf8'));
+      const persisted = readManifest(manifest).changes['a.txt'];
+      expect(persisted).toMatchObject({
+        action: 'modify', originalKind: 'file', newKind: 'file', newHash: sha('A2'), isDirectory: false, originalArtifactRole: 'baseline',
+      });
+      expect(persisted.newBlobPath).toBeUndefined();
+      expect(persisted.newTreeHash).toBeUndefined();
+      const { diff, review } = await coldChecks(turnId);
+      expect(diff).toEqual([expect.objectContaining({ path: 'a.txt', action: 'modify' })]);
+      expect(review!.files).toEqual([expect.objectContaining({ path: 'a.txt' })]);
+      const outcome = new CheckpointManager(root).undoTurn(turnId);
+      expect(outcome).toEqual({ restored: [expect.stringMatching(/^a\.txt/)], errors: [], drifted: [] });
+      expect(fs.readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('before a.txt');
+    });
+
+    it('clears every post-mutation file fact when Shell deletes a.txt and restores it on undo', async () => {
+      const turnId = 'turn-mixed-delete';
+      const { manifest } = await directAndShell(turnId, () => fs.rmSync(path.join(root, 'a.txt')));
+      const persisted = readManifest(manifest).changes['a.txt'];
+      expect(persisted).toMatchObject({ action: 'delete', originalKind: 'file', newKind: 'absent', isDirectory: false });
+      expect(persisted.newHash).toBeUndefined();
+      expect(persisted.newBlobPath).toBeUndefined();
+      expect(persisted.newTreeHash).toBeUndefined();
+      const { diff } = await coldChecks(turnId);
+      expect(diff).toEqual([expect.objectContaining({ path: 'a.txt', action: 'delete' })]);
+      const outcome = new CheckpointManager(root).undoTurn(turnId);
+      expect(outcome).toEqual({ restored: [expect.stringMatching(/^a\.txt/)], errors: [], drifted: [] });
+      expect(fs.readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('before a.txt');
+    });
+
+    it('keeps the A1 snapshot when Shell leaves or re-reports the same A1 bytes', async () => {
+      const turnId = 'turn-mixed-same';
+      const { checkpoints, manifest, snapshotDir } = await directAndShell(
+        turnId,
+        () => fs.writeFileSync(path.join(root, 'a.txt'), 'A1', 'utf8'),
+      );
+      const bound = path.join(snapshotDir('a.txt'), newName('A1'));
+      expect(readManifest(manifest).changes['a.txt']).toMatchObject({ newHash: sha('A1'), newBlobPath: bound });
+      // An explicit same-hash fact without a blob path keeps the bound snapshot.
+      await checkpoints.recordExternalFactsBatched(turnId, [
+        { kind: 'file', path: 'a.txt', action: 'modified', options: { newHash: sha('A1') } },
+      ]);
+      expect(readManifest(manifest).changes['a.txt']).toMatchObject({ newHash: sha('A1'), newBlobPath: bound, newKind: 'file' });
+      const { diff } = await coldChecks(turnId);
+      expect(diff).toEqual([expect.objectContaining({ path: 'a.txt', diffText: expect.stringContaining('+A1') })]);
+      const outcome = new CheckpointManager(root).undoTurn(turnId);
+      expect(outcome).toEqual({ restored: [expect.stringMatching(/^a\.txt/)], errors: [], drifted: [] });
+      expect(fs.readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('before a.txt');
+    });
+
+    it('drops the A1 snapshot and hash when a later fact marks the post-state unrecoverable without a hash', async () => {
+      const turnId = 'turn-mixed-unrecoverable';
+      const { checkpoints, manifest, write } = fixture(turnId);
+      await write('a.txt', 'A1');
+      await checkpoints.recordExternalFactsBatched(turnId, [
+        { kind: 'file', path: 'a.txt', action: 'modified', options: { unrecoverable: true } },
+      ]);
+      const persisted = readManifest(manifest).changes['a.txt'];
+      expect(persisted).toMatchObject({ newKind: 'file', unrecoverable: true, isDirectory: false });
+      expect(persisted.newHash).toBeUndefined();
+      expect(persisted.newBlobPath).toBeUndefined();
+      await coldChecks(turnId);
+    });
+
+    it.each([
+      ['an existing file', 'a.txt', 'delete', 'file'],
+      ['a file created in the Turn', 'fresh.txt', 'create', 'absent'],
+    ] as const)('leaves no file artifacts when Shell replaces %s written in the Turn by a directory', async (_label, relPath, action, originalKind) => {
+      const turnId = `turn-mixed-dir-${relPath.replace('.', '-')}`;
+      const env = fixture(turnId);
+      const baseline = await env.service.freezeTurnBaseline(turnId);
+      if (relPath === 'a.txt') await env.write('a.txt', 'A1');
+      else await env.service.write(relPath, 'F1', { turnId, encoding: 'utf-8' });
+      expect(readManifest(env.manifest).changes[relPath].newBlobPath).toEqual(expect.any(String));
+      fs.rmSync(path.join(root, relPath));
+      fs.mkdirSync(path.join(root, relPath));
+      await env.service.collectExternalChanges(turnId, baseline);
+      const persisted = readManifest(env.manifest).changes[relPath];
+      expect(persisted).toMatchObject({ action, originalKind, newKind: 'directory', isDirectory: true });
+      expect(persisted.newHash).toBeUndefined();
+      expect(persisted.newBlobPath).toBeUndefined();
+      expect(persisted.newTreeHash).toBe(env.checkpoints.emptyDirectoryTreeHash());
+      await coldChecks(turnId);
+      const outcome = new CheckpointManager(root).undoTurn(turnId);
+      expect(outcome.errors).toEqual([]);
+      expect(outcome.drifted).toEqual([]);
+      if (relPath === 'a.txt') expect(fs.readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('before a.txt');
+      else expect(fs.existsSync(path.join(root, relPath))).toBe(false);
+    });
+  });
 });
