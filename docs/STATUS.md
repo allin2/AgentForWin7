@@ -92,8 +92,10 @@ Electron 门禁中 State 模块与 53 个 Shell 套件共 54 项因原生 SQLite
 | `npm run test:local`（非 Workspace 模块）、`npm run verify:release` | 针对 `7954287e…` 为 `NOT_PERFORMED`（上一次通过绑定 `5f6a5dc9…`）。 |
 
 Gemini 4 Neon（`high`）R2 独立只读复核裁定 **`PASS`**（`P0=0`、`P1=0`、`P2=0`，关闭 `P1-1`/`P2-1`/`P2-2`），绑定代码提交 `7954287e…` 与文档提交 `3dc48843…`（证据层级：Linux x64 开发机 Node `20.17.0` 及 Electron `22.3.27` / Node `16.17.1`）。
-本批次已按负责人方案 C 授权（“按照c推进”）由 `fix/ci-workspace-win-macos-identity-transfer` 快进合入本地 `main`。
-Windows 与 macOS 路径语义仅在开发机以模拟方式覆盖，真实 Windows 与 macOS 上的结果待私有 `staging/main` 托管 CI 复验；公开 `origin` 推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。
+本批次已按负责人方案 C 授权（“按照c推进”）由 `fix/ci-workspace-win-macos-identity-transfer` 快进合入本地 `main` 并推送私有 `staging/main`（`1058a855…`）。
+私有托管 CI 运行 `46853533216`（绑定 `1058a855…`）结果：Ubuntu `Docs and tool checks` `PASS`；macOS `Daily tests` 与 `Daily tests on Electron 22 (Node 16)` 均 `PASS`；Windows `runner` 与 `git-adapter`（`106/106`）`PASS`，`workspace` `42/43` 套件 `PASS`（`a9-checkpoint-hardening.test.ts` 与既有 11 项配对传输失败用例均已 `PASS`），仅新增回归 `a9-70-office-transfer.test.ts:579` 因 Azure `windows-2022` NTFS 高位 `ino` 下 IEEE-754 float64 `ino + 1 === ino` 失败。
+测试-only 修复提交为 `7ad02a20…`（仅改 `a9-70-office-transfer.test.ts:579-580`，产品源码相对 `7954287e…` 未变更）；Linux x64 开发机 Node `20.17.0` 与 Electron `22.3.27` / Node `16.17.1` 下 `a9-70-office-transfer.test.ts` 定向复测均为 `52 PASS / 1 跳过 / 0 FAIL`。
+Windows CI 复验结果待重新推送私有 `staging/main` 实测；公开 `origin` 推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。
 [本批次授权](tasks/README.md#跨平台-ci-目录身份与配对传输修复)
 
 ### 刷盘顺序、保留计量与 Electron 门禁
