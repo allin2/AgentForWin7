@@ -383,3 +383,4 @@
 | ADR-0379 | A9-78 同服务模型快捷切换 | Accepted |
 | ADR-0380 | A9-ST04 只读存储计量与显式保留保护 | Accepted |
 | ADR-0381 | 开发机 Electron Node 兼容门禁 | Accepted |
+| ADR-0382 | checkpoint 轮后快照按内容不可变命名 | Accepted |

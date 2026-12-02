@@ -7,6 +7,25 @@
 历史合同保留原状态与未关闭义务；不构成当前实施授权，也不改判原候选。
 任务书路径保持稳定，不通过移动文件表达生命周期。
 
+### checkpoint 轮后快照不可变命名修复
+
+本批次为 `APPROVED_FOR_IMPLEMENTATION`。负责人授权修复两项基线 checkpoint 缺陷，指令由协调者转达。
+实际分支为 `fix/checkpoint-new-blob-immutability`，基线为 `main` 的 `83d7785…`。
+两项缺陷来自[上一批次 R2 复核记录](../STATUS.md#刷盘顺序保留计量与-electron-门禁)。
+
+| 交付 | 行为边界 |
+|---|---|
+| `recordPostMutation` 先完成哈希与快照写入，再更新内存记录。 | 快照失败时保留上一组已发布事实。清单字段、错误码和失败清理保持原样。 |
+| `'new'` 快照改为 `new-<h32>.bin` 不可变命名，见 [ADR-0382](../DECISIONS.md#adr-0382-checkpoint-轮后快照按内容不可变命名)。 | 旧 `new.bin` 清单继续加载。`baseline`、`original`、`current` 路径不变。Schema 4 与绑定版本 `1`、`2` 不变。 |
+| `a9-checkpoint-hardening.test.ts` 补充回归与反例。 | 不放宽既有断言。不改其他测试的判据。 |
+
+不包括：旧快照回收、Schema 升级、`src/shell/product/` 新增文件、`authority.cjs:280` 与开发通道到期时间。
+必要验证为定向回归、`build`、`verify:tools`、`test:local`、Electron Node 兼容门禁和 `verify:release`。
+`docs:check` 与 Git 终检绑定最终纯文档提交。
+数据损坏、权限越界或完整性硬门失败时停止下游验证。范围外动作等待负责人授权。
+仅授权本地提交。合入 `main`、推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。
+独立只读复核由 Codex GPT-6.2 Sol（`max`）执行，当前为 `NOT_PERFORMED`。
+
 ### 刷盘顺序、保留计量与 Electron 门禁
 
 本批次为 `APPROVED_FOR_IMPLEMENTATION`。负责人指令由协调者转达。
