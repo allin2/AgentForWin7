@@ -12,7 +12,7 @@
 
 ## 当前交付、进行中的工作与授权
 
-- checkpoint 轮后快照不可变命名修复在本地分支 `fix/checkpoint-new-blob-immutability` 完成开发机验证。代码提交为 `8948eef0…`，基线为 `83d77853…`。独立只读复核为 `NOT_PERFORMED`。 [验证计数与复核状态](#checkpoint-轮后快照不可变命名修复)
+- checkpoint 轮后快照不可变命名修复的 R1 检出 3 项缺陷，已在 `ba6867a1…` 修复并完成开发机验证。分支为 `fix/checkpoint-new-blob-immutability`，基线为 `83d77853…`。R2 独立只读复核为 `NOT_PERFORMED`。 [验证计数与复核状态](#checkpoint-轮后快照不可变命名修复)
 
 - 刷盘、保留计量与 Electron 门禁的 R2 独立复核为 `NOT_PERFORMED`。待复核的代码提交为 `9fca7e50…`。 [验证计数与独立复核记录](#刷盘顺序保留计量与-electron-门禁)
 
@@ -115,9 +115,49 @@ Schema 4 与绑定版本 `1`、`2` 保持不变。
 该失败的触发原因为 `UNKNOWN`。单独复跑 3 次均为 41 项 `PASS`，第 2 次全量为 `PASS`。
 Electron 门禁中 State 模块与 53 个 Shell 套件共 54 项因原生 SQLite ABI 记为 `NOT_PERFORMED`。
 旧的未引用 `new-<h32>.bin` 留待 A9-ST04 阶段二保留策略裁决。
-Codex GPT-6.2 Sol（`max`）独立只读复核 R1 为 `NOT_PERFORMED`。
 合入 `main`、远端推送、Win10 验收机、Win7 实机、超长路径实测与正式门 A/B 均为 `NOT_PERFORMED`。
 [本批次授权](tasks/README.md#checkpoint-轮后快照不可变命名修复)
+
+#### R1 复核缺陷修复
+
+R1 检出的 3 项代码缺陷已由 `ba6867a1…` 修复，开发机五项全量验证均为 `PASS`。
+R1 由 Codex GPT-6.2 Sol（`max`）执行，绑定代码 `8948eef0…` 与文档 `1d8793d8…`。
+R1 在 `verify:release` 末尾被服务风控中断，未出具结论。下表 3 项在中断前检出。
+修复只改 `checkpoint-manager.ts` 与 `a9-checkpoint-hardening.test.ts`。ADR-0382 命名契约不变。
+
+| R1 缺陷 | 修复（代码提交 `ba6867a1…`） |
+|---|---|
+| `new-<h32>.bin` 处的悬空链接被 `existsSync` 漏判并被覆盖。 | 改用 `lstatSync` 探测。非普通文件或内容不符时拒绝记录，原对象保留。 |
+| 链接化的 Turn 目录或路径目录经 `realpathSync` 折叠后放行错绑路径。 | 四种角色的文件快照均须词法和规范路径同落在 `snapshots/<turnId>/<relPathHash>/`。Turn 目录、路径目录与条目本身均不得为链接。 |
+| 同轮直接写入后，Shell 事实留下旧 `newBlobPath` 或删除后的 `newHash`。 | 哈希不变时才保留 `newBlobPath`。删除清空全部轮后文件字段。无哈希的不可恢复事实同时清空哈希与快照。 |
+
+目录事实路径经审计已清空轮后文件字段，本次未改。
+目录快照 `.dir` 的绑定校验未在本次范围内，仍使用 `realpathSync` 比对。
+
+| 回归项 | 开发机结果（代码提交 `ba6867a1…`） |
+|---|---|
+| 修复前复现 | 基线源码 `8948eef0…` 加新回归：9 项中 5 项 `FAIL`。2 项目录替换用例在修复前已 `PASS`。 |
+| 名称占用 | 悬空链接与目录占用 `new-<h32>.bin` 时写入均被拒绝，占用对象不变，冷加载保留 `A1` 事实。 |
+| 父目录链接 | 4 类经链接父目录的错绑在同步和异步加载中均被拒绝。路径目录与 Turn 目录被换成链接时同样拒绝。 |
+| 同轮混合写入 | Shell 改为 `A2`、删除、保持 `A1`、替换为目录 4 种场景均通过冷加载、Diff、Review 与撤销。 |
+
+| 验证入口 | Linux x64 开发机计数（代码提交 `ba6867a1…`） |
+|---|---|
+| `a9-checkpoint-hardening.test.ts` | 58 项 `PASS`，其中新增 9 项。 |
+| `npm run build` | 7 个模块和 8 项静态门均为 `PASS`。67 个 Shell product JS 文件通过语法检查。 |
+| `npm run verify:tools` | 5 条命令均为 `PASS`。文档工具 29 项 `PASS`。模块依赖反例 269 项 `PASS`。六个守卫文件共 120 项 `PASS`，0 项跳过。 |
+| `npm run test:local` | 7 个模块，277 套件，总数 5,617，5,603 项 `PASS`，0 项 `FAIL`，14 项跳过。 |
+| `node scripts/verify_integration.mjs --daily --runtime electron-node` | 6 个模块，189 套件。总数 3,320。3,318 项 `PASS`，0 项 `FAIL`，2 项跳过。 |
+| `npm run verify:release` | 总数 439。423 项 `PASS`，0 项 `FAIL`。16 项 `NOT_PERFORMED`（历史归档缺失 11、历史候选包缺失 2、Windows PowerShell 5.1 缺失 3）。 |
+
+首个代码提交在 Electron 门禁有 1 项 `FAIL`，原因是新测试的清理步骤。
+Node `16.17.1` 的 `rmSync` 删除目录链接时报 `EISDIR`。清理改用 `unlinkSync` 后修订为 `ba6867a1…`。
+上表全部计数在 `ba6867a1…` 上重跑得出。
+Electron 门禁中 State 模块与 53 个 Shell 套件共 54 项因原生 SQLite ABI 记为 `NOT_PERFORMED`。
+`verify:release` 首次运行因 `/tmp` 空间不足有 161 项 `FAIL`，均为 `ENOSPC`。
+`/tmp` 为 3.9G 内存盘，其他会话的现场占用 3.3G，本次未删除。
+将 `TMPDIR` 指向 `/data` 后重跑，结果见上表。
+Codex GPT-6.2 Sol（`max`）R2 独立只读复核为 `NOT_PERFORMED`。
 
 ### Phase C 开发分支交接
 
