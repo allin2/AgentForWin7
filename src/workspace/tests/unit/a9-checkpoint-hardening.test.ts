@@ -1235,8 +1235,10 @@ describe('ADR-0382 content-addressed post-mutation snapshots', () => {
         executed += 1;
         // Lexically the candidate names the genuine bound file.
         expect(path.resolve(candidate)).toBe(bound[field]);
-        // The kernel follows the link before `..`, reaching the outside bytes.
-        if (label.startsWith('link')) expect(fs.readFileSync(candidate, 'utf8')).toBe(outsideMarker);
+        // POSIX kernels follow the link before `..`, reaching the outside bytes.
+        // Win32 folds `..` lexically before traversing the junction; the manager
+        // still rejects the unnormalized path on every platform below.
+        if (process.platform !== 'win32' && label.startsWith('link')) expect(fs.readFileSync(candidate, 'utf8')).toBe(outsideMarker);
         fs.writeFileSync(manifest, pristine);
         const parsed = readManifest(manifest);
         parsed.changes['a.txt'][field] = candidate;
@@ -1431,7 +1433,7 @@ describe('R4 directory snapshot binding', () => {
   let root: string;
 
   beforeEach(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-checkpoint-dir-binding-'));
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'a9-checkpoint-dir-binding-')));
   });
 
   afterEach(() => {
@@ -1493,8 +1495,10 @@ describe('R4 directory snapshot binding', () => {
         executed += 1;
         // Lexically the candidate names the genuine snapshot; the kernel may not.
         expect(path.resolve(candidate)).toBe(genuine);
-        // The kernel follows the link before `..`, reaching the outside tree.
-        if (label.startsWith('link')) expect(fs.readdirSync(candidate)).toEqual(['outside-marker.txt']);
+        // POSIX kernels follow the link before `..`, reaching the outside tree.
+        // Win32 folds `..` lexically before traversing the junction; the manager
+        // still rejects the unnormalized path on every platform below.
+        if (process.platform !== 'win32' && label.startsWith('link')) expect(fs.readdirSync(candidate)).toEqual(['outside-marker.txt']);
         const manifest = JSON.parse(pristine.toString('utf8'));
         manifest.externalBaseline.directories.base.snapshotPath = candidate;
         writeManifest(turnId, manifest);

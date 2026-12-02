@@ -1,3 +1,4 @@
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -468,4 +469,114 @@ describe('A9-70 paired transfer current dist', () => {
     expect(fs.readFileSync(path.join(target, input().target.relativePath))).toEqual(bytes);
   });
 
+  describe('ADR-0383 exact 64-bit identity and publication leaf checks', () => {
+    const tempNames = (dir: string) => fs.readdirSync(dir).filter(n => n.startsWith('.a9-transfer-'));
+    const codeOf = (fn: () => unknown): unknown => { try { fn(); } catch (error) { return (error as { code?: unknown }).code; } return undefined; };
+    /** Overrides only BigInt stat results for chosen paths, keeping every other field real. */
+    const fakeIno = (pick: (p: string) => bigint | undefined) => {
+      const rawFs: any = require('fs'), stat = rawFs.statSync;
+      jest.spyOn(rawFs, 'statSync').mockImplementation((p: any, o?: any) => {
+        const real = stat(p, o), ino = o?.bigint ? pick(String(p)) : undefined;
+        return ino === undefined ? real : Object.assign(Object.create(Object.getPrototypeOf(real)), real, { ino });
+      });
+    };
+    /** Emulates Windows GetFinalPathNameByHandleW: while the publication temp hard
+     * link exists (nlink 2) the leaf may resolve to the temp name. With
+     * afterUnlink the single-linked leaf also resolves elsewhere. */
+    const redirectLeaf = (leaf: string, afterUnlink: boolean) => {
+      const rawFs: any = require('fs'), native = rawFs.realpathSync.native, lstat = rawFs.lstatSync;
+      jest.spyOn(rawFs.realpathSync, 'native').mockImplementation((p: any, o?: any) => {
+        if (String(p) === leaf) {
+          let links: number;
+          try { links = lstat(leaf).nlink; } catch { return native(p, o); }
+          const temp = tempNames(path.dirname(leaf))[0];
+          if (links === 2 && temp) return path.join(path.dirname(leaf), temp);
+          if (links === 1 && afterUnlink) return path.join(path.dirname(leaf), 'redirected.bin');
+        }
+        return native(p, o);
+      });
+    };
+
+    it('detects a replaced directory whose BigInt ino collides in Number precision', async () => {
+      const oldIno = 9007199254740992n, newIno = 9007199254740993n;
+      expect(Number(oldIno)).toBe(Number(newIno));
+      const { captureAnchor, assertAnchor } = require('../../dist/directory-identity');
+      const dir = path.join(target, 'sub'); fs.mkdirSync(dir);
+      let current = oldIno;
+      fakeIno(p => (p === dir ? current : undefined));
+      const anchor = captureAnchor(dir);
+      expect(anchor).toMatchObject({ ino: Number(oldIno), inoId: oldIno.toString(10) });
+      expect(codeOf(() => assertAnchor(anchor))).toBeUndefined();
+      const request = input(); request.target.relativePath = 'sub/交接.bin';
+      const p = service.plan(request, who), approval = approve(p);
+      fs.renameSync(dir, dir + '-old'); fs.mkdirSync(dir); current = newIno;
+      expect(codeOf(() => assertAnchor(anchor))).toBe('DIRECTORY_IDENTITY_CHANGED');
+      // A numeric-only (pre-ADR-0383) anchor cannot see this collision.
+      const numericOnly = { ...anchor }; delete numericOnly.devId; delete numericOnly.inoId;
+      expect(codeOf(() => assertAnchor(numericOnly))).toBeUndefined();
+      await expect(service.execute(p.planId, who, approval)).rejects.toHaveProperty('code', 'DIRECTORY_IDENTITY_CHANGED');
+      expect(fs.readdirSync(dir)).toEqual([]);
+      expect(fs.readFileSync(path.join(source, request.source.relativePath))).toEqual(bytes);
+    });
+
+    it('move and undo succeed when the leaf resolves to the temp hard link only while nlink is 2', async () => {
+      const dest = path.join(target, input().target.relativePath), src = path.join(source, input().source.relativePath);
+      redirectLeaf(dest, false);
+      const result = await move();
+      expect(result).toMatchObject({ code: 'A9_TRANSFER_MOVED', phase: 'moved', targetPublished: true, sourceDeleted: true });
+      expect(fs.readFileSync(dest)).toEqual(bytes); expect(fs.lstatSync(dest).nlink).toBe(1); expect(tempNames(target)).toEqual([]);
+      jest.restoreAllMocks(); redirectLeaf(src, false);
+      const undo = service.planUndo(result.transferId, 'a', 'b', undoWho);
+      expect(await service.executeUndo(undo.planId, undoWho, approve(undo, undoWho))).toMatchObject({ code: 'A9_TRANSFER_UNDONE', phase: 'closed' });
+      expect(fs.readFileSync(src)).toEqual(bytes); expect(fs.lstatSync(src).nlink).toBe(1);
+      expect(fs.existsSync(dest)).toBe(false); expect(tempNames(source)).toEqual([]);
+    });
+
+    it.each(['move', 'undo'])('%s rejects a leaf that still resolves elsewhere after the temp link is removed', async purpose => {
+      const dest = path.join(target, input().target.relativePath), src = path.join(source, input().source.relativePath);
+      if (purpose === 'move') {
+        redirectLeaf(dest, true);
+        const result = await move();
+        expect(result).toMatchObject({ code: 'A9_TRANSFER_REPARSE', targetPublished: true, sourceDeleted: false });
+        expect(fs.readFileSync(src)).toEqual(bytes); expect(tempNames(target)).toEqual([]);
+        return;
+      }
+      const moved = await move(); expect(moved.code).toBe('A9_TRANSFER_MOVED');
+      redirectLeaf(src, true);
+      const undo = service.planUndo(moved.transferId, 'a', 'b', undoWho);
+      const result = await service.executeUndo(undo.planId, undoWho, approve(undo, undoWho));
+      expect(result).toMatchObject({ code: 'A9_TRANSFER_REPARSE', sourceDeleted: false });
+      expect(fs.readFileSync(dest)).toEqual(bytes); expect(tempNames(source)).toEqual([]);
+    });
+
+    it.each([
+      [4242n, 'A9_TRANSFER_RECONCILED'],
+      [9007199254740993n, 'A9_TRANSFER_RECEIPT_BINDING_INVALID'],
+    ])('reconcile of a legacy root digest with target ino %s gives %s', async (ino, expected) => {
+      const result = await move(); expect(result.code).toBe('A9_TRANSFER_MOVED');
+      fakeIno(p => (p === target ? ino : undefined));
+      // Pre-ADR-0383 writers hashed { path, real, dev, ino } with Number identity.
+      const legacyDigest = (dir: string) => {
+        const st = fs.statSync(dir, { bigint: true });
+        const legacy = { path: dir, real: fs.realpathSync.native(dir), dev: Number(st.dev), ino: Number(st.ino) };
+        return crypto.createHash('sha256').update(JSON.stringify(legacy)).digest('hex');
+      };
+      for (const dir of [source, target]) {
+        const file = path.join(dir, '.agent_recovery/transfers', result.transferId + '.json');
+        const receipt = JSON.parse(fs.readFileSync(file, 'utf8'));
+        receipt.sourceRootDigest = legacyDigest(source); receipt.targetRootDigest = legacyDigest(target);
+        fs.writeFileSync(file, JSON.stringify(receipt));
+      }
+      restart();
+      if (expected !== 'A9_TRANSFER_RECONCILED') {
+        expect(() => service.reconcile(result.transferId, 'a', 'b')).toThrow(expected);
+        expect(fs.readFileSync(path.join(target, input().target.relativePath))).toEqual(bytes);
+        return;
+      }
+      expect(service.reconcile(result.transferId, 'a', 'b')).toMatchObject({ code: expected, phase: 'moved', conflict: false });
+      const undo = service.planUndo(result.transferId, 'a', 'b', undoWho);
+      expect((await service.executeUndo(undo.planId, undoWho, approve(undo, undoWho))).code).toBe('A9_TRANSFER_UNDONE');
+      expect(fs.readFileSync(path.join(source, input().source.relativePath))).toEqual(bytes);
+    });
+  });
 });

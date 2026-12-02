@@ -32,6 +32,13 @@ export interface DirectoryAnchor {
   real: string;
   dev: number;
   ino: number;
+  /**
+   * ADR-0383: exact decimal 64-bit identity. NTFS/ReFS File IDs can exceed
+   * Number.MAX_SAFE_INTEGER, so the numeric fields above may be truncated.
+   * Optional so anchors built before ADR-0383 still compare numerically.
+   */
+  devId?: string;
+  inoId?: string;
 }
 
 export function identityChanged(label: string, code?: string): WorkspaceError {
@@ -63,9 +70,16 @@ function isWithinLexically(parent: string, child: string): boolean {
 /** Captures the identity of an existing directory; throws if it cannot be established. */
 export function captureAnchor(dir: string, label = '路径'): DirectoryAnchor {
   try {
-    const stat = fs.statSync(dir);
+    const stat = fs.statSync(dir, { bigint: true });
     if (!stat.isDirectory()) throw identityChanged(label, 'NOT_DIRECTORY');
-    return { path: dir, real: fs.realpathSync.native(dir), dev: stat.dev, ino: stat.ino };
+    return {
+      path: dir,
+      real: fs.realpathSync.native(dir),
+      dev: Number(stat.dev),
+      ino: Number(stat.ino),
+      devId: stat.dev.toString(10),
+      inoId: stat.ino.toString(10),
+    };
   } catch (error) {
     if (error instanceof WorkspaceError) throw error;
     throw identityChanged(label, String((error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN'));
@@ -91,15 +105,17 @@ export function captureNearestAnchor(dir: string, label = '路径'): DirectoryAn
 }
 
 export function assertAnchor(anchor: DirectoryAnchor, label = '路径'): void {
-  let stat: fs.Stats;
+  let stat: fs.BigIntStats;
   let real: string;
   try {
-    stat = fs.statSync(anchor.path);
+    stat = fs.statSync(anchor.path, { bigint: true });
     real = fs.realpathSync.native(anchor.path);
   } catch (error) {
     throw identityChanged(label, String((error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN'));
   }
-  if (!stat.isDirectory() || !samePath(real, anchor.real) || stat.ino !== anchor.ino || stat.dev !== anchor.dev) {
+  const devOk = anchor.devId !== undefined ? stat.dev.toString(10) === anchor.devId : Number(stat.dev) === anchor.dev;
+  const inoOk = anchor.inoId !== undefined ? stat.ino.toString(10) === anchor.inoId : Number(stat.ino) === anchor.ino;
+  if (!stat.isDirectory() || !samePath(real, anchor.real) || !inoOk || !devOk) {
     throw identityChanged(label);
   }
 }

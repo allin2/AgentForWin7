@@ -39,7 +39,12 @@ export interface TransferReceipt {
   sourceRootDigest: string; targetRootDigest: string;
   phase: TransferPhase; createdAt: string; updatedAt: string;
 }
-interface FileFact { exists: boolean; sha256?: string; sizeBytes?: number; dev?: number; ino?: number; mtimeMs?: number; ctimeMs?: number }
+/** ADR-0383: devId/inoId/mtimeNs/ctimeNs are exact decimal BigInt values; the
+ * numeric fields are kept for existing readers and may be truncated above 2^53. */
+interface FileFact {
+  exists: boolean; sha256?: string; sizeBytes?: number; dev?: number; ino?: number; mtimeMs?: number; ctimeMs?: number;
+  devId?: string; inoId?: string; mtimeNs?: string; ctimeNs?: string;
+}
 interface Pair {
   source: RegisteredTransferWorkspace; target: RegisteredTransferWorkspace;
   sourceRoot: DirectoryAnchor; targetRoot: DirectoryAnchor;
@@ -151,7 +156,11 @@ function verifyNoLinks(absolute: string, allowShortNames: boolean): string {
   }
   return realCursor;
 }
-function verifyRelative(rootReal: string, relPath: string): string {
+/** skipFinalLeaf: while a publication temp hard link still exists the leaf has
+ * nlink 2, and Windows GetFinalPathNameByHandleW may report the temp name. The
+ * leaf is then taken lexically below its verified parent; the caller must run a
+ * full check once the temp link is gone (ADR-0383). */
+function verifyRelative(rootReal: string, relPath: string, skipFinalLeaf = false): string {
   relative(relPath);
   const parts = relPath.split('/');
   let cursor = rootReal;
@@ -159,6 +168,10 @@ function verifyRelative(rootReal: string, relPath: string): string {
   let canonical: string | undefined;
   for (let i = 0; i < parts.length; i += 1) {
     const part = parts[i];
+    if (skipFinalLeaf && i === parts.length - 1) {
+      canonical = path.join(realCursor, part);
+      break;
+    }
     cursor = path.join(cursor, part);
     let st: fs.BigIntStats;
     try { st = fs.lstatSync(cursor, { bigint: true }); } catch (error) {
@@ -187,6 +200,14 @@ function within(root: string, candidate: string): boolean {
   const rel = path.relative(normPath(root), normPath(candidate));
   return rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep));
 }
+/** ADR-0383: receipts written before devId/inoId hashed { path, real, dev, ino }.
+ * That legacy digest is accepted only when the numeric identity is exact. */
+function rootDigestMatches(digest: string, anchor: DirectoryAnchor): boolean {
+  if (digest === hash(json(anchor))) return true;
+  if (anchor.devId !== String(anchor.dev) || anchor.inoId !== String(anchor.ino)
+    || !Number.isSafeInteger(anchor.dev) || !Number.isSafeInteger(anchor.ino)) return false;
+  return digest === hash(json({ path: anchor.path, real: anchor.real, dev: anchor.dev, ino: anchor.ino }));
+}
 function cancelled(signal?: AbortSignal): void { if (signal?.aborted) fail('A9_TRANSFER_CANCELLED'); }
 function frozen<T>(value: T): T { return JSON.parse(JSON.stringify(value)); }
 
@@ -213,6 +234,7 @@ export class OfficeTransferService {
     a: RegisteredTransferWorkspace, b: RegisteredTransferWorkspace,
     source: TransferEndpoint, target: TransferEndpoint,
     lexicalAp: string, lexicalBp: string,
+    skipLeaf?: 'source' | 'target',
   ): { arReal: string; brReal: string; canonicalAp: string; canonicalBp: string } {
     if (!path.isAbsolute(a.workspaceRoot) || !path.isAbsolute(b.workspaceRoot)) fail('A9_TRANSFER_REGISTRATION_INVALID');
     const arReal = verifyNoLinks(a.workspaceRoot, true);
@@ -225,8 +247,8 @@ export class OfficeTransferService {
     a.checkpoint.validateRecoveryIdentity();
     b.checkpoint.validateRecoveryIdentity();
     if (a.workspaceId === b.workspaceId || within(arReal, brReal) || within(brReal, arReal)) fail('A9_TRANSFER_ROOT_OVERLAP');
-    const canonicalAp = verifyRelative(arReal, source.relativePath);
-    const canonicalBp = verifyRelative(brReal, target.relativePath);
+    const canonicalAp = verifyRelative(arReal, source.relativePath, skipLeaf === 'source');
+    const canonicalBp = verifyRelative(brReal, target.relativePath, skipLeaf === 'target');
     // Recovery namespaces may be customized outside their workspace; neither
     // user path (canonical or lexical) may overlap either namespace.
     for (const rr of [recAReal, recBReal, a.checkpoint.getRecoveryRoot(), b.checkpoint.getRecoveryRoot()]) {
@@ -256,7 +278,8 @@ export class OfficeTransferService {
       guard,
     };
   }
-  private check(pair: Pair): void {
+  /** skipLeaf is only for the window in which publish() holds a temp hard link to that endpoint. */
+  private check(pair: Pair, skipLeaf?: 'source' | 'target'): void {
     this.workspaces.revalidate(pair.source); this.workspaces.revalidate(pair.target);
     const a = this.workspaces.resolve(pair.source.workspaceId), b = this.workspaces.resolve(pair.target.workspaceId);
     if (!a || !b || a.checkpoint !== pair.source.checkpoint || b.checkpoint !== pair.target.checkpoint
@@ -266,7 +289,7 @@ export class OfficeTransferService {
       pair.source, pair.target,
       { workspaceId: pair.source.workspaceId, relativePath: pair.sourceRelative, turnId: pair.sourceTurnId },
       { workspaceId: pair.target.workspaceId, relativePath: pair.targetRelative, turnId: pair.targetTurnId },
-      pair.sourcePath, pair.targetPath,
+      pair.sourcePath, pair.targetPath, skipLeaf,
     );
     if (!samePath(verified.arReal, pair.sourceRoot.real) || !samePath(verified.brReal, pair.targetRoot.real)
       || !samePath(verified.canonicalAp, pair.sourceCanonicalPath) || !samePath(verified.canonicalBp, pair.targetCanonicalPath)) {
@@ -275,15 +298,15 @@ export class OfficeTransferService {
   }
   private fact(pair: Pair, target: string): FileFact {
     this.check(pair); pair.guard.check(target);
-    let st: fs.Stats;
-    try { st = fs.lstatSync(target); } catch (error) {
+    let st: fs.BigIntStats;
+    try { st = fs.lstatSync(target, { bigint: true }); } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { exists: false };
       fail('A9_TRANSFER_FILE_UNKNOWN');
     }
-    if (!st.isFile() || st.nlink !== 1 || st.size > MAX) fail('A9_TRANSFER_FILE_INVALID');
+    if (!st.isFile() || st.nlink !== 1n || st.size > BigInt(MAX)) fail('A9_TRANSFER_FILE_INVALID');
     pair.guard.check(target); const fd = fs.openSync(target, 'r');
     try {
-      const before = fs.fstatSync(fd);
+      const before = fs.fstatSync(fd, { bigint: true });
       if (before.ino !== st.ino || before.dev !== st.dev) fail('A9_TRANSFER_FILE_CHANGED');
       const digest = crypto.createHash('sha256'), buf = Buffer.alloc(64 * 1024);
       let count = 0;
@@ -291,10 +314,14 @@ export class OfficeTransferService {
       // Rewalking both directory trees per 64 KiB caused seconds of main-thread
       // stalls. Revalidate the namespaces and leaf before returning any fact.
       for (;;) { const n = fs.readSync(fd, buf, 0, buf.length, null); if (!n) break; count += n; if (count > MAX) fail('A9_TRANSFER_FILE_INVALID'); digest.update(buf.subarray(0, n)); }
-      const after = fs.fstatSync(fd); this.check(pair); pair.guard.check(target); const leaf = fs.lstatSync(target);
-      if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs
-        || leaf.ino !== before.ino || leaf.dev !== before.dev || count !== before.size) fail('A9_TRANSFER_FILE_CHANGED');
-      return { exists: true, sha256: digest.digest('hex'), sizeBytes: count, dev: leaf.dev, ino: leaf.ino, mtimeMs: leaf.mtimeMs, ctimeMs: leaf.ctimeMs };
+      const after = fs.fstatSync(fd, { bigint: true }); this.check(pair); pair.guard.check(target); const leaf = fs.lstatSync(target, { bigint: true });
+      if (after.size !== before.size || after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs
+        || leaf.ino !== before.ino || leaf.dev !== before.dev || BigInt(count) !== before.size) fail('A9_TRANSFER_FILE_CHANGED');
+      return {
+        exists: true, sha256: digest.digest('hex'), sizeBytes: count,
+        dev: Number(leaf.dev), ino: Number(leaf.ino), mtimeMs: Number(leaf.mtimeMs), ctimeMs: Number(leaf.ctimeMs),
+        devId: leaf.dev.toString(10), inoId: leaf.ino.toString(10), mtimeNs: leaf.mtimeNs.toString(10), ctimeNs: leaf.ctimeNs.toString(10),
+      };
     } finally { fs.closeSync(fd); }
   }
   private store(p: Omit<StoredPlan, 'planId' | 'used'>): TransferPlan {
@@ -350,7 +377,7 @@ export class OfficeTransferService {
     this.check(pair);
     const a = this.parse(pair.source.checkpoint.readTransferReceipt(id), id), b = this.parse(pair.target.checkpoint.readTransferReceipt(id), id);
     for (const r of [a, b]) if (r && (r.source.workspaceId !== pair.source.workspaceId || r.target.workspaceId !== pair.target.workspaceId
-      || r.sourceRootDigest !== hash(json(pair.sourceRoot)) || r.targetRootDigest !== hash(json(pair.targetRoot))
+      || !rootDigestMatches(r.sourceRootDigest, pair.sourceRoot) || !rootDigestMatches(r.targetRootDigest, pair.targetRoot)
       || path.resolve(pair.source.workspaceRoot, r.source.relativePath) !== pair.sourcePath
       || path.resolve(pair.target.workspaceRoot, r.target.relativePath) !== pair.targetPath)) fail('A9_TRANSFER_RECEIPT_BINDING_INVALID');
     return { a, b, agree: !!a && !!b && json(a) === json(b) };
@@ -390,12 +417,15 @@ export class OfficeTransferService {
     return this.store({ purpose: 'undo', identity: frozen(who), source: r.source, target: r.target, pair,
       sourceFact: facts.source, targetFact: facts.target, sourceSha256: r.sourceSha256, sizeBytes: r.sizeBytes, receipt: r });
   }
-  private async publish(pair: Pair, target: string, canonicalTarget: string, bytes: Buffer, expected: string, signal?: AbortSignal, published: () => void = () => {}): Promise<void> {
+  private async publish(
+    pair: Pair, endpointRole: 'source' | 'target', target: string, canonicalTarget: string,
+    bytes: Buffer, expected: string, signal?: AbortSignal, published: () => void = () => {},
+  ): Promise<void> {
     const tmpName = '.a9-transfer-' + crypto.randomBytes(16).toString('hex');
     const tmp = path.join(path.dirname(target), tmpName);
     if (tmp.length > 240 || path.join(path.dirname(canonicalTarget), tmpName).length > 240) fail('A9_TRANSFER_PATH_TOO_LONG');
     this.check(pair); pair.guard.check(tmp); let fd: number | undefined = fs.openSync(tmp, 'wx');
-    const owned = fs.fstatSync(fd);
+    const owned = fs.fstatSync(fd, { bigint: true });
     try {
       const digest = crypto.createHash('sha256');
       for (let i = 0; i < bytes.length; i += 65536) {
@@ -410,11 +440,16 @@ export class OfficeTransferService {
       this.check(pair); pair.guard.check(target); fs.linkSync(tmp, target); published(); // exclusive, same directory; no overwrite fallback
     } finally {
       if (fd !== undefined) fs.closeSync(fd);
-      this.check(pair); pair.guard.check(tmp);
-      const st = fs.lstatSync(tmp);
+      // The published leaf may still share this temp hard link (nlink 2); skip
+      // only its leaf realpath here. Roots, recovery namespaces, anchors and
+      // every parent segment are still verified (ADR-0383).
+      this.check(pair, endpointRole); pair.guard.check(tmp);
+      const st = fs.lstatSync(tmp, { bigint: true });
       if (st.ino !== owned.ino || st.dev !== owned.dev || !st.isFile()) fail('A9_TRANSFER_TEMP_CHANGED');
       pair.guard.check(tmp); fs.unlinkSync(tmp);
     }
+    // Temp link removed: the leaf is single-linked again, so verify it in full.
+    this.check(pair);
   }
   execute(planId: string, who: TransferIdentity, approvalId: string, signal?: AbortSignal): Promise<TransferResult> {
     return this.run('move', planId, who, approvalId, signal);
@@ -450,7 +485,7 @@ export class OfficeTransferService {
           sourceSha256: p.sourceSha256, sizeBytes: p.sizeBytes, sourceRootDigest: hash(json(pair.sourceRoot)), targetRootDigest: hash(json(pair.targetRoot)), phase: 'prepared', createdAt: now, updatedAt: now };
         check(); r = this.persist(pair, r, 'prepared');
         check(); const bytes = a.readPairedOriginal(p.source.turnId, transferId, p.source.relativePath, p.sourceSha256);
-        await this.publish(pair, pair.targetPath, pair.targetCanonicalPath, bytes, p.sourceSha256, signal, () => { targetPublished = true; });
+        await this.publish(pair, 'target', pair.targetPath, pair.targetCanonicalPath, bytes, p.sourceSha256, signal, () => { targetPublished = true; });
         check(); b.recordPostMutation(p.target.turnId, p.target.relativePath, 'create');
         check(); r = this.persist(pair, r, 'target_published');
         check(); if (json(this.fact(pair, pair.sourcePath)) !== json(p.sourceFact) || this.fact(pair, pair.targetPath).sha256 !== p.sourceSha256) fail('A9_TRANSFER_DRIFT');
@@ -461,7 +496,7 @@ export class OfficeTransferService {
         check();
         if (!this.fact(pair, pair.sourcePath).exists) {
           const bytes = a.readPairedOriginal(p.source.turnId, transferId, p.source.relativePath, p.sourceSha256);
-          await this.publish(pair, pair.sourcePath, pair.sourceCanonicalPath, bytes, p.sourceSha256, signal, () => { sourceDeleted = false; });
+          await this.publish(pair, 'source', pair.sourcePath, pair.sourceCanonicalPath, bytes, p.sourceSha256, signal, () => { sourceDeleted = false; });
         }
         check(); if (this.fact(pair, pair.sourcePath).sha256 !== p.sourceSha256) fail('A9_TRANSFER_UNDO_CONFLICT');
         sourceDeleted = false; r = this.persist(pair, r!, 'source_restored');
