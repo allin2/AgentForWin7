@@ -3,13 +3,13 @@
 [![CI](https://github.com/allin2/AgentForWin7/actions/workflows/ci.yml/badge.svg)](https://github.com/allin2/AgentForWin7/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%207%20SP1%20x64-brightgreen.svg)](docs/WIN7_CONSTRAINTS.md)
-[![Release](https://img.shields.io/badge/Release-v0.3.0--alpha.10-orange.svg)](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-alpha.10-win7-64)
+[![Release](https://img.shields.io/badge/Release-v0.3.0--a9.78.dev.3-orange.svg)](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-a9.78.dev.3-1319c146)
 
 面向 **Windows 7 SP1 x64** 的桌面编码助手，产品名 Win7 Coding Agent。
 
 模型推理在远程或企业内网的 OpenAI 兼容服务上完成，例如 DeepSeek。Win7 端负责对话界面、工作区读写、命令执行、检查点回滚和本地审计。
 
-> 当前为内部预览版。完整 Alpha、RC 与稳定版验收尚未签发，已知限制见 [Release 说明](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-alpha.10-win7-64)。
+> 当前为内部预览版。完整 Alpha、RC 与稳定版验收尚未签发，已知限制见 [Release 说明](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-a9.78.dev.3-1319c146)。
 
 ## 界面
 
@@ -28,6 +28,9 @@
 - **轻量工具**：编辑反馈、环境信息、Skills、向用户提问、图片读取，以及 Office Lite：有界读取 DOCX/XLSX、生成新稿和内容级修改副本，不承诺版式保真、宏或公式重算。
 
 - **消息队列**：运行中显式加入 FIFO 队列；停止、失败或重启后暂停，继续需手动确认，未入队草稿保持独立。
+- **同目录并行与收件箱提醒**：支持同工作区一写多只读并行对话、收件箱分组与对话提醒。
+- **运行中补充与工具裁剪**：支持运行中向当前轮补充指示（同轮重新规划），以及按场景裁剪每轮模型工具定义与同服务模型快捷切换。
+- **纯内网办公预览（A9-78）**：内置便携 CPython 3.8.10 与锁定 wheel、BusyBox-w32 与静态文字型 PDF 提取器，支持按需 SQLite FTS5 全文检索、XLS/XLSX 精确对账与撤销、文档差异与跨工作区配对传输及配对撤销（Win7 需具备系统补丁 KB2533623 / UCRT；扫描 PDF/OCR、宏与公式重算不支持）。
 
 ## 权限与安全
 
@@ -50,11 +53,12 @@
 | 系统补丁 | KB4474419、KB4490628（SHA-2 签名支持）；KB3140245（TLS 1.2）。从 [Microsoft Update Catalog](https://www.catalog.update.microsoft.com/) 获取 |
 | 磁盘 | 建议本地 NTFS 分区 |
 | 模型服务 | 一个 OpenAI 兼容端点：Base URL、API Key、模型名 |
+| 办公扩展（可选） | 内嵌便携 Python 办公功能需 Win7 具备 KB2533623（或等效 DLL 加载器更新）与 Universal CRT（KB2999226 或等效组件）；产品不携带或安装系统补丁 |
 
 ### 启动
 
-1. 从 [最新预发布版](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-alpha.10-win7-64) 下载 `Win7CodingAgent-0.3.0-alpha.10-win7-x64.zip`。
-2. 核对 SHA-256：`ad4180733d9375f4f145b5a4d22656b2f80226c6948180d680cd37c7a8747e4d`。
+1. 从 [最新预发布版](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-a9.78.dev.3-1319c146) 下载 `Win7CodingAgent-0.3.0-a9.78.dev.3-win7-x64.zip`（如需上一个编号版，仍可回退至 [v0.3.0-alpha.10-win7-64](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-alpha.10-win7-64)）。
+2. 核对 SHA-256：`f738a6e66eda4301648d0474d35f4d173436c048288e11fce905e256f926725d`。
 3. 解压到本地路径，例如 `D:\Tools\Win7CodingAgent`。
 4. 运行解压目录中的 `electron.exe`。
 5. 首次启动时，在设置中填写模型端点。

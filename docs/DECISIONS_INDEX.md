@@ -385,3 +385,16 @@
 | ADR-0381 | 开发机 Electron Node 兼容门禁 | Accepted |
 | ADR-0382 | checkpoint 轮后快照按内容不可变命名 | Accepted |
 | ADR-0383 | 目录锚点与配对传输事实使用精确 64 位文件身份 | Accepted |
+| ADR-0384 | Staging 1319c146 的 Win7 开发级验证窗口与锁交接 | Accepted |
+| ADR-0385 | Staging 1319c146 的 Win7 开发级定向续跑 | Accepted |
+| ADR-0386 | Staging 1319c146 复用已上传包的 Win7 验证 | Accepted |
+| ADR-0387 | Staging 1319c146 合并启动准备后的 Win7 验证 | Accepted |
+| ADR-0388 | Staging 1319c146 修订夹具实机复验 | Accepted |
+| ADR-0389 | Staging 1319c146 权限就绪修订复验 | Accepted |
+| ADR-0390 | Staging 1319c146 问答卡时序修订复验 | Accepted |
+| ADR-0391 | Staging 1319c146 工具契约修订复验 | Accepted |
+| ADR-0392 | Staging 1319c146 输入区就绪修订复验 | Accepted |
+| ADR-0393 | Staging 1319c146 轮次持久化复验 | Accepted |
+| ADR-0394 | Staging 1319c146 检查器抽屉就绪复验 | Accepted |
+| ADR-0395 | Staging 1319c146 启动器进程隔离复验 | Accepted |
+| ADR-0396 | Staging 1319c146 内部开发预览限定接受与同字节发布 | Accepted |

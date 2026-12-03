@@ -1,16 +1,19 @@
 # 当前项目状态
 
-更新于 2026-12-02 UTC。当前产品基准为 `main`。本页记录有效基准、当前工作和已知限制。已结算历史记录见 [STATUS_LOG](STATUS_LOG.md#2026-11-17-自-status-迁入的已结算历史交付记录adr-0340)（ADR-0340）。
+更新于 2026-12-03 UTC。当前产品基准为 `main`。本页记录有效基准、当前工作和已知限制。已结算历史记录见 [STATUS_LOG](STATUS_LOG.md#2026-11-17-自-status-迁入的已结算历史交付记录adr-0340)（ADR-0340）。
 
 ## 产品与可试用结果
 
-- 最新已发布试用版为 `v0.3.0-alpha.10-win7-64`。Windows 7 SP1 x64 普通用户桌面完成同包开窗、正常退出和进程、任务、锁收尾。外部模型请求 0。来源 `5e196294…`，ZIP `ad418073…`。负责人限定接受为 `A9_73_WIN7_64_PASS_WITH_KNOWN_LIMITS`，正式门 A/B 为 `NOT_PERFORMED`。GitHub 4 个附件回下载核验通过。见 [下载与说明](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-alpha.10-win7-64) 和 [A9-73](tasks/A9_73_ALPHA10_STARTUP_REISSUE.md)。
+- 最新已发布内部开发预览版为 `v0.3.0-a9.78.dev.3-1319c146`（程序内版本 `0.3.0-a9.78.dev.3`，`development_only: true`）。Windows 7 SP1 x64 普通用户桌面完成 `DEV_CHANNEL` run `37035a3f…` 两段 21 项检查与正常退出，SQLite 三轮归属一致且锁为零，外部模型请求为 0，后飞行与终态清零通过。来源 `1319c146…`，ZIP `f738a6e6…`，清单 `c7e9fd3c…`（4,861 文件）；私有托管 CI `#46855477550`（源码 `587e7b95…`）3/3 作业 `PASS`。负责人按 [ADR-0396](DECISIONS.md#adr-0396-staging-1319c146-内部开发预览限定接受与同字节发布) 限定接受为 `A9_78_DEV3_1319C146_PASS_WITH_KNOWN_LIMITS` 并批准预览携带 PDFium（`ADR-0376` 正式准入仍为 `Proposed`），正式门 A/B 为 `NOT_PERFORMED`。GitHub Pre-release（ID `467387946`，UTC `2026-12-03T07:30:00Z`）4 个附件草稿与公开后回下载核验通过。见 [下载与说明](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-a9.78.dev.3-1319c146) 和 [执行与发布记录](tasks/README.md#staging-1319c146-的-win7-开发级定向验证)。
+- 上一已发布编号试用版为 `v0.3.0-alpha.10-win7-64`。Windows 7 SP1 x64 普通用户桌面完成同包开窗、正常退出和进程、任务、锁收尾。外部模型请求 0。来源 `5e196294…`，ZIP `ad418073…`。负责人限定接受为 `A9_73_WIN7_64_PASS_WITH_KNOWN_LIMITS`，正式门 A/B 为 `NOT_PERFORMED`。GitHub 4 个附件回下载核验通过。见 [下载与说明](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-alpha.10-win7-64) 和 [A9-73](tasks/A9_73_ALPHA10_STARTUP_REISSUE.md)。
 - Alpha.9 / `WIN7-63` 的已发布包（源码 `6c8bd75d…`、ZIP `b739cf3c…`）存在普通桌面启动阻断，请使用已换发的 Alpha.10。原发布包、原限定接受记录和较早开发包的实机证据留档。见 [A9-72 §6](tasks/A9_72_ALPHA9_RELEASE.md#6-发布后启动阻断)。
 - 旧版回退参考：`v0.3.0-alpha.8-win7-62`，内部预览版；[下载与说明](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-alpha.8-win7-62)。详见 [A9-69 §6](tasks/A9_69_ALPHA8_RELEASE.md#6-负责人限定接受与发布授权2026-11-16-utc)。
 - Full Access / Read Only 为当前产品能力；Review 保持 fail-closed。完整 Alpha / RC 未签发；当前已知限制见 [A9-43 §8.35](tasks/A9_43_ALPHA3_WIN7_56_RELEASE.md#835-负责人准确确认与-win7-56-验收签发)。历史限制见 A9-39 与 ADR-0286，不把版本名等同完整验收。
 - 当前有效需求：[A9 PRD](prds/WIN7_TRUSTED_CODING_AGENT_REQUIREMENTS_V1.md)；后继决定以 [ADR 索引](DECISIONS_INDEX.md) 定位。源码、历史需求和运行结论冲突时按后继决策核实，不以源码替代需求。
 
 ## 当前交付、进行中的工作与授权
+
+- Staging `1319c146…` 的 Win7 定向复验 `37035a3f…` 已达 `DEV_CHANNEL_COMPLETE`，绑定留存 ZIP `f738a6e6…` 与驱动 `df587159…`。普通用户实机完成 DOCX 写入与撤销、配对转移、拒绝单边撤销、重启后配对撤销及字节恢复。两段共 21 项检查通过，SQLite 三轮归属一致且锁为零。后飞行和目标状态通过。负责人已按 [ADR-0396](DECISIONS.md#adr-0396-staging-1319c146-内部开发预览限定接受与同字节发布) 限定接受并发布同字节内部开发预览 `v0.3.0-a9.78.dev.3-1319c146`（Release ID `467387946`，4 个附件草稿及公开回下载核验通过），正式门 A/B 为 `NOT_PERFORMED`。 [执行与回执记录](tasks/README.md#staging-1319c146-的-win7-开发级定向验证)
 
 - 跨平台 CI 目录身份与配对传输修复已完成开发机实施，六项验证均为 `PASS`。执行代理在本地分支 `fix/ci-workspace-win-macos-identity-transfer`（基线 `9d4802a3…`）提交代码 `5f6a5dc9…`。托管 CI 复验、独立复核、合入 `main`、远端推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。 [验证计数](#跨平台-ci-目录身份与配对传输修复)
 
