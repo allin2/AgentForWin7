@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import { tempRoot } from './temp-root.mjs';
 import path from 'node:path';
 import test from 'node:test';
@@ -105,14 +106,21 @@ test('release verifier checks the sidecar, every manifest file and native layout
   assert.throws(() => verifyReleaseZip(zipPath, sidecarPath, lockPath), /RC_ZIP_SIDECAR_MISMATCH/);
 });
 
-test('copyRuntimeDependencies omits non-runtime TypeScript and source map files while keeping Ajv functional (ADR-0398)', () => {
-  const stage = tempRoot('a7-runtime-deps-');
+test('copyRuntimeDependencies omits development files and keeps Ajv functional and licensed', (t) => {
+  const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-runtime-deps-'));
+  t.after(() => fs.rmSync(stage, { recursive: true, force: true }));
   fs.writeFileSync(path.join(stage, 'package.json'), '{"name":"stage-test","private":true}\n', 'utf8');
   const rows = copyRuntimeDependencies(process.cwd(), stage);
   assert.ok(rows.some((row) => row.name === 'ajv'));
   const files = listPayloadFiles(path.join(stage, 'node_modules'));
   assert.ok(files.length > 0);
   assert.equal(files.some((file) => /\.(?:d\.[cm]?ts|[cm]?ts|[cm]?js\.map|d\.[cm]?ts\.map)$/i.test(file)), false);
+  for (const prefix of ['fast-uri/test/', 'fast-uri/benchmark/', 'json-schema-traverse/spec/']) {
+    assert.equal(files.some((file) => file.startsWith(prefix)), false, prefix);
+  }
+  for (const file of ['fast-uri/index.js', 'fast-uri/LICENSE', 'json-schema-traverse/index.js', 'json-schema-traverse/LICENSE']) {
+    assert.equal(sha256File(path.join(stage, 'node_modules', file)), sha256File(path.join('src/shell/node_modules', file)));
+  }
   const requireFromStage = createRequire(path.join(stage, 'package.json'));
   const Ajv = requireFromStage('ajv');
   const ajv = new Ajv({ allErrors: true, strict: false });

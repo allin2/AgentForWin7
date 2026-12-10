@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { copyOfficeLiteRuntime } from './office-lite-runtime.mjs';
+import { copyOfficeLiteRuntime, isUpstreamDevelopmentFile, preserveDependencyFile } from './office-lite-runtime.mjs';
 import { extractZip, getZipEntry, readZipEntries, readZipEntry, writeDeterministicZip } from './zip-utils.mjs';
 
 export function sha256Bytes(value) {
@@ -398,7 +398,7 @@ export function copyRuntimeJavaScript(source, destination) {
 
 const NON_RUNTIME_DEPENDENCY_FILE = /\.(?:d\.[cm]?ts|[cm]?ts|[cm]?js\.map|d\.[cm]?ts\.map)$/i;
 
-function copyRuntimePackageDirectory(source, destination) {
+function copyRuntimePackageDirectory(source, destination, omitFile, prefix = '') {
   const sourceStat = fs.lstatSync(source);
   if (sourceStat.isSymbolicLink()) throw new Error(`SOURCE_SYMLINK_PROHIBITED:${source}`);
   if (!sourceStat.isDirectory()) throw new Error(`SOURCE_DIRECTORY_REQUIRED:${source}`);
@@ -407,11 +407,12 @@ function copyRuntimePackageDirectory(source, destination) {
   for (const entry of entries) {
     const from = path.join(source, entry.name);
     const to = path.join(destination, entry.name);
+    const relative = path.posix.join(prefix, entry.name);
     if (entry.isSymbolicLink()) throw new Error(`SOURCE_SYMLINK_PROHIBITED:${from}`);
     if (entry.isDirectory()) {
-      if (copyRuntimePackageDirectory(from, to)) copiedAny = true;
+      if (copyRuntimePackageDirectory(from, to, omitFile, relative)) copiedAny = true;
     } else if (entry.isFile()) {
-      if (NON_RUNTIME_DEPENDENCY_FILE.test(entry.name)) continue;
+      if (!preserveDependencyFile(relative) && omitFile(relative)) continue;
       if (!copiedAny) fs.mkdirSync(destination, { recursive: true });
       fs.copyFileSync(from, to);
       copiedAny = true;
@@ -434,7 +435,8 @@ export function copyRuntimeDependencies(root, appRoot) {
     if (pkgStat.isSymbolicLink()) throw new Error(`SOURCE_SYMLINK_PROHIBITED:${pkgPath}`);
     if (!pkgStat.isFile()) throw new Error(`SOURCE_SPECIAL_FILE_PROHIBITED:${pkgPath}`);
     const packageJson = loadJson(pkgPath);
-    copyRuntimePackageDirectory(source, path.join(appRoot, 'node_modules', name));
+    copyRuntimePackageDirectory(source, path.join(appRoot, 'node_modules', name), (relative) =>
+      NON_RUNTIME_DEPENDENCY_FILE.test(relative) || isUpstreamDevelopmentFile(name, packageJson.version, relative));
     return {
       name,
       version: packageJson.version,

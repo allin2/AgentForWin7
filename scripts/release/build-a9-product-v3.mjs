@@ -2648,6 +2648,27 @@ function buildRuntimeDistributions(root, outputRoot) {
   return distributions;
 }
 
+// Only these reviewed historical paths are projected to placeholders. The payload
+// gate still rejects any new local identity, including elsewhere in these files.
+const HISTORICAL_CONTRACT_PATHS = new Map([
+  ['af9021255ebc852e3533d09eaac3adac47eafb799a501f688410e6cacf050561', '<local-workspace>/.acceptance/build-kits/A9-09/WIN7_D013_V25_HELPER_BUILDKIT_20260830-r4.zip'],
+  ['51b8963d29cca27efd6d60f546636916975f912aed74440774999c366adcf184', '<local-workspace>'],
+  ['0b7174ce031bb52dabc503983c7beada029d5c727db41a46974059781c2cdd06', '<local-workspace>'],
+  ['561c1a1bbbee3fe4c2c7104d7d807aab6285dd9928c01eea25968d993fb08c20', '<local-workspace>'],
+  ['df61cce8d2b2a01c257aad6bafd9a3adc0f9be49db859a642454408057ade0eb', 'C:\\Users\\<user>\\AppData\\Local\\A9-A31-Product-R3-20261004-R5'],
+  ['cc1949cadc68a12af4a39ae61007d64c235dd3f8f514a4f5632ba4e1eefb4250', 'C:\\Users\\<user>\\AppData\\Local\\A9-A31-Product-R3-20261005-R9'],
+  ['fc1ace206a57f0557f0876e3cb11ec05896b1d0b3581db56437f639446bb064d', 'C:\\Users\\<user>\\AppData\\Local\\A9-A31-Product-R4-20261006-R1'],
+  ['6b8b4b54da4638e41ac90c2a2f2a6afebcf35c0e7836d0bd0216801a04b08c9b', 'C:\\Users\\<user>\\AppData\\Local\\A9-A31-Product-R4-20261006-R2'],
+  ['c5c963f093595a64199e977d5672ae1dc35b7b7a291ccf49c8f039370b587ff0', 'C:\\Users\\<user>\\AppData\\Local\\A9-78-D013-r2'],
+  ['4ecf785458a4606c7e7221a50ee692c044959afb96eacd1719980e8daafbdf31', '<local-home>/.claude/plans/act-as-the-review-melodic-fog.md'],
+  ['fad4c16df86c6fa2476d7566a4aa66aba566de0d57b28854553ec8bcb7fa3f81', '<local-home>/.Trash/win7-a943-cleanup-20261031-r1/'],
+  ['fd52befd7726c63e4fb80070892e10cc4b8ec06ab14bf7da988bf0808f9a358f', '<local-workspace>/docs/OUTPUT_STYLE.md'],
+  ['41088cfbee4bcc580ba99950d1049f562997efe3cd2566701a72e4cfd6a88f71', '<local-workspace>'],
+  ['7684be7f98a91fa3dfe47b96d98f7e3ca6161dc7da5560a7fb3cad9ac48829a1', '<local-workspace>'],
+  ['f64c8a1d4bacd88b4a25c00110c68e3a794225b825a5ee3f2468d8191f4b4f7c', '<node-executable>'],
+  ['d82b65a4a2db11ebf10bf41a7abe9986c0be945756360f51f59d3031f3188328', '<local-workspace>'],
+]);
+
 export function copyContractEvidence(root, stage, profile) {
   const destination = path.join(stage, 'evidence', 'contracts');
   fs.mkdirSync(destination, { recursive: true });
@@ -2686,7 +2707,13 @@ export function copyContractEvidence(root, stage, profile) {
   }
   for (const relative of contracts) {
     const source = path.join(root, relative);
-    if (fs.existsSync(source)) fs.copyFileSync(source, path.join(destination, path.basename(source)));
+    if (!fs.existsSync(source)) continue;
+    const target = path.join(destination, path.basename(source));
+    const text = fs.readFileSync(source, 'utf8');
+    const redacted = text.replace(/(?:\/Users\/|[a-z]:\\Users\\)[^`"'<>\s]+/gi,
+      (localPath) => HISTORICAL_CONTRACT_PATHS.get(sha256Bytes(localPath)) ?? localPath);
+    if (redacted === text) fs.copyFileSync(source, target);
+    else fs.writeFileSync(target, redacted, 'utf8');
   }
 }
 
@@ -2742,7 +2769,24 @@ function verifyA9ModuleClosure(appRoot) {
   }
 }
 
-function scanSensitivePayload(stage) {
+const SHARED_WINDOWS_PROFILES = new Set(['all users', 'default', 'default user', 'public', 'test-user']);
+// Fingerprint of the historical private account token. Keep the literal out of release sources.
+const PRIVATE_ACCOUNT_SHA256 = 'f93ea1efa075f0f4681553e39e28fd873984b8429c5280a196d4b6c5351204e6';
+
+function containsLocalIdentity(text) {
+  if (/(?<![a-z]:)\/Users\/+[^/\\\s`"'<>]/i.test(text)) return true;
+  const windowsProfiles = text.matchAll(/[a-z]:[\\/]+Users[\\/]+([^\\/`"'<>\r\n,;，。]+)/gi);
+  for (const [, profile] of windowsProfiles) {
+    if (!SHARED_WINDOWS_PROFILES.has(profile.trim().toLowerCase())) return true;
+  }
+  // Match a standalone token of the known account's length, including in email and domain forms.
+  for (const [word] of text.toLowerCase().matchAll(/\b[a-z0-9_]{4}\b/g)) {
+    if (sha256Bytes(word) === PRIVATE_ACCOUNT_SHA256) return true;
+  }
+  return false;
+}
+
+export function scanSensitivePayload(stage) {
   const patterns = [
     /sk-[A-Za-z0-9_-]{20,}/,
     /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
@@ -2750,9 +2794,16 @@ function scanSensitivePayload(stage) {
   ];
   for (const relative of listPayloadFiles(stage)) {
     const absolute = path.join(stage, ...relative.split('/'));
-    if (fs.statSync(absolute).size > 4 * 1024 * 1024 || /\.(?:exe|dll|node|pak|bin|dat|png|ico)$/i.test(relative)) continue;
+    const checkLocalIdentity = relative.startsWith('evidence/contracts/') ||
+      (relative.startsWith('resources/app/') && !/^resources\/app\/(?:node_modules|office-lite)\//.test(relative));
+    if (checkLocalIdentity && containsLocalIdentity(relative)) throw new Error('A9_LOCAL_IDENTITY_PROHIBITED:payload-path');
+    const checkSecrets = fs.statSync(absolute).size <= 4 * 1024 * 1024;
+    if ((!checkSecrets && !checkLocalIdentity) || /\.(?:exe|dll|node|pak|bin|dat|png|ico)$/i.test(relative)) continue;
     const text = fs.readFileSync(absolute, 'utf8');
-    if (patterns.some((pattern) => pattern.test(text))) throw new Error(`A9_SENSITIVE_PAYLOAD_PROHIBITED:${relative}`);
+    if (checkLocalIdentity && containsLocalIdentity(text)) {
+      throw new Error(`A9_LOCAL_IDENTITY_PROHIBITED:${relative}`);
+    }
+    if (checkSecrets && patterns.some((pattern) => pattern.test(text))) throw new Error(`A9_SENSITIVE_PAYLOAD_PROHIBITED:${relative}`);
   }
 }
 

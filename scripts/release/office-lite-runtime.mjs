@@ -2,8 +2,34 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
+// The named directories were checked against the entry points and imports of these versions.
+const UPSTREAM_DEVELOPMENT_DIRECTORIES = new Map([
+  ['fast-uri@3.1.4', ['test/', 'benchmark/']],
+  ['json-schema-traverse@1.0.0', ['spec/']],
+  ['bl@4.1.0', ['test/']],
+  ['concat-map@0.0.1', ['test/']],
+  ['docxtemplater@3.71.1', ['js/tests/']],
+  ['lazystream@1.0.1', ['test/']],
+  ['xml@1.0.1', ['test/']],
+]);
+
+export function preserveDependencyFile(relative) {
+  return /^(?:LICEN[CS]E|NOTICE|COPYING)|\.lock$/i.test(path.posix.basename(relative));
+}
+
+export function isUpstreamDevelopmentFile(name, version, relative) {
+  const directories = UPSTREAM_DEVELOPMENT_DIRECTORIES.get(`${name}@${version}`);
+  return Boolean(directories?.some((directory) => relative.startsWith(directory)));
+}
+
 /** Return an audit reason when a verified file is strictly non-runtime (ADR-0303 / ADR-0398). */
-function nonRuntimeOmissionReason(relative, filePath) {
+function nonRuntimeOmissionReason(relative, version, filePath) {
+  if (preserveDependencyFile(filePath)) return null;
+  if (relative === 'node_modules/jszip' && version === '3.10.1' && filePath === '.jekyll-metadata') {
+    return 'reviewed upstream documentation build cache';
+  }
+  const name = relative.slice(relative.lastIndexOf('node_modules/') + 'node_modules/'.length);
+  if (isUpstreamDevelopmentFile(name, version, filePath)) return 'reviewed upstream test or benchmark file';
   if (relative === 'node_modules/docx' && (/^src\/.+\.ts$/.test(filePath) || /^build\/.+\.d\.ts$/.test(filePath))) {
     return 'docx 8.0.0 TypeScript source or declaration; runtime entry is build/index.js';
   }
@@ -74,7 +100,7 @@ export function copyOfficeLiteRuntime(root, appRoot, copyDirectory) {
     if (actualFiles.length !== expected.files.length) throw new Error('OFFICE_DEPENDENCY_FILE_MISSING');
     for (const file of expected.files) {
       const identity = { path: `${relative}/${file.path}`, sha256: file.sha256 };
-      const reason = nonRuntimeOmissionReason(relative, file.path);
+      const reason = nonRuntimeOmissionReason(relative, entry.version, file.path);
       if (reason) omitted.set(identity.path, { ...identity, reason });
       else {
         const target = path.join(destination, relative, file.path);

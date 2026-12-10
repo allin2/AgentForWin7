@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { tempRoot } from './temp-root.mjs';
 import vm from 'node:vm';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { buildA9ProductCandidate } from '../build-a9-product-v3.mjs';
+import { buildA9ProductCandidate, copyContractEvidence, scanSensitivePayload } from '../build-a9-product-v3.mjs';
 import { recordA9V25HelperInput, verifyCommittedApprovalRegistry } from '../record-a9-v25-helper-input.mjs';
 import { createFileManifest, sha256File, writeJson } from '../release-contract.mjs';
 import { writeDeterministicZip } from '../zip-utils.mjs';
@@ -68,6 +69,43 @@ const win42Report = require('../../../release/win7-product-v3/a9-win7-42-report.
 const projectionContract = require('../../../release/win7-product-v3/a9-projection-contract.cjs');
 const win7Report = require('../../../release/win7-product-v3/a9-win7-17-report.cjs');
 const win22Report = require('../../../release/win7-product-v3/a9-win7-22-report.cjs');
+
+test('release hygiene rejects local account paths in contract copies and first-party app text', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-release-hygiene-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const stage = path.join(root, 'stage');
+  const taskBook = 'docs/tasks/TEST_ONLY.md';
+  const source = path.join(root, taskBook);
+  fs.mkdirSync(path.dirname(source), { recursive: true });
+  fs.writeFileSync(source, 'Kit: /Users/Private Fixture/outputs/build.zip', 'utf8');
+  copyContractEvidence(root, stage, { taskBook });
+  assert.throws(() => scanSensitivePayload(stage), /A9_LOCAL_IDENTITY_PROHIBITED:evidence\/contracts\/TEST_ONLY\.md/);
+
+  fs.writeFileSync(source, 'Kit: <local-workspace>/outputs/build.zip', 'utf8');
+  copyContractEvidence(root, stage, { taskBook });
+  const product = path.join(stage, 'resources/app/product/fixture.json');
+  fs.mkdirSync(path.dirname(product), { recursive: true });
+  fs.writeFileSync(product, JSON.stringify({ path: 'C:\\Users\\Private Fixture\\workspace' }), 'utf8');
+  assert.throws(() => scanSensitivePayload(stage), /A9_LOCAL_IDENTITY_PROHIBITED:resources\/app\/product\/fixture\.json/);
+  fs.writeFileSync(product, JSON.stringify({ paths: ['C:\\Users\\<user>\\workspace', 'C:/Users/Public/Documents'] }), 'utf8');
+  assert.doesNotThrow(() => scanSensitivePayload(stage));
+
+  const historicalBook = 'docs/tasks/A9_31_BACKGROUND_PROCESS_TOOLS.md';
+  const historicalBytes = fs.readFileSync(historicalBook);
+  copyContractEvidence(process.cwd(), stage, { taskBook: historicalBook });
+  const projected = fs.readFileSync(path.join(stage, 'evidence/contracts', path.basename(historicalBook)), 'utf8');
+  assert.ok(projected.includes('<local-workspace>'));
+  assert.ok(projected.includes('C:\\Users\\<user>\\AppData\\Local\\A9-A31-Product-R4-20261006-R2'));
+  assert.doesNotThrow(() => scanSensitivePayload(stage));
+  assert.deepEqual(fs.readFileSync(historicalBook), historicalBytes);
+});
+
+test('release hygiene uses the reserved Gateway placeholder and no RFC 1918 IPv4 in the renderer', () => {
+  const renderer = fs.readFileSync(new URL('../../../src/shell/product/renderer/index.html', import.meta.url), 'utf8');
+  const privateIpv4 = /\b(?:10(?:\.\d{1,3}){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|192\.168(?:\.\d{1,3}){2})\b/;
+  assert.equal(privateIpv4.test(renderer), false, 'renderer contains an RFC 1918 address');
+  assert.equal(/<input\b[^>]*\bid="gateway-url"[^>]*\bplaceholder="https:\/\/gateway\.example\.invalid\/v1"[^>]*>/.test(renderer), true);
+});
 
 function createV25AuthorizedKit(root) {
   const kitRoot = path.join(root, 'authorized-kit');

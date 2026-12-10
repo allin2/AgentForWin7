@@ -133,7 +133,7 @@ Win10 结果不能替代 Win7 SP1 x64 实机结论。
 - 开发机结果：原生 `logic_tests` PASS；发布/锁记录器 6/6 PASS；7 个 TypeScript/JavaScript 模块共
   1490 tests PASS；`npm run docs:check` 与 `git diff --check` PASS。此结果不等于 Win10 或 Win7 PASS。
 - 旧 r4 Win10 构建套件位于候选外
-  `/Users/qlyf/Developer/win7-coding-Agent/.acceptance/build-kits/A9-09/WIN7_D013_V25_HELPER_BUILDKIT_20260830-r4.zip`，SHA-256
+  `<local-workspace>/.acceptance/build-kits/A9-09/WIN7_D013_V25_HELPER_BUILDKIT_20260830-r4.zip`，SHA-256
   `037213c8637544dccc58b07632e097b718c265f93015af93279ac052f0282e09`；内置原生源码提交
   `72e4d905175baa3eae7b5eb6c1f49f47f9731046`，input-lock SHA-256
   `99aecc91c8e1ff9b797cfe33e7bdc7f7ef5f656fde224e2d0997e9d838a63fb8`，package manifest SHA-256
