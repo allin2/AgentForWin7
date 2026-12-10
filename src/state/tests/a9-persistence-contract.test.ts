@@ -1082,6 +1082,35 @@ describe('A9-06: A9 persistence with a real SQLite adapter', () => {
     manager.db.close();
   });
 
+  it('keeps the warm request index current after local writes, rollback and writes from another connection', () => {
+    const opened = A9PersistenceManager.open({ databasePath: env.dbPath, openDatabase: openReal, dataRoot: env.dataRoot });
+    if (opened.status !== 'ready') throw new Error('fixture unavailable');
+    const manager = opened.manager;
+    const external = openReal(env.dbPath);
+    try {
+      manager.saveSession('s', '/ws');
+      const read = () => manager.listConversationFactPage('s').facts.map(fact => fact.requestPrompt);
+      expect(read()).toEqual([]);
+      const payload = (text: string) => ({ taskId: 't', requestPrompt: text });
+      const request = manager.recordModelEvent('s', null, 'conversation.request', payload('local'));
+      expect(read()).toEqual(['local']);
+      const rollback = manager.db.transaction(() => {
+        manager.recordModelEvent('s', null, 'conversation.request', payload('rolled back'));
+        throw new Error('fixture rollback');
+      });
+      expect(rollback).toThrow('fixture rollback');
+      expect(read()).toEqual(['local']);
+      external.prepare('UPDATE a9_events SET payload_json = ? WHERE id = ?').run(JSON.stringify(payload('external')), request.eventId);
+      expect(read()).toEqual(['external']);
+      manager.db.prepare('DELETE FROM a9_events WHERE id = ?').run(request.eventId);
+      expect(read()).toEqual([]);
+      expect(external.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'a9_page_%'").all()).toEqual([]);
+    } finally {
+      external.close();
+      manager.db.close();
+    }
+  });
+
   it('projects persisted conversation facts without replaying requests or tools', () => {
     const outcome = A9PersistenceManager.open({ databasePath: env.dbPath, openDatabase: openReal, dataRoot: env.dataRoot });
     expect(outcome.status).toBe('ready');

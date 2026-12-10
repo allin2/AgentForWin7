@@ -434,8 +434,16 @@ export class CheckpointManager {
     return fs.readFileSync(target, 'utf8');
   }
 
+  private static readonly WIN32_RESERVED_BASENAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+
   private assertSafeTurnId(turnId: string): void {
-    if (!/^[a-zA-Z0-9._-]+$/.test(turnId)) {
+    if (
+      !/^[a-zA-Z0-9._-]+$/.test(turnId)
+      || turnId === '.'
+      || turnId === '..'
+      || turnId.endsWith('.')
+      || CheckpointManager.WIN32_RESERVED_BASENAME.test(turnId)
+    ) {
       throw new Error(`checkpoint manifest contains unsafe turn id: ${turnId}`);
     }
   }
@@ -1418,18 +1426,6 @@ export class CheckpointManager {
     return digest.digest('hex');
   }
 
-  private storeBlob(content: Buffer): string {
-    const hash = this.hashBytes(content);
-    const blobPath = path.join(this.blobsRoot, hash.slice(0, 2), hash);
-    if (!fs.existsSync(blobPath)) {
-      this.ensureRecoveryDir(path.dirname(blobPath));
-      const tmp = `${blobPath}.tmp-${process.pid}-${Date.now()}`;
-      fs.writeFileSync(tmp, content);
-      fs.renameSync(tmp, blobPath);
-    }
-    return blobPath;
-  }
-
   /** 递归快照目录到恢复区（用于目录删除/覆盖的恢复）。 */
   private snapshotDirectory(
     absDir: string,
@@ -1572,6 +1568,12 @@ export class CheckpointManager {
         if (pathExists) {
           record.isDirectory = pathIsDirectory;
           record.newKind = pathIsDirectory ? 'directory' : 'file';
+          if (pathIsDirectory) {
+            record.newHash = undefined;
+            record.newBlobPath = undefined;
+          } else {
+            record.newTreeHash = undefined;
+          }
         }
       } else if (pathExists && pathIsDirectory) {
         if (!record.originalSnapshotPath && !record.currentStateSnapshotPath) {
@@ -1786,7 +1788,7 @@ export class CheckpointManager {
       const nextTreeHash = precomputed.directoryTreeHash ?? this.hashDirectoryTree(absPath);
       next = { newHash: undefined, newBlobPath: undefined, newTreeHash: nextTreeHash, isDirectory: true, newKind: 'directory' };
     } else {
-      next = { newHash: undefined, newBlobPath: undefined, newKind: 'absent' };
+      next = { newHash: undefined, newBlobPath: undefined, newTreeHash: undefined, newKind: 'absent' };
     }
     Object.assign(existing, next);
 
@@ -2012,6 +2014,7 @@ export class CheckpointManager {
     action: 'created' | 'modified' | 'deleted',
     options: ExternalFactOptions = {},
   ): void {
+    this.assertWorkspaceRelativePath(relPath, 'checkpoint external path');
     this.assertNotSensitive(relPath, 'checkpoint external path');
     const checkpoint = this.startTurn(turnId);
     this.applyExternalFact(checkpoint, relPath, action, options);
@@ -2023,43 +2026,88 @@ export class CheckpointManager {
     relPath: string,
     action: 'created' | 'modified' | 'deleted',
     options: ExternalFactOptions,
+    preBatchDirectOwned?: Map<string, { originalKind: FileChangeRecord['originalKind']; timestampMs: number }>,
   ): void {
+    this.assertWorkspaceRelativePath(relPath, 'checkpoint external path');
     const existing = checkpoint.changes[relPath];
+    const frozenMs = checkpoint.externalBaseline ? Date.parse(checkpoint.externalBaseline.frozenAt) : NaN;
+    const nowMs = Date.now();
+    const recordTimestamp = new Date(
+      Number.isFinite(frozenMs) && nowMs < frozenMs ? frozenMs : nowMs,
+    ).toISOString();
     const record: FileChangeRecord = existing ?? {
       filePath: relPath,
       action: 'create',
       isDirectory: false,
       originalKind: 'absent',
       newKind: 'absent',
-      timestamp: new Date().toISOString(),
+      timestamp: recordTimestamp,
     };
+    let directOwnedAncestor = false;
+    if (!existing && preBatchDirectOwned && preBatchDirectOwned.size > 0) {
+      const normalizedRel = relPath.replace(/\\/g, '/');
+      let slash = normalizedRel.lastIndexOf('/');
+      while (slash > 0) {
+        const ancestor = normalizedRel.slice(0, slash);
+        const owner = preBatchDirectOwned.get(ancestor);
+        if (owner && (!Number.isFinite(frozenMs) || !Number.isFinite(owner.timestampMs) || frozenMs > owner.timestampMs)) {
+          directOwnedAncestor = true;
+          break;
+        }
+        slash = normalizedRel.lastIndexOf('/', slash - 1);
+      }
+    }
+    const preserveCreate = options.unrecoverable !== true
+      && (directOwnedAncestor || (Boolean(existing) && (record.originalKind === 'absent' || record.action === 'create')));
+    const existingOriginKind = directOwnedAncestor ? 'absent' : existing?.originalKind;
+    const hasDirectoryOrigin = existingOriginKind === 'directory';
+    const hasFileOrigin = existingOriginKind === 'file';
+    const baselineEarlier = checkpoint.externalBaseline
+      && Date.parse(checkpoint.externalBaseline.frozenAt) <= Date.parse(record.timestamp);
+
     if (action === 'created') {
-      record.action = 'create';
-      record.originalKind = 'absent';
+      if (hasDirectoryOrigin || hasFileOrigin) {
+        record.action = 'modify';
+        record.originalKind = existingOriginKind;
+      } else {
+        record.action = 'create';
+        record.originalKind = 'absent';
+      }
       record.newKind = 'file';
       this.applyExternalNewFile(record, options);
     } else if (action === 'modified') {
-      const preserveCreate = options.unrecoverable !== true && Boolean(existing)
-        && (record.originalKind === 'absent' || record.action === 'create');
-      if (!preserveCreate) {
+      if (preserveCreate) {
+        record.action = 'create';
+        record.originalKind = 'absent';
+      } else if (hasDirectoryOrigin) {
+        record.action = 'modify';
+        record.originalKind = 'directory';
+      } else {
         record.action = 'modify';
         record.originalKind = 'file';
+        if (options.originalBlobPath && (!record.originalBlobPath || baselineEarlier)) {
+          record.originalBlobPath = options.originalBlobPath;
+          record.originalHash = options.originalHash;
+          record.originalArtifactRole = 'baseline';
+        }
       }
       record.newKind = 'file';
-      const baselineEarlier = checkpoint.externalBaseline
-        && Date.parse(checkpoint.externalBaseline.frozenAt) <= Date.parse(record.timestamp);
-      if (options.originalBlobPath && (!record.originalBlobPath || baselineEarlier)) {
-        record.originalBlobPath = options.originalBlobPath;
-        record.originalHash = options.originalHash;
-        record.originalArtifactRole = 'baseline';
-      }
       this.applyExternalNewFile(record, options);
     } else {
-      const preserveCreate = options.unrecoverable !== true && Boolean(existing)
-        && (record.originalKind === 'absent' || record.action === 'create');
-      if (!preserveCreate) {
+      if (preserveCreate) {
+        record.action = 'create';
+        record.originalKind = 'absent';
+      } else if (hasDirectoryOrigin) {
+        record.action = 'delete';
+        record.originalKind = 'directory';
+      } else {
         record.action = 'delete';
         record.originalKind = 'file';
+        if (options.originalBlobPath && (!record.originalBlobPath || baselineEarlier)) {
+          record.originalBlobPath = options.originalBlobPath;
+          record.originalHash = options.originalHash;
+          record.originalArtifactRole = 'baseline';
+        }
       }
       record.newKind = 'absent';
       // A same-Turn direct write may have left post-mutation file facts.
@@ -2067,13 +2115,6 @@ export class CheckpointManager {
       record.newBlobPath = undefined;
       record.newTreeHash = undefined;
       record.isDirectory = false;
-      const baselineEarlier = checkpoint.externalBaseline
-        && Date.parse(checkpoint.externalBaseline.frozenAt) <= Date.parse(record.timestamp);
-      if (options.originalBlobPath && (!record.originalBlobPath || baselineEarlier)) {
-        record.originalBlobPath = options.originalBlobPath;
-        record.originalHash = options.originalHash;
-        record.originalArtifactRole = 'baseline';
-      }
     }
     if (options.unrecoverable === true) record.unrecoverable = true;
     checkpoint.changes[relPath] = record;
@@ -2114,8 +2155,35 @@ export class CheckpointManager {
   ): Promise<{ persistCount: number; undoConfirmationId?: string }> {
     const batchSize = options.batchSize ?? EXTERNAL_FACT_BATCH_OPERATIONS;
     if (!Number.isSafeInteger(batchSize) || batchSize < 1) throw new Error('external fact batch size must be a positive integer');
+    // Validate the entire batch up front so an invalid operation never persists an empty/partial manifest.
+    for (const operation of operations) {
+      if (operation.kind === 'file') {
+        this.assertWorkspaceRelativePath(operation.path, 'checkpoint external path');
+        this.assertNotSensitive(operation.path, 'checkpoint external path');
+      } else if (operation.kind === 'directory') {
+        this.assertWorkspaceRelativePath(operation.path, 'checkpoint external directory path');
+        this.assertNotSensitive(operation.path, 'checkpoint external directory path');
+      } else {
+        this.assertNotSensitive(operation.change.path, 'checkpoint unrecoverable path');
+        this.assertNotSensitive(operation.change.reason, 'checkpoint unrecoverable reason');
+      }
+    }
     let persistCount = 0;
     let undoConfirmationId: string | undefined;
+    await this.loadCheckpointAsync(turnId);
+    const initialCheckpoint = this.checkpoints.get(turnId);
+    const initialFrozenMs = initialCheckpoint?.externalBaseline
+      ? Date.parse(initialCheckpoint.externalBaseline.frozenAt)
+      : NaN;
+    const preBatchDirectOwned = new Map<string, { originalKind: FileChangeRecord['originalKind']; timestampMs: number }>();
+    if (initialCheckpoint) {
+      for (const [key, rec] of Object.entries(initialCheckpoint.changes)) {
+        const recMs = Date.parse(rec.timestamp);
+        if (!Number.isFinite(initialFrozenMs) || (Number.isFinite(recMs) && recMs < initialFrozenMs)) {
+          preBatchDirectOwned.set(key, { originalKind: rec.originalKind, timestampMs: recMs });
+        }
+      }
+    }
     const batches = Math.max(1, Math.ceil(operations.length / batchSize));
     for (let batch = 0; batch < batches; batch += 1) {
       if (batch > 0) await yieldToEventLoop();
@@ -2125,10 +2193,16 @@ export class CheckpointManager {
       for (const operation of operations.slice(batch * batchSize, (batch + 1) * batchSize)) {
         if (operation.kind === 'file') {
           this.assertNotSensitive(operation.path, 'checkpoint external path');
-          this.applyExternalFact(draft, operation.path, operation.action, operation.options ?? {});
+          this.applyExternalFact(draft, operation.path, operation.action, operation.options ?? {}, preBatchDirectOwned);
         } else if (operation.kind === 'directory') {
           this.assertNotSensitive(operation.path, 'checkpoint external directory path');
-          this.applyExternalDirectoryFact(draft, operation.path, operation.action, operation.options ?? {});
+          this.applyExternalDirectoryFact(
+            draft,
+            operation.path,
+            operation.action,
+            operation.options ?? {},
+            preBatchDirectOwned.get(operation.path)?.originalKind,
+          );
         } else {
           this.assertNotSensitive(operation.change.path, 'checkpoint unrecoverable path');
           this.assertNotSensitive(operation.change.reason, 'checkpoint unrecoverable reason');
@@ -2189,12 +2263,24 @@ export class CheckpointManager {
     if (checkpoint.externalBaseline?.collectionStatus === 'complete') {
       throw new Error(`Shell external baseline is already complete for ${turnId}`);
     }
+    // Keep frozenAt strictly later than any pre-existing direct-tool record so
+    // same-millisecond mid-Turn freezes never misclassify direct records as post-baseline.
+    let frozenAt = baseline.frozenAt;
+    let latestChangeMs = -Infinity;
+    for (const rec of Object.values(checkpoint.changes)) {
+      const ms = Date.parse(rec.timestamp);
+      if (Number.isFinite(ms) && ms > latestChangeMs) latestChangeMs = ms;
+    }
+    const frozenMs = Date.parse(frozenAt);
+    if (Number.isFinite(latestChangeMs) && Number.isFinite(frozenMs) && frozenMs <= latestChangeMs) {
+      frozenAt = new Date(latestChangeMs + 1).toISOString();
+    }
     this.persist({
       ...checkpoint,
       externalBaseline: {
         schemaVersion: 1,
         collectionStatus: 'pending',
-        frozenAt: baseline.frozenAt,
+        frozenAt,
         files: baseline.files,
         directories: baseline.directories,
         skipped: baseline.skipped,
@@ -2234,6 +2320,7 @@ export class CheckpointManager {
     action: 'created' | 'deleted' | 'present' | 'replaced_by_file',
     options: ExternalDirectoryFactOptions = {},
   ): void {
+    this.assertWorkspaceRelativePath(relPath, 'checkpoint external directory path');
     this.assertNotSensitive(relPath, 'checkpoint external directory path');
     const checkpoint = this.startTurn(turnId);
     this.applyExternalDirectoryFact(checkpoint, relPath, action, options);
@@ -2245,25 +2332,41 @@ export class CheckpointManager {
     relPath: string,
     action: 'created' | 'deleted' | 'present' | 'replaced_by_file',
     options: ExternalDirectoryFactOptions,
+    preBatchOriginKind?: FileChangeRecord['originalKind'],
   ): void {
+    this.assertWorkspaceRelativePath(relPath, 'checkpoint external directory path');
     const existing = checkpoint.changes[relPath];
+    const frozenMs = checkpoint.externalBaseline ? Date.parse(checkpoint.externalBaseline.frozenAt) : NaN;
+    const nowMs = Date.now();
+    const recordTimestamp = new Date(
+      Number.isFinite(frozenMs) && nowMs < frozenMs ? frozenMs : nowMs,
+    ).toISOString();
     const record: FileChangeRecord = existing ?? {
       filePath: relPath,
       action: action === 'created' ? 'create' : action === 'deleted' ? 'delete' : 'modify',
       isDirectory: true,
       originalKind: action === 'created' ? 'absent' : 'directory',
       newKind: action === 'deleted' ? 'absent' : action === 'replaced_by_file' ? 'file' : 'directory',
-      timestamp: new Date().toISOString(),
+      timestamp: recordTimestamp,
     };
-    if (action !== 'created' && record.originalKind === 'absent' && options.originalSnapshotPath) {
+    const keepAbsentOrigin = existing !== undefined && record.originalKind === 'absent'
+      && (preBatchOriginKind === 'absent'
+        || (preBatchOriginKind === undefined && action === 'deleted'
+          && (!Number.isFinite(frozenMs) || Date.parse(record.timestamp) < frozenMs)));
+    if (action !== 'created' && record.originalKind === 'absent' && options.originalSnapshotPath && !keepAbsentOrigin) {
       record.action = 'modify';
       record.originalKind = 'directory';
     }
-    if (options.originalSnapshotPath && !record.originalSnapshotPath && !record.originalBlobPath) {
+    if (record.originalKind === 'directory' && options.originalSnapshotPath && !record.originalSnapshotPath && !record.originalBlobPath) {
       record.originalSnapshotPath = options.originalSnapshotPath;
       record.originalTreeHash = options.originalTreeHash;
       record.originalSnapshotRole = 'baseline';
-    } else if (options.originalSnapshotPath && record.originalSnapshotPath) {
+    } else if (
+      record.originalKind === 'directory'
+      && options.originalSnapshotPath
+      && record.originalSnapshotPath
+      && record.originalSnapshotRole !== 'original'
+    ) {
       const baselineEarlier = checkpoint.externalBaseline
         && Date.parse(checkpoint.externalBaseline.frozenAt) <= Date.parse(record.timestamp);
       if (baselineEarlier) {
@@ -2277,13 +2380,16 @@ export class CheckpointManager {
       record.newHash = undefined;
       record.newBlobPath = undefined;
       record.newTreeHash = undefined;
-    } else if (action !== 'replaced_by_file') {
+    } else if (action === 'replaced_by_file') {
+      record.newKind = 'file';
+      record.newTreeHash = undefined;
+    } else {
       record.newKind = 'directory';
       record.newHash = undefined;
       record.newBlobPath = undefined;
       record.newTreeHash = options.emptyTreeHash;
     }
-    record.isDirectory = true;
+    record.isDirectory = action === 'replaced_by_file' ? record.originalKind === 'directory' : true;
     checkpoint.changes[relPath] = record;
   }
 

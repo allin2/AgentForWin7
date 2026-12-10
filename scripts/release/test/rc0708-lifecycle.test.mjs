@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { tempRoot } from './temp-root.mjs';
 import { getZipEntry, readZipEntries, writeDeterministicZip, crc32 as referenceCrc32 } from '../zip-utils.mjs';
 
 const require = createRequire(import.meta.url);
@@ -29,7 +29,7 @@ const integrityModule = require(integrityModulePath);
 const lock = JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'release', 'win7-rc', 'rc0708-lifecycle-lock.json'), 'utf8'));
 
 test('RC0708 zip module extracts writeDeterministicZip archives byte-identically', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rc0708-zip-'));
+  const root = tempRoot('win7-rc0708-zip-');
   const source = path.join(root, 'src');
   const nested = path.join(source, '中文 目录', 'nested dir');
   fs.mkdirSync(nested, { recursive: true });
@@ -46,7 +46,7 @@ test('RC0708 zip module extracts writeDeterministicZip archives byte-identically
 });
 
 test('RC0708 zip module rejects tampered archives and unsafe entry names', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rc0708-zip-bad-'));
+  const root = tempRoot('win7-rc0708-zip-bad-');
   const source = path.join(root, 'src');
   fs.mkdirSync(source, { recursive: true });
   fs.writeFileSync(path.join(source, 'payload.txt'), 'deterministic payload for corruption\n', 'utf8');
@@ -185,7 +185,7 @@ test('RC0708 wrappers stay ASCII, record exit codes and orchestrate renames', ()
 });
 
 test('RC0708 independent verifier accepts a complete matrix and rejects gaps', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rc0708-return-'));
+  const root = tempRoot('win7-rc0708-return-');
   const kit = makeSyntheticKit();
   const rc07Case = { status: 'PASS' };
   const base07 = {
@@ -246,7 +246,7 @@ test('RC0708 kit integrity rejects aliases and mutated manifest-bound files', ()
 test('RC0708 v2 builder binds matching module names and CRLF wrappers', (t) => {
   const candidate = path.join(repositoryRoot, 'release', 'win7-rc', 'out', lock.candidate.filename);
   if (!fs.existsSync(candidate)) return t.skip('candidate zip not built locally');
-  const output = fs.mkdtempSync(path.join(os.tmpdir(), 'rc0708-kit-build-'));
+  const output = tempRoot('win7-rc0708-kit-build-');
   const built = spawnSync(process.execPath, [kitBuilderPath, '--candidate-zip', candidate, '--output', output, '--allow-uncommitted'], {
     cwd: repositoryRoot, encoding: 'utf8',
   });
@@ -288,7 +288,7 @@ test('RC0708 v2 delivery contract locks the immutable kit and prohibits field re
 });
 
 function makeInstallTree(commit) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rc0708-tree-'));
+  const root = tempRoot('win7-rc0708-tree-');
   const tree = path.join(root, 'install');
   fs.mkdirSync(path.join(tree, 'locales'), { recursive: true });
   fs.writeFileSync(path.join(tree, 'electron.exe'), `fake electron ${commit}`, 'utf8');
@@ -331,7 +331,7 @@ function syntheticProvenance(entrypoint) {
 }
 
 function makeSyntheticKit() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rc0708-kit-fixture-'));
+  const root = tempRoot('win7-rc0708-kit-fixture-');
   const directory = path.join(root, 'kit');
   fs.mkdirSync(directory);
   const contents = {

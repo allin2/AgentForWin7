@@ -1436,8 +1436,10 @@ test('WIN7-32 reissues W31 with real-125%-DPI capacity repair provenance and can
 
   const css = fs.readFileSync(path.join(stage, 'resources', 'app', 'product', 'renderer', 'a9-workbench.css'), 'utf8');
   assert.ok(css.includes('@media (max-height: 650px)'), 'short-height compact mode must ship');
-  assert.ok(css.includes('.product-nav { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);'),
-    'both product entries must share one compact row');
+  // ADR-0403 (A9-82 Batch 1) removed the product nav; the two left-top entries are now
+  // 新建对话 / 打开目录 and must still share one compact row.
+  assert.ok(/@media \(max-height: 650px\) \{[\s\S]*\.rail-quick-actions \{ grid-template-columns: minmax\(0, 1fr\) auto;/.test(css),
+    'both left-top entries must share one compact row');
   assert.ok(css.includes('.rail-task { display: grid; grid-template-columns: minmax(0, 1fr) 92px;'),
     'running state and Stop must share one compact row');
 
@@ -4842,6 +4844,13 @@ function w41BlinkDiffText(node, initialText, onMutate) {
   return node;
 }
 
+// ADR-0401 removed the visible Turn ID from the changes panel; rows carry it in data-turn-id.
+// Historical drivers replayed below keep their race logic and only have the row lookup rebased.
+function adr0401RowLookupRebase(source) {
+  const rebased = source.replaceAll("item.querySelector('.checkpoint-id')?.textContent === ", 'item.dataset.turnId === ');
+  assert.ok(!rebased.includes("querySelector('.checkpoint-id')?.textContent ==="), 'historical driver row lookup not rebased');
+  return rebased;
+}
 async function w41DiffRace(delayMs, driverSource, options = {}) {
   const nodes = new Map();
   const node = (id) => { if (!nodes.has(id)) nodes.set(id, new W40FakeNode()); return nodes.get(id); };
@@ -4912,8 +4921,8 @@ async function w41DiffRace(delayMs, driverSource, options = {}) {
 }
 
 test('W41 R6 real workbench delayed redraw defeats old driver and new driver handles immediate and delayed Diff', async () => {
-  const oldSource = execFileSync('git', ['show', '078eda2:src/shell/tests/product/a9-06-driver-entry.cjs'], {
-    cwd: process.cwd(), encoding: 'utf8' });
+  const oldSource = adr0401RowLookupRebase(execFileSync('git', ['show', '078eda2:src/shell/tests/product/a9-06-driver-entry.cjs'], {
+    cwd: process.cwd(), encoding: 'utf8' }));
   const old = await w41DiffRace(750, oldSource);
   await old.functions.a925OpenFileDiff(old.exec, old.turnId, 'notes.md');
   await new Promise((resolve) => setTimeout(resolve, 800));
@@ -4931,7 +4940,7 @@ test('W41 R6 real workbench delayed redraw defeats old driver and new driver han
 function w41CachedExpandedFile(race) {
   return JSON.parse(JSON.stringify(race.exec(`(() => {
     const row = Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-row'))
-      .find((item) => item.querySelector('.checkpoint-id')?.textContent === ${JSON.stringify(race.turnId)});
+      .find((item) => item.dataset.turnId === ${JSON.stringify(race.turnId)});
     const toggle = Array.from(row?.querySelectorAll('.review-file-toggle') || [])
       .find((item) => item.textContent.includes('notes.md'));
     const detail = toggle?.closest('.review-file')?.querySelector('.review-file-detail');
@@ -4948,8 +4957,8 @@ async function w41FinishDelayedDiff(race) {
 }
 
 test('W41 R6-5 cached expanded notes.md: 078eda2 driver loses undo button', async () => {
-  const oldSource = execFileSync('git', ['show', '078eda2:src/shell/tests/product/a9-06-driver-entry.cjs'], {
-    cwd: process.cwd(), encoding: 'utf8' });
+  const oldSource = adr0401RowLookupRebase(execFileSync('git', ['show', '078eda2:src/shell/tests/product/a9-06-driver-entry.cjs'], {
+    cwd: process.cwd(), encoding: 'utf8' }));
   const old = await w41DiffRace(900, oldSource);
   assert.deepEqual(w41CachedExpandedFile(old), { expanded: 'true', detailVisible: true,
     buttonFound: true, buttonDisabled: false });
@@ -4974,7 +4983,7 @@ test('W41 R6-5 cached expanded notes.md: current driver waits and undo is clicka
   try {
     const clicked = current.exec(`(() => {
       const row = Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-row'))
-        .find((item) => item.querySelector('.checkpoint-id')?.textContent === ${JSON.stringify(current.turnId)});
+        .find((item) => item.dataset.turnId === ${JSON.stringify(current.turnId)});
       const button = Array.from(row?.querySelectorAll('.review-file-detail button') || [])
         .find((item) => item.textContent === '撤销此文件');
       if (!button || button.disabled) return false;
@@ -5001,8 +5010,8 @@ test('W41 R7-2 fake DOM mirrors Blink: identical textContent assignment mutates 
 });
 
 test('W41 R7-3 redisplayed identical Diff: 5d671bc driver times out, current driver completes at both timings', async () => {
-  const oldSource = execFileSync('git', ['show', '5d671bc:src/shell/tests/product/a9-06-driver-entry.cjs'], {
-    cwd: process.cwd(), encoding: 'utf8' });
+  const oldSource = adr0401RowLookupRebase(execFileSync('git', ['show', '5d671bc:src/shell/tests/product/a9-06-driver-entry.cjs'], {
+    cwd: process.cwd(), encoding: 'utf8' }));
   for (const delay of [0, 750]) {
     const old = await w41DiffRace(delay, oldSource, { redisplayed: true });
     const error = await old.functions.a925OpenFileDiff(old.exec, old.turnId, 'notes.md')
@@ -5119,8 +5128,8 @@ async function w41UndoRace(driverSource, options = {}) {
 }
 
 test('W41 R8-3 write-tool undo without confirmation card: e846366 driver times out, current driver completes', async () => {
-  const oldSource = execFileSync('git', ['show', 'e846366:src/shell/tests/product/a9-06-driver-entry.cjs'], {
-    cwd: process.cwd(), encoding: 'utf8' });
+  const oldSource = adr0401RowLookupRebase(execFileSync('git', ['show', 'e846366:src/shell/tests/product/a9-06-driver-entry.cjs'], {
+    cwd: process.cwd(), encoding: 'utf8' }));
   const old = await w41UndoRace(oldSource);
   await assert.rejects(old.functions.a925ClickUndo(old.exec, old.turnId, 'notes.md'),
     /w40 undo confirmation/);
@@ -5140,8 +5149,8 @@ test('W41 R8-3 shell-baseline undo with confirmation card: current driver clicks
     { turn: current.turnId, path: 'notes.md', confirmationId: null },
     { turn: current.turnId, path: 'notes.md', confirmationId: 'w41-confirmation-1' }],
   'first call recaptured the baseline, the confirmation click carried the confirmation id');
-  const oldSource = execFileSync('git', ['show', 'e846366:src/shell/tests/product/a9-06-driver-entry.cjs'], {
-    cwd: process.cwd(), encoding: 'utf8' });
+  const oldSource = adr0401RowLookupRebase(execFileSync('git', ['show', 'e846366:src/shell/tests/product/a9-06-driver-entry.cjs'], {
+    cwd: process.cwd(), encoding: 'utf8' }));
   const old = await w41UndoRace(oldSource, { needsConfirmation: true });
   const legacy = await old.functions.a925ClickUndo(old.exec, old.turnId, 'notes.md');
   assert.match(legacy, /已撤销 notes\.md/);
@@ -5212,7 +5221,7 @@ test('W40 inherited workspace_select retains the selected observation used by A9
     const journey = vm.runInNewContext(`${functionSource}\nrunWorkspaceSelectionProcess`, context);
     const exec = async (expression) => {
       if (expression.includes('shownWorkspace')) return {
-        autoEnabled: true, dialogOpen: false, modeButton: '权限：标准开发', toastShown: true,
+        autoEnabled: true, dialogOpen: false, modeButton: '权限：请求审批', toastShown: true,
         workspace: 'C:\\中文 空格', errorHidden: true,
       };
       if (expression.includes('const dialogNode')) return { dialogVisible: true, fullAccessVisible: true,
@@ -5415,8 +5424,19 @@ function w40HistoricalDriver(source) {
 test('W40 R2 driver outside W40 dispatch and helpers matches 7d8458e plus documented ADR-0362 updates', () => {
   const source = fs.readFileSync(W40_DRIVER_PATH, 'utf8');
   // Pre-ADR-0362 baseline (7d8458e) was 2eb11b5012c426ef046e286f3ffc8040cc889324c57f367fb0ffb2e3d90a23a2;
-  // ADR-0362 updated only runWorkspaceSelectionProcess (auto full_access) and #viewer-note ambiguity selector.
-  const expected = '72bb8265a685446363fc2dd3f891461e2fe0de069cbc99ace5ab9c018fbf4974';
+  // ADR-0362 updated only runWorkspaceSelectionProcess (auto full_access) and #viewer-note ambiguity selector
+  // (72bb8265a685446363fc2dd3f891461e2fe0de069cbc99ace5ab9c018fbf4974).
+  // ADR-0401 updated only the W39 M3 row identity lookup (.checkpoint-id text -> .checkpoint-row data-turn-id)
+  // (98b93a45aa1d9b571dbfe1b3f2d78c0e22291119e22527efc03aa801e1cdc2a8).
+  // ADR-0403 (A9-82 Batch 1) updated only A9-W37-HEADER-AND-LABELS: header icons history/find/inspector,
+  // the mode tag inside .header-title, and the visible 新建对话 / 打开目录 row
+  // (71c6361048fb049a39d6dbb965f9c9970223c96707deb32013f1eb7e82fec393).
+  // ADR-0405 (A9-82 Batch 3) updated only A9-W37-HEADER-AND-LABELS: the first header icon is now split-toggle
+  // (history search moved next to the rail search box)
+  // (3e76a117ff1696de8f110227cc5978ca2a5b2daca8661a791c4c55401ff0c6bf).
+  // ADR-0410 (A9-83) updated only runWorkspaceSelectionProcess: the comment, toast and mode-button names
+  // 标准开发 -> 请求审批 (three strings; reverting them restores the previous digest exactly).
+  const expected = '315aae47b7d503ddb12939890ca7ff2683eaced7ee00552a3f31c7ddfa368183';
   assert.equal(digest(w40HistoricalDriver(source)), expected);
   const injected = source.replace('const selected = await waitFor(', 'await waitFor(');
   assert.notEqual(injected, source);
@@ -5745,7 +5765,8 @@ test('W40 R4-3 inspector timeout records bounded last raw observation in report 
   const w42Start = source.indexOf('// A9-27 / W42:', begin);
   const newBlock = source.slice(begin, w42Start >= 0 && w42Start < reportStart ? w42Start : reportStart);
   assert.equal([...newBlock.matchAll(/\bwaitFor\(/g)].length, 1, 'only diagnostic wrapper calls historical waitFor');
-  assert.equal([...newBlock.matchAll(/\ba925WaitFor\(/g)].length, 22, 'R6 controls all use diagnostic waits');
+  // ADR-0401 added one wait: the inline confirmation before a whole-turn undo.
+  assert.equal([...newBlock.matchAll(/\ba925WaitFor\(/g)].length, 23, 'R6 controls all use diagnostic waits');
 });
 
 const W41_ROOT = W40_ROOT;

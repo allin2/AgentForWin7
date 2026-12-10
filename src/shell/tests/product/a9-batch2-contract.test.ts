@@ -3339,12 +3339,18 @@ describe('A9-33 batch-2 smoke pieces', () => {
       const code = slice(rendererSource, 'function defaultModeKey(', 'function canApplyDefaultMode(')
         + slice(rendererSource, 'function canSubmit()', '// ADR-0114 事件数据层');
       const box: any = {
-        state: { snapshot, running, queueUpdates: new Set(), steeringUpdates: new Set(), defaultModePending: new Set() },
+        state: { snapshot, running, queueUpdates: new Set(), steeringUpdates: new Set(), defaultModePending: new Set(),
+          attachments: new Map(), attachmentBusy: 0 },
+        // A9-83（ADR-0407）：附件入口要读取 IPC 能力；本用例不涉及附件，按“无附件能力”运行。
+        a9: undefined,
         SUPPORTED_MODES: new Set(['full_access', 'read_only']), el: node,
         text: (id: string, value: any) => { node(id).textContent = String(value); }, runtimeDiagnostic: () => 'diagnostic',
       };
       box.root = { win7AgentComposerController: require('../../product/renderer/a9-composer-controller') };
       box.renderQueue = () => {};
+      // A9-82（ADR-0403）：syncComposer 末尾回显胶囊场景选择器；本用例只关心提交等待，桩掉即可。
+      box.syncScenarioPicker = () => {};
+      box.syncThinkingPicker = () => {};
       vm.runInNewContext(`${code}\n;this.sync = syncComposer; this.resize = resizeComposer;`, box);
       resize = box.resize;
       box.sync();

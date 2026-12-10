@@ -1,12 +1,11 @@
 import { performance } from 'perf_hooks';
 
-import { ContextBudget, ContextItem, ContextManager, ContextManifest } from './context-manager';
-import { ContextBootstrapInput, buildInitialContext } from './context-bootstrap';
+import { ContextItem, ContextManager, ContextManifest } from './context-manager';
+import { buildInitialContext } from './context-bootstrap';
 import {
   ContextCompactor,
   createDeterministicContextCompactor,
 } from './context-compactor';
-import { estimateContextTokens } from './token-estimator';
 import { AgentError, AgentErrorCode } from './errors';
 import {
   BudgetExceededReason,
@@ -25,35 +24,27 @@ import {
   ModelRetryClassifier,
 } from './model-retry';
 import { transition, TransitionTrigger } from './state-machine';
-import { ToolRegistry, ToolSpec } from './tools';
-import {
-  createToolObservation,
-  ToolObservation,
-} from './tool-observation';
+import { ToolSpec } from './tools';
+import { createToolObservation } from './tool-observation';
 import {
   createUpdatePlanToolSpec,
   normalizeUpdatePlanCall,
   UPDATE_PLAN_TOOL_NAME,
   WorkingMemory,
-  WorkingMemorySnapshot,
 } from './working-memory';
 import { AgentState, ApprovalLevel, PolicyVerdict, ToolCall } from './types';
 import {
   EvidenceBundle,
-  TaskAcceptance,
   VerificationEvidence,
-  VerificationGate,
   VerificationRequirement,
 } from './verification';
 import {
   DEFAULT_MODEL_RETRY,
   InterruptCause,
   RuntimeCheckpoint,
-  RuntimeContextCompaction,
   RuntimeDependencies,
   RuntimeEvent,
   RuntimeMessage,
-  RuntimeModel,
   RuntimePlan,
   RuntimeRequest,
   RuntimeResult,
@@ -74,7 +65,6 @@ import {
   cloneToolCall,
   cloneToolSpec,
   projectModelMessages,
-  foldStaleToolMessages,
   runMetadata,
   digestToolCatalog,
   estimateProjectedTokens,
@@ -118,18 +108,6 @@ export {
   RuntimeCheckpoint,
 } from './runtime-types';
 
-import type {
-  PlannedToolCall,
-  RuntimeModelUsage,
-  RuntimeToolExecutionContext,
-  RuntimeToolExecutor,
-  ToolCallPreparationPort,
-  RuntimeVerificationProvider,
-  RuntimeEventSink,
-  RuntimeEventReceipt,
-  RuntimeMessageProjector,
-} from './runtime-types';
-
 interface RunVars {
   state: AgentState;
   plan: RuntimePlan | undefined;
@@ -160,11 +138,6 @@ interface RunState {
   turnDeadlineMs: number;
   control: TurnControl;
   refreshElapsed: () => void;
-}
-
-interface VerificationGateResult {
-  action: 'completed' | 'continue' | 'failed';
-  result?: RuntimeResult;
 }
 
 /**
@@ -481,7 +454,6 @@ export class AgentRuntime {
   private initializeRunState(
     request: RuntimeRequest,
     checkpoint: RuntimeCheckpoint | undefined,
-    builtContext: ReturnType<ContextManager['build']>,
     budget: TurnBudget,
   ): RunState {
     const vars: RunVars = { state: AgentState.IDLE, plan: undefined, finalResponse: undefined };
@@ -585,8 +557,7 @@ export class AgentRuntime {
     builtContext: ReturnType<ContextManager['build']>,
     budget: TurnBudget,
     workingMemory: WorkingMemory,
-    toolCatalog: ToolSpec[],
-  ): Promise<VerificationGateResult> {
+  ): Promise<RuntimeResult | undefined> {
     if ((vars.state as AgentState) === AgentState.PLANNING) {
       vars.state = await this.transitionState(request, 'plan_ready', vars.state);
     }
@@ -628,7 +599,7 @@ export class AgentRuntime {
         vars.state = await this.transitionState(request, 'verification_repair_requested', vars.state, {
           gateId, attempt, evidenceDigest: bundle.digestSha256,
         });
-        return { action: 'continue' };
+        return undefined;
       }
       const error = new AgentError(
         AgentErrorCode.VERIFICATION_STUCK,
@@ -642,26 +613,20 @@ export class AgentRuntime {
       );
       vars.state = await this.transitionState(request, 'verification_failed', vars.state, { failures: bundle.failures });
       await this.emit(request, 'runtime.error', error.toJSON());
-      return {
-        action: 'failed',
-        result: await this.buildResult(
-          request, vars, rs.toolResults, builtContext, budget, rs.usage,
-          rs.verificationRequirements, workingMemory, TurnOutcome.FAILED,
-          { error, evidenceBundle: bundle },
-        ),
-      };
+      return await this.buildResult(
+        request, vars, rs.toolResults, builtContext, budget, rs.usage,
+        rs.verificationRequirements, workingMemory, TurnOutcome.FAILED,
+        { error, evidenceBundle: bundle },
+      );
     }
     vars.state = await this.transitionState(request, 'verification_passed', vars.state, {
       evidenceDigest: bundle.digestSha256,
     });
-    return {
-      action: 'completed',
-      result: await this.buildResult(
-        request, vars, rs.toolResults, builtContext, budget, rs.usage,
-        rs.verificationRequirements, workingMemory, TurnOutcome.COMPLETED,
-        { evidenceBundle: bundle },
-      ),
-    };
+    return await this.buildResult(
+      request, vars, rs.toolResults, builtContext, budget, rs.usage,
+      rs.verificationRequirements, workingMemory, TurnOutcome.COMPLETED,
+      { evidenceBundle: bundle },
+    );
   }
 
   private async evaluateToolCalls(
@@ -765,7 +730,6 @@ export class AgentRuntime {
     budget: TurnBudget,
     rs: RunState,
     workingMemory: WorkingMemory,
-    toolCatalog: ToolSpec[],
   ): Promise<RuntimeResult | undefined> {
     for (const { call, decision } of resolved) {
       if (decision) {
@@ -993,7 +957,7 @@ export class AgentRuntime {
   async run(request: RuntimeRequest): Promise<RuntimeResult> {
     const checkpoint = request.resumeCheckpoint;
     const { workingMemory, toolCatalog, buildContext, builtContext, budget } = await this.prepareRun(request);
-    const rs = this.initializeRunState(request, checkpoint, builtContext, budget);
+    const rs = this.initializeRunState(request, checkpoint, budget);
     const { vars, toolResults, messages, control, refreshElapsed, usage } = rs;
     let currentBuiltContext = builtContext;
 
@@ -1124,11 +1088,10 @@ export class AgentRuntime {
         }
 
         if (vars.plan.toolCalls.length === 0) {
-          const vgResult = await this.runVerificationGate(
-            request, rs, vars, currentBuiltContext, budget, workingMemory, toolCatalog,
+          const verificationResult = await this.runVerificationGate(
+            request, rs, vars, currentBuiltContext, budget, workingMemory,
           );
-          if (vgResult.action === 'completed') return vgResult.result!;
-          if (vgResult.action === 'failed') return vgResult.result!;
+          if (verificationResult) return verificationResult;
           continue;
         }
 
@@ -1137,7 +1100,7 @@ export class AgentRuntime {
 
         const approvalResult = await this.handleApproval(
           request, vars, evalResult.resolved, currentBuiltContext, budget,
-          rs, workingMemory, toolCatalog,
+          rs, workingMemory,
         );
         if (approvalResult) return approvalResult;
 

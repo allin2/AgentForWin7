@@ -2,7 +2,6 @@
 const path = require('path');
 const fs = require('fs');
 const { Worker } = require('worker_threads');
-const { documentFormat, pageData, wrapData } = require('./a9-document-parser');
 function fail(code) { throw Object.assign(new Error(code), { code }); }
 function officeAvailable() {
   return ['docx', 'exceljs', '@xmldom/xmldom', 'jszip'].every(name => {
@@ -12,6 +11,7 @@ function officeAvailable() {
 }
 function createOfficeService({ workspaceRoot, workspace, workspaceService, containsSensitiveData, documentIndex,
   executePython, executePdf, timeoutMs = 15000, workerPath }) {
+  const { documentFormat, pageData, wrapData } = require('./a9-document-parser'); // eslint-disable-line global-require
   let active = null;
   let nativeJob = null;
   let nativeCleanupUnknown = false;

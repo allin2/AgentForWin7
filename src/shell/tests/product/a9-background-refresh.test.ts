@@ -174,7 +174,9 @@ describe('A9-40 background snapshot refresh lifecycle', () => {
     await jest.advanceTimersByTimeAsync(500);
     expect(original.textContent).toContain('<script>纯文本</script> token=***redacted***');
     expect(original.textContent).toContain('stderr:\n后台诊断');
-    expect(view.node('a9-task-stream').querySelectorAll('details')).toEqual([original]);
+    // 只有原工具卡这一张；工具项内折叠原始输出的“详情”（ADR-0401）不算新卡片。
+    expect(view.node('a9-task-stream').querySelectorAll('details')
+      .filter((node: any) => !String(node.className).split(/\s+/).includes('activity-raw'))).toEqual([original]);
     expect(original.open).toBe(true);
     expect(view.document.activeElement).toBe(view.node('task-prompt'));
     expect(view.node('conversation').scrollTop).toBe(25);

@@ -4,7 +4,7 @@
  * @remarks 默认并发上限 2（PERFORMANCE_BUDGET #9）；超限排队不丢弃
  */
 
-import { concurrencyLimitError, workspaceWriteLockError } from './errors';
+import { workspaceWriteLockError } from './errors';
 
 /**
  * 并发使用量快照

@@ -6,7 +6,6 @@
 
 import { ToolCall, ApprovalLevel, PolicyDecision, PolicyVerdict, CapabilityToken } from './types';
 import { bindCapabilityToToolCall } from './approval-binding';
-import { policyDeniedError } from './errors';
 import { classifyGitCommand, MAX_ANALYZABLE_GIT_COMMAND_BYTES, tokenizeCommand } from './git-command-policy';
 import { OFFICE_READ_TOOLS, OFFICE_WRITE_TOOLS, isOfficeWrite } from './a9-office-tools';
 
@@ -127,8 +126,11 @@ function packageOperation(name: string, args: string[]): ShellImpact | undefined
   return undefined;
 }
 
+/** 仅供 shellImpactBesidesDelete 在同步调用期间置位：删除命令当作数据，其余规则不变。 */
+let shellDeleteAsData = false;
+
 function directShellImpact(name: string, args: string[]): ShellImpact | undefined {
-  if (SHELL_DELETE_COMMANDS.has(name)) return 'delete';
+  if (SHELL_DELETE_COMMANDS.has(name)) return shellDeleteAsData ? undefined : 'delete';
   if (PACKAGE_COMMANDS.has(name)) return packageOperation(name, args);
   const action = args[0]?.replace(/\^(?=.)|`(?=.)/g, '').toLowerCase();
   if (name === 'reg' && ['add', 'delete', 'import', 'restore', 'load', 'unload', 'copy', 'save'].includes(action)) return 'system';
@@ -432,7 +434,7 @@ function shellImpactReading(command: string, depth: number, cmdShell: boolean, c
     // Dynamic assignment/evaluation and unsupported control prefixes with an
     // explicit high-impact command cannot be proven to be ordinary output data.
     if (/^(?:\$|set\b|if\b|for\b|foreach\b|while\b)/i.test(segment)) {
-      if (tokens.some((token) => /(?:^|[\s='"])(?:remove-item|ri|rm|rmdir|rd|del|erase|unlink)(?:\.(?:exe|cmd|bat))?(?:$|[\s'"])/i.test(token.replace(/\^(?=.)|`(?=.)/g, '')))) return 'delete';
+      if (!shellDeleteAsData && tokens.some((token) => /(?:^|[\s='"])(?:remove-item|ri|rm|rmdir|rd|del|erase|unlink)(?:\.(?:exe|cmd|bat))?(?:$|[\s'"])/i.test(token.replace(/\^(?=.)|`(?=.)/g, '')))) return 'delete';
       for (let i = start + 1; i < tokens.length; i += 1) {
         const nested = directShellImpact(shellCommandName(tokens[i]), tokens.slice(i + 1));
         if (nested) return nested;
@@ -450,15 +452,29 @@ function shellImpactReading(command: string, depth: number, cmdShell: boolean, c
  * 检查是否属于 A9-M03 规定的必须一次性确认的操作。
  * Git 命令使用 tokenize 分类器（git-command-policy），不依赖可绕过的正则。
  */
-function checkAlwaysConfirmOperation(toolCall: ToolCall): { needsConfirm: boolean; reason?: string } {
+/**
+ * 同一条命令里删除之外的影响（ADR-0408）。shellImpact 只返回先遇到的一项，
+ * `rm -rf build && npm publish` 会先报删除；全自动只在其余部分不含任何影响时放行删除。
+ */
+function shellImpactBesidesDelete(command: string): ShellImpact | undefined {
+  shellDeleteAsData = true;
+  try { return shellImpact(command); } finally { shellDeleteAsData = false; }
+}
+
+/**
+ * autoApprovable（ADR-0408）只标记只作用于本机的确认项：运行 Python、永久删除与本地 Git
+ * 提交/重置/清理/删分支标签。外部写入（push、remote、发布上传、未分类 Git）、系统级变更、
+ * 全局安装、办公批量写入与无法完整分析或超长的命令一律不置位，全自动下仍须确认。
+ */
+function checkAlwaysConfirmOperation(toolCall: ToolCall): { needsConfirm: boolean; reason?: string; autoApprovable?: true } {
   if (toolCall.toolName === 'run_python') {
-    return { needsConfirm: true, reason: 'Python 脚本以当前用户权限运行，需要确认完整脚本和工作目录' };
+    return { needsConfirm: true, reason: 'Python 脚本以当前用户权限运行，需要确认完整脚本和工作目录', autoApprovable: true };
   }
   if (isOfficeWrite(toolCall.toolName)) {
     return { needsConfirm: true, reason: '办公批量操作须确认准确清单、输入版本与目标；旧批准不能重用' };
   }
   if (toolCall.toolName === 'delete' && toolCall.args.permanent === true) {
-    return { needsConfirm: true, reason: '永久删除文件/目录操作需要用户显式确认' };
+    return { needsConfirm: true, reason: '永久删除文件/目录操作需要用户显式确认', autoApprovable: true };
   }
   if (toolCall.toolName === 'shell') {
     const cmd = typeof toolCall.args.command === 'string' ? toolCall.args.command : '';
@@ -478,15 +494,18 @@ function checkAlwaysConfirmOperation(toolCall: ToolCall): { needsConfirm: boolea
         delete: 'Shell 永久删除文件/目录', publish: '发布/上传包', system: '系统服务/注册表/权限变更',
         global_install: '系统级/全局依赖变更', unanalysed: '无法完整分析的潜在高影响Shell',
       }[impact];
-      return { needsConfirm: true, reason: `${operation}操作需要用户显式确认（绑定完整命令、目标与参数）` };
+      const localDelete = impact === 'delete' && !shellImpactBesidesDelete(cmd) && !classifyGitCommand(cmd)?.external;
+      return { needsConfirm: true, reason: `${operation}操作需要用户显式确认（绑定完整命令、目标与参数）`,
+        ...(localDelete ? { autoApprovable: true as const } : {}) };
     }
     const gitDecision = classifyGitCommand(cmd);
     if (gitDecision) {
       if (gitDecision.category === 'always_confirm') {
-        return { needsConfirm: true, reason: `${gitDecision.reason}（${gitDecision.binding.summary}）` };
+        return { needsConfirm: true, reason: `${gitDecision.reason}（${gitDecision.binding.summary}）`,
+          ...(gitDecision.external ? {} : { autoApprovable: true as const }) };
       }
       if (gitDecision.category === 'commit_requires_user_request') {
-        return { needsConfirm: true, reason: `${gitDecision.reason}（${gitDecision.binding.summary}）` };
+        return { needsConfirm: true, reason: `${gitDecision.reason}（${gitDecision.binding.summary}）`, autoApprovable: true };
       }
       return { needsConfirm: false };
     }
@@ -640,13 +659,14 @@ export class PolicyEngine {
       case ApprovalLevel.FULL_ACCESS: {
         const confirm = checkAlwaysConfirmOperation(toolCall);
         if (confirm.needsConfirm) {
-          return decision(
+          const ask = decision(
             PolicyVerdict.ASK,
             ApprovalLevel.FULL_ACCESS,
             'POLICY_ALWAYS_CONFIRM_REQUIRED',
             confirm.reason || '高影响操作需要用户一次性确认',
             ['需用户显式批准目标操作'],
           );
+          return confirm.autoApprovable ? { ...ask, autoApprovable: true } : ask;
         }
         return decision(PolicyVerdict.ALLOW, ApprovalLevel.FULL_ACCESS, 'POLICY_FULL_ACCESS_ALLOWED', 'Full Access 模式：允许执行');
       }

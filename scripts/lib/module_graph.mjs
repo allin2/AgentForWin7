@@ -120,7 +120,7 @@ function isStringRawTag(ts, tag) {
   return false;
 }
 
-/** Specifier classification for AST literals, plus boolean wrapper `isModuleSpecifier`. */
+/** Specifier classification for AST literals. */
 function classifyModuleSpecifier(ts, node) {
   const { parent } = node;
   if (ts.isImportDeclaration(parent)) {
@@ -182,8 +182,6 @@ function classifyModuleSpecifier(ts, node) {
   }
   return null;
 }
-
-const isModuleSpecifier = (ts, node) => Boolean(classifyModuleSpecifier(ts, node));
 
 /** Reported lines count LF, CRLF and lone CR, as editors do; U+2028/U+2029 end comments but not lines. */
 function lineCounter(text) {

@@ -41,3 +41,25 @@ export function estimateConservativeTokens(content: string): number {
   }
   return Math.ceil(asciiChars / 4) + nonAsciiBytes;
 }
+
+/**
+ * A9-82 / ADR-0404：仅用于界面显示的输出 Token 估算（速率、占用环回退）。
+ * ASCII 每 4 字符计 1，其余每个 Unicode 码点计 1；比预算用的保守估算更接近
+ * 常见分词器对中文的计数，但仍是估算，界面必须标注“~”或“估算”。
+ */
+export function estimateDisplayTokens(content: string, roundAscii = true): number {
+  let asciiChars = 0;
+  let others = 0;
+  const length = content.length;
+  for (let index = 0; index < length; index += 1) {
+    const unit = content.charCodeAt(index);
+    if (unit <= 0x7f) asciiChars += 1;
+    else {
+      others += 1;
+      if (unit >= 0xd800 && unit <= 0xdbff && index + 1 < length
+        && (content.charCodeAt(index + 1) & 0xfc00) === 0xdc00) index += 1;
+    }
+  }
+  const asciiTokens = asciiChars / 4;
+  return (roundAscii ? Math.ceil(asciiTokens) : asciiTokens) + others;
+}

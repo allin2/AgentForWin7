@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 34" width="34" height="34" fill="none">
+  <title>Win7 Coding Agent — In-App Brand Mark</title>
+  <defs>
+    <linearGradient id="c3_m_back" x1="18" y1="1" x2="33" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f2efe6"/>
+      <stop offset="55%" stop-color="#c9c2b2"/>
+      <stop offset="100%" stop-color="#7c8783"/>
+    </linearGradient>
+    <linearGradient id="c3_m_clasp" x1="24" y1="1" x2="33" y2="10" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f6d597"/>
+      <stop offset="100%" stop-color="#b87624"/>
+    </linearGradient>
+    <linearGradient id="c3_m_plate" x1="16" y1="3.5" x2="16" y2="33" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1b2e2d"/>
+      <stop offset="100%" stop-color="#0b1314"/>
+    </linearGradient>
+    <linearGradient id="c3_m_rim" x1="16" y1="3.5" x2="16" y2="33" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#85a6a2"/>
+      <stop offset="48%" stop-color="#48605d"/>
+      <stop offset="100%" stop-color="#2c3c3b"/>
+    </linearGradient>
+    <linearGradient id="c3_m_w2" x1="11" y1="25.5" x2="16" y2="10.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1ba396"/>
+      <stop offset="100%" stop-color="#3ad4c6"/>
+    </linearGradient>
+    <linearGradient id="c3_m_seven" x1="18" y1="10.5" x2="24" y2="25.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f5f3ec"/>
+      <stop offset="50%" stop-color="#c6ede4"/>
+      <stop offset="100%" stop-color="#76cbbd"/>
+    </linearGradient>
+    <clipPath id="c3_m_clip_b"><rect x="4" y="1" width="29" height="29" rx="6.5"/></clipPath>
+  </defs>
+
+  <rect x="4" y="1" width="29" height="29" rx="6.5" fill="url(#c3_m_back)" stroke="#4f5b57" stroke-width="0.7"/>
+  <g clip-path="url(#c3_m_clip_b)">
+    <polygon points="22.5,0.5 33.5,0.5 33.5,11.5" fill="url(#c3_m_clasp)" stroke="none"/>
+  </g>
+
+  <rect x="1.5" y="3.5" width="29" height="29" rx="6.5" fill="url(#c3_m_plate)" stroke="url(#c3_m_rim)" stroke-width="1"/>
+  <line x1="6" y1="7" x2="26" y2="7" stroke="#2d4846" stroke-width="0.8" stroke-opacity="0.65" fill="none"/>
+
+  <polygon points="5.59,10.5 8.54,10.5 12.56,25.5 9.61,25.5" fill="#179186" stroke="none"/>
+  <polygon points="13.62,10.5 16.57,10.5 19.44,21.21 18.29,25.5 17.64,25.5" fill="#1ca094" stroke="none"/>
+  <polygon points="13.62,10.5 16.57,10.5 12.56,25.5 9.61,25.5" fill="url(#c3_m_w2)" stroke="none"/>
+  <polygon points="17.72,10.5 26.41,10.5 22.39,25.5 19.44,25.5 22.63,13.6 18.56,13.6" fill="url(#c3_m_seven)" stroke="none"/>
+  <polygon points="15.1,21.85 16.35,23.7 15.1,25.55 13.85,23.7" fill="#edc381" stroke="none"/>
+</svg>

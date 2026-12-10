@@ -163,8 +163,15 @@ export class IoGuard {
     for (const anchor of anchors) assertAnchor(anchor);
     const parent = path.dirname(path.resolve(target));
     let owner: DirectoryAnchor | undefined;
+    let ownerDepth = -1;
     for (const anchor of anchors) {
-      if (isWithinLexically(anchor.path, parent) && (!owner || anchor.path.length > owner.path.length)) owner = anchor;
+      if (isWithinLexically(anchor.path, parent)) {
+        const depth = comparablePath(path.resolve(anchor.path)).length;
+        if (!owner || depth > ownerDepth) {
+          owner = anchor;
+          ownerDepth = depth;
+        }
+      }
     }
     if (!owner) throw identityChanged('目标路径', 'UNBOUND');
     const expected = path.join(owner.real, path.relative(path.resolve(owner.path), parent));
@@ -214,8 +221,21 @@ export class IoGuard {
         fs.mkdirSync(part);
       } catch (error) {
         if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error;
+        let existing: fs.Stats;
+        try {
+          existing = fs.statSync(part);
+        } catch (statError) {
+          throw identityChanged('目标父目录', String((statError as NodeJS.ErrnoException)?.code ?? 'UNKNOWN'));
+        }
+        if (!existing.isDirectory()) throw identityChanged('目标父目录', 'NOT_DIRECTORY');
       }
     }
     this.checkInside(absolute);
+    try {
+      if (!fs.statSync(absolute).isDirectory()) throw identityChanged('目标父目录', 'NOT_DIRECTORY');
+    } catch (error) {
+      if (error instanceof WorkspaceError) throw error;
+      throw identityChanged('目标父目录', String((error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN'));
+    }
   }
 }

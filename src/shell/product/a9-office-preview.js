@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
+const { resolveAppIconPath } = require('./policy');
 
 const MAX_HTML_PREVIEW_BYTES = 4 * 1024 * 1024;
 const PREVIEW_PARTITION = 'a9-office-html-preview';
@@ -10,7 +11,9 @@ const PREVIEW_CSP = "default-src 'none'; script-src 'none'; style-src 'unsafe-in
 
 const MAX_BLOCKED_REQUEST_RECORDS = 50;
 const NET_ERR_ACCESS_DENIED = -10;
-const CSP_META = `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">`;
+function cspMeta(csp) {
+  return `<meta http-equiv="Content-Security-Policy" content="${csp}">`;
+}
 
 function fail(code) {
   return Object.assign(new Error(code), { code });
@@ -20,15 +23,17 @@ function fail(code) {
  * 在 HTML 字节流中真实注入 CSP <meta>（H-P2-09）。优先放在 <head> 之后，其次 <html> 之后，
  * 其次 <!doctype> 之后（避免进入 quirks mode），最后放在文档开头。只做 ASCII 级定位，不改写原有字节；
  * UTF-16 文档无法做 ASCII 注入，显式拒绝而不是以无 CSP 的方式预览。
+ * `csp` 默认为本模块的离线看板策略；本地预览（ADR-0409）传入自己的策略。
  */
-function injectPreviewCsp(htmlBytes) {
+function injectPreviewCsp(htmlBytes, csp = PREVIEW_CSP) {
   const bytes = Buffer.isBuffer(htmlBytes) ? htmlBytes : Buffer.from(htmlBytes);
   if (bytes.length >= 2 && ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff))) {
     throw fail('A9_OFFICE_PREVIEW_ENCODING_UNSUPPORTED');
   }
   const probe = bytes.subarray(0, Math.min(bytes.length, 64 * 1024)).toString('latin1');
   let at = 0;
-  let insertion = CSP_META;
+  const meta = cspMeta(csp);
+  let insertion = meta;
   const head = /<head(?:\s[^>]*)?>/i.exec(probe);
   const html = head ? null : /<html(?:\s[^>]*)?>/i.exec(probe);
   const doctype = head || html ? null : /^\s*<!doctype[^>]*>/i.exec(probe);
@@ -36,7 +41,7 @@ function injectPreviewCsp(htmlBytes) {
     at = head.index + head[0].length;
   } else if (html) {
     at = html.index + html[0].length;
-    insertion = `<head>${CSP_META}</head>`;
+    insertion = `<head>${meta}</head>`;
   } else if (doctype) {
     at = doctype[0].length;
   }
@@ -191,12 +196,14 @@ function createRestrictedHtmlPreviewManager({ BrowserWindow, session, allowTestS
 
     const ses = createPreviewSessionForTarget(target.fileUrl, document);
 
+    const appIconPath = resolveAppIconPath();
     const previewWin = new BrowserWindow({
       width: 1080,
       height: 760,
       minWidth: 720,
       minHeight: 520,
       show,
+      ...(appIconPath ? { icon: appIconPath } : {}),
       title: `离线看板受限预览 — ${target.relative}`,
       autoHideMenuBar: true,
       backgroundColor: '#f8fafc',

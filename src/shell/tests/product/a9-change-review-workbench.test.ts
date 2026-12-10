@@ -89,15 +89,19 @@ function mount() {
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 describe('A9-24 real workbench change review', () => {
-  it('keeps full Turn ID, first-button whole Diff, count and paging contract', async () => {
+  it('keeps the Turn ID in data only, first-button whole Diff, count and paging contract', async () => {
     const view = mount();
     const row = view.node('a9-checkpoint-list').children[0];
     expect(row.tagName).toBe('li');
     expect(row.className).toBe('checkpoint-row');
-    expect(row.children[0].className).toBe('checkpoint-id');
-    expect(row.children[0].textContent).toBe('turn-完整-ID-001');
-    expect(row.children[0].title).toBe('turn-完整-ID-001');
-    expect(row.children[1].children.map((item) => item.textContent)).toEqual(['查看改动', '撤销本轮全部', '复制 ID']);
+    // ADR-0401：完整轮次编号只在 data-turn-id 与标题提示里，可见文字只有“第 N 轮”。
+    expect(row.dataset.turnId).toBe('turn-完整-ID-001');
+    expect(row.children[0].className).toBe('review-turn-heading');
+    expect(row.children[0].textContent).toBe('第 1 轮');
+    expect(row.children[0].title).toBe('轮次编号：turn-完整-ID-001');
+    expect(row.textContent).not.toContain('turn-完整-ID-001');
+    expect(row.children[1].children.map((item) => item.textContent)).toEqual(['查看改动', '撤销本轮全部']);
+    expect(row.children[1].children.map((item) => item.className)).toEqual(['checkpoint-primary', 'checkpoint-undo-turn']);
     expect(view.node('a9-checkpoint-count').textContent).toBe('共 1');
     row.children[1].children[0].handlers.click();
     await flush();
@@ -216,11 +220,72 @@ describe('A9-24 real workbench change review', () => {
     expect(block.root.textContent).not.toContain('改动了');
   });
 
-  it('offers only Full Access and Read Only in the permission dialog', () => {
+  it('asks inline before undoing a whole turn, then keeps the five-second recall', () => {
+    jest.useFakeTimers();
+    try {
+      const view = mount();
+      view.hooks.state.reviewCache.set('turn-完整-ID-001', review());
+      view.hooks.renderCheckpoints(view.snapshot);
+      const list = view.node('a9-checkpoint-list');
+      const undo = () => list.children[0].children[1].children[1];
+      undo().handlers.click();
+      const confirmBox = () => list.children[0].children.find((child) => child.className === 'review-turn-confirm');
+      expect(confirmBox()!.textContent).toContain('将把第 1 轮改动的 1 个文件恢复到本轮开始前的内容');
+      expect(undo().attributes['aria-expanded']).toBe('true');
+      expect(view.hooks.state.pendingUndo).toBeNull();
+      // 取消：不排队、不撤销。
+      confirmBox()!.children.find((child) => child.textContent === '取消')!.handlers.click();
+      expect(confirmBox()).toBeUndefined();
+      jest.advanceTimersByTime(6000);
+      expect(view.undoTurn).not.toHaveBeenCalled();
+      // 确认：进入原有的 5 秒可撤回延迟。
+      undo().handlers.click();
+      confirmBox()!.children.find((child) => child.textContent === '确认撤销本轮')!.handlers.click();
+      expect(confirmBox()).toBeUndefined();
+      expect(view.hooks.state.pendingUndo.kind).toBe('turn');
+      expect(list.textContent).toContain('撤回');
+      jest.advanceTimersByTime(4900);
+      expect(view.undoTurn).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(200);
+      expect(view.undoTurn).toHaveBeenCalledWith('turn-完整-ID-001', undefined);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('describes Word and Excel changes by type instead of +0 −0', async () => {
+    const view = mount();
+    const marker = '[binary or non-UTF-8 content changed; inspect the byte hashes before approval]';
+    const office = { turnId: 'turn-完整-ID-001', files: [
+      { path: '原稿 样本.docx', action: 'modify', originalKind: 'file', newKind: 'file', additions: 0, deletions: 0, undone: false, diffText: marker, diffTruncated: false },
+      { path: '数据 样本.xlsx', action: 'create', originalKind: 'file', newKind: 'file', additions: 0, deletions: 0, undone: false, diffText: marker, diffTruncated: false },
+    ], unrecoverable: [], externalBaselineStatus: 'none' };
+    view.hooks.state.reviewCache.set('turn-完整-ID-001', office);
+    view.hooks.state.reviewOpenTurn = 'turn-完整-ID-001';
+    view.hooks.state.reviewOpenFile = '原稿 样本.docx';
+    view.hooks.renderCheckpoints(view.snapshot);
+    const row = view.node('a9-checkpoint-list').children[0];
+    expect(row.children[0].textContent).toBe('第 1 轮 · 改动 2 个文件（Word、Excel）');
+    expect(row.textContent).not.toContain('+0 −0');
+    expect(row.textContent).toContain('修改 · 原稿 样本.docx · Word');
+    expect(row.textContent).toContain('Word 文件没有逐行差异可显示');
+    expect(row.textContent).not.toContain('binary or non-UTF-8');
+    const block: { root: FakeNode; summaryEl: FakeNode | null } = { root: new FakeNode('article'), summaryEl: null };
+    view.hooks.state.streamDom.set('task-1', block);
+    view.hooks.updateSummaryForTurn('turn-完整-ID-001');
+    expect(block.root.textContent).toContain('第 1 轮改动了 2 个文件（Word、Excel）');
+    expect(block.root.textContent).not.toContain('+0 −0');
+    // 文本文件保持“改动了 N 个文件 · +增 −删”（W40 驱动按此解析）。
+    view.hooks.state.reviewCache.set('turn-完整-ID-001', review());
+    view.hooks.updateSummaryForTurn('turn-完整-ID-001');
+    expect(block.root.textContent).toContain('第 1 轮改动了 1 个文件 · +1 −1');
+  });
+
+  it('offers read-only analysis, request approval and full access in the permission dialog (ADR-0410)', () => {
     const html = fs.readFileSync(path.join(__dirname, '../../product/renderer/workbench.html'), 'utf8');
     const dialog = html.match(/<dialog id="a9-mode-dialog"[\s\S]*?<\/dialog>/)![0];
     expect([...dialog.matchAll(/name="a9-mode-choice" value="([^"]+)"/g)].map((match) => match[1]))
-      .toEqual(['full_access', 'read_only']);
+      .toEqual(['read_only', 'full_access', 'full_access_auto']);
     expect(dialog).not.toContain('Review</strong>');
   });
 });

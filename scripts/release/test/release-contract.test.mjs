@@ -5,11 +5,16 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   assertHash,
+  copyRuntimeDependencies,
+  copyRuntimeJavaScript,
   createFileManifest,
+  listPayloadFiles,
   sha256File,
+  verifyPackagedJavaScript,
   verifyReleaseZip,
   writeJson,
 } from '../release-contract.mjs';
+import { createRequire } from 'node:module';
 import { writeDeterministicZip } from '../zip-utils.mjs';
 
 const HASH = '0'.repeat(64);
@@ -98,4 +103,54 @@ test('release verifier checks the sidecar, every manifest file and native layout
 
   fs.writeFileSync(sidecarPath, `${'f'.repeat(64)}  ${path.basename(zipPath)}\n`, 'ascii');
   assert.throws(() => verifyReleaseZip(zipPath, sidecarPath, lockPath), /RC_ZIP_SIDECAR_MISMATCH/);
+});
+
+test('copyRuntimeDependencies omits non-runtime TypeScript and source map files while keeping Ajv functional (ADR-0398)', () => {
+  const stage = tempRoot('a7-runtime-deps-');
+  fs.writeFileSync(path.join(stage, 'package.json'), '{"name":"stage-test","private":true}\n', 'utf8');
+  const rows = copyRuntimeDependencies(process.cwd(), stage);
+  assert.ok(rows.some((row) => row.name === 'ajv'));
+  const files = listPayloadFiles(path.join(stage, 'node_modules'));
+  assert.ok(files.length > 0);
+  assert.equal(files.some((file) => /\.(?:d\.[cm]?ts|[cm]?ts|[cm]?js\.map|d\.[cm]?ts\.map)$/i.test(file)), false);
+  const requireFromStage = createRequire(path.join(stage, 'package.json'));
+  const Ajv = requireFromStage('ajv');
+  const ajv = new Ajv({ allErrors: true, strict: false });
+  const validate = ajv.compile({ type: 'object', required: ['id'], properties: { id: { type: 'string' } }, additionalProperties: false });
+  assert.equal(validate({ id: 'ok' }), true);
+  assert.equal(validate({ id: 123 }), false);
+});
+
+test('copyRuntimeDependencies rejects symlinked package root before reading metadata', () => {
+  const fakeRoot = tempRoot('a7-symlink-root-');
+  const external = path.join(fakeRoot, 'external-ajv');
+  fs.mkdirSync(external, { recursive: true });
+  fs.writeFileSync(path.join(external, 'package.json'), '{"name":"ajv","version":"8.0.0","license":"MIT"}\n', 'utf8');
+  const nm = path.join(fakeRoot, 'src', 'shell', 'node_modules');
+  fs.mkdirSync(nm, { recursive: true });
+  fs.symlinkSync(external, path.join(nm, 'ajv'));
+  const stage = tempRoot('a7-symlink-stage-');
+  assert.throws(() => copyRuntimeDependencies(fakeRoot, stage), /SOURCE_SYMLINK_PROHIBITED/);
+});
+
+test('verifyPackagedJavaScript exercises packaged Ajv compilation and rejects a broken Ajv closure', () => {
+  const stage = tempRoot('a7-verify-js-');
+  fs.writeFileSync(path.join(stage, 'package.json'), '{"name":"stage-verify","private":true}\n', 'utf8');
+  copyRuntimeJavaScript(path.join(process.cwd(), 'src/shell/dist'), path.join(stage, 'dist'));
+  for (const mod of ['core', 'gateway', 'runner', 'state', 'workspace']) {
+    copyRuntimeJavaScript(path.join(process.cwd(), 'src', mod, 'dist'), path.join(stage, mod, 'dist'));
+  }
+  copyRuntimeDependencies(process.cwd(), stage);
+  assert.doesNotThrow(() => verifyPackagedJavaScript(stage));
+
+  // Deleting an internal Ajv compile file must fail closed on a fresh appRoot (distinct path bypasses require.cache)
+  const broken = tempRoot('a7-verify-js-broken-');
+  fs.writeFileSync(path.join(broken, 'package.json'), '{"name":"stage-broken","private":true}\n', 'utf8');
+  copyRuntimeJavaScript(path.join(process.cwd(), 'src/shell/dist'), path.join(broken, 'dist'));
+  for (const mod of ['core', 'gateway', 'runner', 'state', 'workspace']) {
+    copyRuntimeJavaScript(path.join(process.cwd(), 'src', mod, 'dist'), path.join(broken, mod, 'dist'));
+  }
+  copyRuntimeDependencies(process.cwd(), broken);
+  fs.unlinkSync(path.join(broken, 'node_modules', 'ajv', 'dist', 'compile', 'validate', 'index.js'));
+  assert.throws(() => verifyPackagedJavaScript(broken), /PACKAGED_MODULE_LOAD_FAILED:\.\/dist\/ipc\/schema\.js/);
 });

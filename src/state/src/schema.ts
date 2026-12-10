@@ -23,12 +23,6 @@ export interface PayloadSchema {
   allowAdditionalFields?: boolean;
 }
 
-/** Key used to register schemas: combination of event type and version. */
-interface SchemaKey {
-  type: EventType;
-  version: number;
-}
-
 /** Registry that manages event schemas across versions. */
 export class SchemaRegistry {
   private schemas = new Map<string, PayloadSchema>();

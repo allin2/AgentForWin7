@@ -2,6 +2,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
+/** Return an audit reason when a verified file is strictly non-runtime (ADR-0303 / ADR-0398). */
+function nonRuntimeOmissionReason(relative, filePath) {
+  if (relative === 'node_modules/docx' && (/^src\/.+\.ts$/.test(filePath) || /^build\/.+\.d\.ts$/.test(filePath))) {
+    return 'docx 8.0.0 TypeScript source or declaration; runtime entry is build/index.js';
+  }
+  if (/\.(?:d\.[cm]?ts|[cm]?ts)$/i.test(filePath)) {
+    return 'non-runtime TypeScript source or declaration (ADR-0398)';
+  }
+  if (/\.(?:[cm]?js|d\.[cm]?ts)\.map$/i.test(filePath)) {
+    return 'non-runtime JavaScript or declaration source map (ADR-0398)';
+  }
+  return null;
+}
+
 /** Copy the separately locked, optional JS closure without linking build-host dependencies. */
 export function copyOfficeLiteRuntime(root, appRoot, copyDirectory) {
   const source = path.join(root, 'src/shell/office-lite');
@@ -23,8 +37,20 @@ export function copyOfficeLiteRuntime(root, appRoot, copyDirectory) {
   for (const [relative, entry] of Object.entries(lock.packages)) {
     if (!relative) continue;
     if (!/^node_modules\//.test(relative) || relative.split('/').includes('..')) throw new Error('OFFICE_DEPENDENCY_PATH_INVALID');
-    const directory = path.join(source, relative);
-    const bytes = fs.readFileSync(path.join(directory, 'package.json'));
+    const segments = relative.split('/');
+    let current = path.join(source, segments[0]);
+    for (const segment of segments.slice(1)) {
+      current = path.join(current, segment);
+      const stat = fs.lstatSync(current);
+      if (stat.isSymbolicLink()) throw new Error('OFFICE_DEPENDENCY_SYMLINK');
+      if (!stat.isDirectory()) throw new Error('OFFICE_DEPENDENCY_SPECIAL_FILE');
+    }
+    const directory = current;
+    const pkgPath = path.join(directory, 'package.json');
+    const pkgStat = fs.lstatSync(pkgPath);
+    if (pkgStat.isSymbolicLink()) throw new Error('OFFICE_DEPENDENCY_SYMLINK');
+    if (!pkgStat.isFile()) throw new Error('OFFICE_DEPENDENCY_SPECIAL_FILE');
+    const bytes = fs.readFileSync(pkgPath);
     const manifest = JSON.parse(bytes);
     if (manifest.version !== entry.version) throw new Error('OFFICE_DEPENDENCY_VERSION_MISMATCH');
     const expected = evidence.packages.find(item => item.path === relative && item.version === entry.version && item.integrity === entry.integrity);
@@ -48,9 +74,8 @@ export function copyOfficeLiteRuntime(root, appRoot, copyDirectory) {
     if (actualFiles.length !== expected.files.length) throw new Error('OFFICE_DEPENDENCY_FILE_MISSING');
     for (const file of expected.files) {
       const identity = { path: `${relative}/${file.path}`, sha256: file.sha256 };
-      const exclude = relative === 'node_modules/docx' &&
-        (/^src\/.+\.ts$/.test(file.path) || /^build\/.+\.d\.ts$/.test(file.path));
-      if (exclude) omitted.set(identity.path, { ...identity, reason: 'docx 8.0.0 TypeScript source or declaration; runtime entry is build/index.js' });
+      const reason = nonRuntimeOmissionReason(relative, file.path);
+      if (reason) omitted.set(identity.path, { ...identity, reason });
       else {
         const target = path.join(destination, relative, file.path);
         fs.mkdirSync(path.dirname(target), { recursive: true });

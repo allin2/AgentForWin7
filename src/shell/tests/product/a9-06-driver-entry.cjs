@@ -484,7 +484,7 @@ async function runWorkspaceSelectionProcess(win, exec, env) {
   record('A9F0-WORKSPACE-REQUIRED-BEFORE-SELECTION', initial.code === 'A9_WORKSPACE_REQUIRED' && initial.dialogHidden === true, JSON.stringify(initial));
 
   await exec('document.getElementById("workspace-select").click(); true');
-  // ADR-0362：从未保存过权限的工作区自动启用推荐的标准开发模式（full_access），不再弹出阻断式选择框。
+  // ADR-0362：从未保存过权限的工作区自动启用推荐的请求审批模式（full_access，ADR-0410 起的名称），不再弹出阻断式选择框。
   const selected = await waitFor(() => exec(`(async () => {
     const shownWorkspace = document.getElementById('a9-workspace-value').textContent;
     const response = await window.win7Agent.a9.snapshot();
@@ -493,12 +493,12 @@ async function runWorkspaceSelectionProcess(win, exec, env) {
       autoEnabled: true,
       dialogOpen: document.getElementById('a9-mode-dialog').open === true,
       modeButton: document.getElementById('a9-mode-open').textContent,
-      toastShown: document.getElementById('a9-notice-toasts').textContent.includes('已启用标准开发模式'),
+      toastShown: document.getElementById('a9-notice-toasts').textContent.includes('已启用请求审批模式'),
       workspace: shownWorkspace,
       errorHidden: document.getElementById('error-banner').hidden,
     };
   })()`), 20_000, 'workspace selection and automatic standard mode');
-  record('A9F0-FULL-ACCESS-REACHABLE-AFTER-WORKSPACE', selected.autoEnabled === true && selected.dialogOpen === false && selected.modeButton === '权限：标准开发' && selected.toastShown === true && selected.errorHidden === true, JSON.stringify(selected));
+  record('A9F0-FULL-ACCESS-REACHABLE-AFTER-WORKSPACE', selected.autoEnabled === true && selected.dialogOpen === false && selected.modeButton === '权限：请求审批' && selected.toastShown === true && selected.errorHidden === true, JSON.stringify(selected));
 
   // 顶部「权限」入口仍可打开选择框，并预选当前模式；Esc/取消可收回。
   await exec('document.getElementById("a9-mode-open").click(); true');
@@ -2088,6 +2088,9 @@ async function runLiveProcess(win, exec, env) {
       railClosed: workbench.classList.contains('rail-closed'),
       railAria: document.getElementById('open-navigation').getAttribute('aria-expanded'),
       headerVisible: Array.from(document.querySelectorAll('.header-status > *')).filter(shown).map((node) => node.id),
+      // A9-82（ADR-0403）：权限标签随标题居左；左上角只剩「新建对话 / 打开目录」一行。
+      modeInTitle: shown(document.querySelector('.header-title > #a9-mode-open')),
+      quickActionsShown: shown(document.getElementById('conversation-new')) && shown(document.getElementById('workspace-select')),
       forbiddenLabels: ['REQUEST', 'CONVERSATIONS', 'INSPECTOR', 'AGENT /', 'CURRENT TASK', 'tool_calling'].filter((label) => text.includes(label)),
       railStopShown: shown(document.getElementById('rail-stop')),
       reviewNavShown: shown(document.querySelector('.nav-item.roadmap')),
@@ -2096,7 +2099,8 @@ async function runLiveProcess(win, exec, env) {
   record('A9-W37-RAIL-PRESERVED-AFTER-WORKSPACE-AND-CONVERSATION',
     chrome.innerWidth >= 800 && chrome.railClosed === false && chrome.railAria === 'true', JSON.stringify(chrome));
   record('A9-W37-HEADER-AND-LABELS',
-    JSON.stringify(chrome.headerVisible) === JSON.stringify(['a9-mode-open', 'task-state', 'open-inspector'])
+    JSON.stringify(chrome.headerVisible) === JSON.stringify(['split-toggle', 'conversation-find-open', 'open-inspector'])
+      && chrome.modeInTitle === true && chrome.quickActionsShown === true
       && chrome.forbiddenLabels.length === 0 && chrome.railStopShown === false && chrome.reviewNavShown === false,
     JSON.stringify(chrome));
 
@@ -2664,8 +2668,8 @@ async function runW39M3Process(win, exec, env) {
       return loading ? null : true;
     })()`), 15_000, 'checkpoint page settle');
   }
-  const domIds = await exec(`(() => Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-id'))
-    .map((item) => item.textContent))()`);
+  const domIds = await exec(`(() => Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-row'))
+    .map((item) => item.dataset.turnId))()`);
   const unique = new Set(domIds).size === domIds.length;
   const coversDb = unique && domIds.length === dbTotal
     && canonical(domIds) === canonical(dbTurnIdsAsc.slice().reverse());
@@ -2680,7 +2684,7 @@ async function runW39M3Process(win, exec, env) {
       .find((item) => item.textContent === '查看 Diff');
     if (!diffButton) return null;
     diffButton.click();
-    return oldest.querySelector('.checkpoint-id').textContent;
+    return oldest.dataset.turnId;
   })()`);
   const diffText = await waitFor(() => exec('document.getElementById("a9-diff").textContent')
     .then((t) => (t !== diffBefore && w39DiffIsReal(diffBefore, t) ? t : null)), 15_000, 'w39 m3 oldest diff');
@@ -2908,7 +2912,7 @@ function a925UndoSettled(value) {
 async function a925OpenFileDiff(exec, turnId, relPath) {
   await a925WaitFor(() => exec(`(() => {
     const row = Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-row'))
-      .find((item) => item.querySelector('.checkpoint-id')?.textContent === ${JSON.stringify(turnId)});
+      .find((item) => item.dataset.turnId === ${JSON.stringify(turnId)});
     const button = Array.from(row?.querySelectorAll('.checkpoint-actions button') || [])
       .find((item) => item.textContent === '查看改动');
     const state = { turnId: ${JSON.stringify(turnId)}, rowFound: Boolean(row), buttonFound: Boolean(button),
@@ -2924,7 +2928,7 @@ async function a925OpenFileDiff(exec, turnId, relPath) {
   await a925WaitFor(() => exec(`(() => {
     const watch = window.__a925DiffWatch;
     const row = Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-row'))
-      .find((item) => item.querySelector('.checkpoint-id')?.textContent === ${JSON.stringify(turnId)});
+      .find((item) => item.dataset.turnId === ${JSON.stringify(turnId)});
     const toggle = Array.from(row?.querySelectorAll('.review-file-toggle') || [])
       .find((item) => item.textContent.includes(${JSON.stringify(relPath)}));
     const file = toggle?.closest('.review-file');
@@ -2946,7 +2950,7 @@ async function a925OpenFileDiff(exec, turnId, relPath) {
   await exec(`(() => {
     delete window.__a925DiffWatch;
     const row = Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-row'))
-      .find((item) => item.querySelector('.checkpoint-id')?.textContent === ${JSON.stringify(turnId)});
+      .find((item) => item.dataset.turnId === ${JSON.stringify(turnId)});
     const toggle = Array.from(row?.querySelectorAll('.review-file-toggle') || [])
       .find((item) => item.textContent.includes(${JSON.stringify(relPath)}));
     if (toggle && toggle.getAttribute('aria-expanded') !== 'true') toggle.click();
@@ -2954,11 +2958,11 @@ async function a925OpenFileDiff(exec, turnId, relPath) {
   })()`);
   return a925WaitFor(() => exec(`(() => {
     const row = Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-row'))
-      .find((item) => item.querySelector('.checkpoint-id')?.textContent === ${JSON.stringify(turnId)});
+      .find((item) => item.dataset.turnId === ${JSON.stringify(turnId)});
     const toggle = Array.from(row?.querySelectorAll('.review-file-toggle') || [])
       .find((item) => item.textContent.includes(${JSON.stringify(relPath)}));
     const current = Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-row'))
-      .find((item) => item.querySelector('.checkpoint-id')?.textContent === ${JSON.stringify(turnId)});
+      .find((item) => item.dataset.turnId === ${JSON.stringify(turnId)});
     const detail = Array.from(current?.querySelectorAll('.review-file') || [])
       .find((item) => item.querySelector('.review-file-toggle')?.textContent.includes(${JSON.stringify(relPath)}))
       ?.querySelector('.review-file-detail');
@@ -2981,7 +2985,7 @@ async function a925OpenFileDiff(exec, turnId, relPath) {
 async function a925ClickUndo(exec, turnId, relPath) {
   await a925WaitFor(() => exec(`(() => {
     const row = Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-row'))
-      .find((item) => item.querySelector('.checkpoint-id')?.textContent === ${JSON.stringify(turnId)});
+      .find((item) => item.dataset.turnId === ${JSON.stringify(turnId)});
     const button = ${JSON.stringify(relPath || '')}
       ? Array.from(Array.from(row?.querySelectorAll('.review-file') || []).find((item) =>
         item.querySelector('.review-file-toggle')?.textContent.includes(${JSON.stringify(relPath || '')}))
@@ -2997,6 +3001,18 @@ async function a925ClickUndo(exec, turnId, relPath) {
     if (button && !button.disabled) { button.click(); state.clicked = true; }
     return state;
   })()`), 15000, `A9_W40_UNDO_BUTTON_UNAVAILABLE:${turnId}:${relPath || 'turn'}`, (state) => state.clicked);
+  if (!relPath) {
+    // ADR-0401：撤销整轮先在行内确认范围，确认后才进入 5 秒可撤回的延迟撤销。
+    await a925WaitFor(() => exec(`(() => {
+      const row = Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-row'))
+        .find((item) => item.dataset.turnId === ${JSON.stringify(turnId)});
+      const button = Array.from(row?.querySelectorAll('.review-turn-confirm button') || [])
+        .find((item) => item.textContent === '确认撤销本轮');
+      const state = { buttonFound: Boolean(button), buttonDisabled: button?.disabled ?? null, clicked: false };
+      if (button && !button.disabled) { button.click(); state.clicked = true; }
+      return state;
+    })()`), 15000, `A9_TURN_UNDO_CONFIRM_UNAVAILABLE:${turnId}`, (state) => state.clicked);
+  }
   await sleep(5400);
   const confirmation = await a925WaitFor(() => exec(`(() => {
     const button = Array.from(document.querySelectorAll('#a9-checkpoint-list .review-confirmation button'))
@@ -3033,7 +3049,7 @@ async function a925DiffState(exec, turnId, relPath) {
   const inspector = await a925InspectorState(exec);
   const diff = await exec(`(() => {
     const row = Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-row'))
-      .find((item) => item.querySelector('.checkpoint-id')?.textContent === ${JSON.stringify(turnId)});
+      .find((item) => item.dataset.turnId === ${JSON.stringify(turnId)});
     const file = Array.from(row?.querySelectorAll('.review-file') || []).find((item) =>
       item.querySelector('.review-file-toggle')?.textContent.includes(${JSON.stringify(relPath)}));
     const detail = file?.querySelector('.review-file-detail');
@@ -3046,7 +3062,7 @@ async function a925DiffState(exec, turnId, relPath) {
       diffVisible: Boolean(rect && rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < innerWidth
         && rect.bottom > 0 && rect.top < innerHeight && style.display !== 'none' && style.visibility !== 'hidden'),
       diff: node?.textContent || '', full: document.getElementById('a9-diff')?.textContent || '',
-      turnId: row?.querySelector('.checkpoint-id')?.textContent || '', path: ${JSON.stringify(relPath)} };
+      turnId: row?.dataset.turnId || '', path: ${JSON.stringify(relPath)} };
   })()`);
   return { ...diff, inspector };
 }
@@ -3077,7 +3093,7 @@ async function a925MeasureControls(exec, turnId, names) {
   for (const name of names) {
     controls.push(await exec(`(() => {
       const row = Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-row'))
-        .find((item) => item.querySelector('.checkpoint-id')?.textContent === ${JSON.stringify(turnId)});
+        .find((item) => item.dataset.turnId === ${JSON.stringify(turnId)});
       const file = Array.from(row?.querySelectorAll('.review-file') || []).find((item) =>
         item.querySelector('.review-file-toggle')?.textContent.includes('notes.md'));
       const name = ${JSON.stringify(name)};
@@ -3319,7 +3335,7 @@ async function runW40ReviewProcess(win, exec, env) {
   await a925OpenFileDiff(exec, fourth.turnId, 'gen.txt');
   const unrecoverableText = unrecoverable ? await a925WaitFor(() => exec(`(() => {
     const row = Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-row'))
-      .find((item) => item.querySelector('.checkpoint-id')?.textContent === ${JSON.stringify(fourth.turnId)});
+      .find((item) => item.dataset.turnId === ${JSON.stringify(fourth.turnId)});
     return Array.from(row?.querySelectorAll('.review-unrecoverable') || [])
       .find((item) => item.textContent.includes('big.bin'))?.textContent || '';
   })()`), 15000, 'w40 unrecoverable rendered') : '';

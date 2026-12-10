@@ -9,7 +9,6 @@
 import {
   Event,
   EventFilter,
-  EventType,
   MAX_PAYLOAD_SIZE,
   SessionInfo,
   StoredEvent,

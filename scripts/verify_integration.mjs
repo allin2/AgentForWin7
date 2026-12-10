@@ -5,6 +5,7 @@ import { tmpdir } from 'os';
 import { basename, dirname, join, relative, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { BUILD_ORDER, MODULES, MODULE_DEPENDENCIES, buildClosure, extractPathLiterals, scanModuleDependencies } from './lib/module_graph.mjs';
+import { scanSecurityGuards } from './lib/security_guards.mjs';
 
 const repositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const args = process.argv.slice(2);
@@ -38,10 +39,18 @@ if (requested.some((name) => !allModules.includes(name)) || (testFiles.length &&
     || name.split('/').includes('..') || !existsSync(join(repositoryRoot, 'src', requested[0], name)))) {
   console.error('VERIFY_SELECTION_INVALID'); process.exit(1);
 }
-// Route every child fixture into one run-scoped directory. Jest keeps its transform cache outside
-// that directory so a passing run can delete the fixtures without recompiling on the next run.
+// Route every child fixture into one run-scoped directory. Keep the Jest transform cache outside
+// it so cleaning up this run does not invalidate the next run's cache.
 const temporaryRoot = tmpdir();
 const verifyTempDir = mkdtempSync(join(temporaryRoot, 'win7-verify-'));
+process.once('exit', () => {
+  try {
+    rmSync(verifyTempDir, { recursive: true, force: true });
+  } catch (error) {
+    console.error(`[verify] 临时夹具目录删除失败：${verifyTempDir}，${String(error?.message ?? error).slice(0, 400)}`);
+    process.exitCode = 1;
+  }
+});
 const jestCacheDir = join(temporaryRoot, 'win7-agent-jest-cache');
 const childEnv = {
   ...process.env,
@@ -118,15 +127,20 @@ for (const phase of quick ? ['build'] : ['build', 'test']) {
       continue;
     }
 
-    const packageJson = JSON.parse(readFileSync(packagePath, 'utf8'));
+    const { build, lint, prelint, postlint, test } = JSON.parse(readFileSync(packagePath, 'utf8')).scripts ?? {};
     const commands = [];
-    // Only the exact duplicate type check is covered by build; retain every other lint command.
-    if (phase === 'build' && packageJson.scripts?.lint
-      && (packageJson.scripts.lint.trim() !== 'tsc --noEmit' || !packageJson.scripts?.build)) {
-      commands.push(['run', 'lint']);
-    }
-    if (phase === 'build' && packageJson.scripts?.build) commands.push(['run', 'build']);
-    if (phase === 'test' && packageJson.scripts?.test) {
+    if (phase === 'build') {
+      // Skip lint only for known equivalent scripts without separate lint hooks.
+      const lintScript = lint?.trim();
+      const buildScript = build?.trim();
+      const buildCoversLint = !prelint && !postlint && (
+        (lintScript === 'tsc --noEmit' && buildScript === 'tsc')
+        || (lintScript === 'tsc --noEmit && node scripts/check-product-js.js'
+          && buildScript === 'node scripts/check-product-js.js && tsc --noEmitOnError')
+      );
+      if (lint && !buildCoversLint) commands.push(['run', 'lint']);
+      if (build) commands.push(['run', 'build']);
+    } else if (test) {
       const testArgs = ['test', '--', '--runInBand', '--cacheDirectory', jestCacheDir];
       if (testFiles.length && !(electronMode && moduleName === 'shell')) testArgs.push('--runTestsByPath', ...testFiles);
       if (!testFiles.length && daily && (dailyExcluded[moduleName] || platformExcluded[moduleName])) {
@@ -190,14 +204,6 @@ console.log(`[verify-timing] ${JSON.stringify({
 })}`);
 if (failures > 0) {
   console.error(`\n[verify] 失败：${failures} 个模块未通过。请从上方第一个失败命令开始处理。`);
-  console.error(`[verify] 本次运行的临时夹具保留在：${verifyTempDir}`);
-  process.exit(1);
-}
-
-try {
-  rmSync(verifyTempDir, { recursive: true, force: true });
-} catch (error) {
-  console.error(`[verify] 临时夹具目录删除失败：${verifyTempDir}；${String(error && error.message).slice(0, 400)}`);
   process.exit(1);
 }
 
@@ -311,6 +317,22 @@ function runDesignGuards() {
   } else {
     console.log(`[verify] design-guards 通过：${dependencyGuard}`);
   }
+
+  const securityGuard = '安全、隔离、Node 16 兼容与编码守卫（scripts/lib/security_guards.mjs）';
+  let securityScan;
+  try {
+    securityScan = scanSecurityGuards(repositoryRoot);
+  } catch (error) {
+    if (error?.code !== 'MODULE_GRAPH_TYPESCRIPT_MISSING') throw error;
+    reportFailure('design-guards', `${securityGuard}: ${error.message}`);
+    return;
+  }
+  if (securityScan.violations.length > 0) {
+    const details = securityScan.violations.slice(0, 10).map((item) => `[${item.rule}] ${item.where}: ${item.detail}`);
+    reportFailure('design-guards', `${securityGuard}: ${details.join('；')}`);
+  } else {
+    console.log(`[verify] design-guards 通过：${securityGuard}`);
+  }
 }
 
 function checkNativeTestDependencies() {
@@ -347,7 +369,7 @@ function resolveElectronNode() {
   }
   let versions;
   try { versions = JSON.parse(result.stdout); } catch { throw new Error('VERIFY_ELECTRON_NODE_IDENTITY_INVALID'); }
-  if (versions?.electron !== expectedElectron || typeof versions.node !== 'string' || !versions.node.startsWith('16.')) {
+  if (versions?.electron !== expectedElectron || versions.node !== '16.17.1' || versions.modules !== '110') {
     throw new Error('VERIFY_ELECTRON_NODE_VERSION_MISMATCH');
   }
   return { file, env, versions: { electron: versions.electron, node: versions.node, modules: versions.modules } };

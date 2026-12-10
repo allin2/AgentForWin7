@@ -1,26 +1,17 @@
 import * as crypto from 'crypto';
 
-import { ContextItem, ContextManifest } from './context-manager';
+import { ContextItem } from './context-manager';
 import { estimateContextTokens } from './token-estimator';
 import { AgentError, AgentErrorCode } from './errors';
-import {
-  ToolObservation,
-  createToolObservation,
-  foldToolObservation,
-} from './tool-observation';
+import { ToolObservation, foldToolObservation } from './tool-observation';
 import { ToolSpec } from './tools';
 import { ToolCall } from './types';
-import {
-  EvidenceBundle,
-  TaskAcceptance,
-  VerificationRequirement,
-} from './verification';
+import { EvidenceBundle, TaskAcceptance } from './verification';
 import {
   InterruptCause,
   RuntimeMessage,
   RuntimePlan,
   RuntimeRequest,
-  RuntimeStorageFailure,
   ToolExecutionResult,
   TurnInterrupted,
   VerificationFeedback,

@@ -1,6 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
+// A9-83：请求卡片渲染片段直接使用渲染模块的真实附件解析。
+const cardRendererApi = require('../../product/renderer/a9-card-renderers');
 
 function createRendererDomHarness() {
   class FakeNode {
@@ -82,7 +84,7 @@ describe('A9 unified desktop workbench contract', () => {
   // C1：OUTCOME_LABELS / clampText / 工具与时间线标签 / 计划与审批卡片已拆到 a9-card-renderers.js；
   // VM 切片按 workbench.html 的加载顺序带入该模块，并以其导出名绑定，不为切片改写产品实现。
   const cardRenderersSource = fs.readFileSync(path.join(productRoot, 'renderer/a9-card-renderers.js'), 'utf8');
-  const cardRenderersPrelude = `${cardRenderersSource}\nconst { OUTCOME_LABELS, clampText, toolHeadline, toolDetailText, toolEndStatus, timelineEntryLabel, buildPlanCard, buildApprovalRecord, outcomeTone, outcomeMessageText } = win7AgentCardRenderers;`;
+  const cardRenderersPrelude = `${cardRenderersSource}\nconst { OUTCOME_LABELS, clampText, toolHeadline, toolDetailText, toolSummaryText, toolEndStatus, timelineEntryLabel, buildPlanCard, buildApprovalRecord, outcomeTone, outcomeMessageText } = win7AgentCardRenderers;`;
   const outcomeLabels = cardRenderersPrelude;
   const errorFormatter = script.slice(script.indexOf('  function errorMessage('), script.indexOf('  /** ADR-0114 显示上限'));
   const main = fs.readFileSync(path.join(productRoot, 'main.js'), 'utf8');
@@ -134,14 +136,14 @@ describe('A9 unified desktop workbench contract', () => {
     expect(css).toContain('.conversation-list');
   });
 
-  it('shows complete checkpoint identities and rebuilds persisted conversation cards', () => {
-    expect(script).toContain('identity.textContent = String(checkpoint.turnId);');
-    expect(script).toContain('identity.title = String(checkpoint.turnId);');
+  it('keeps checkpoint identities out of the visible text and rebuilds persisted conversation cards', () => {
+    // ADR-0401：轮次编号只留在 data-turn-id 与标题提示中，界面不再显示编号或“复制 ID”。
+    expect(script).toContain('item.dataset.turnId = String(checkpoint.turnId);');
+    expect(script).toContain('heading.title = `轮次编号：${checkpoint.turnId}`;');
     expect(script).not.toContain('String(checkpoint.turnId).slice(0, 16)');
-    expect(script).toContain("copy.textContent = '复制 ID';");
-    expect(script).toContain('copyText(String(checkpoint.turnId))');
+    expect(script).not.toContain("'复制 ID'");
     expect(script).toContain('const facts = snapshot.conversation || [];');
-    expect(css).toContain('.checkpoint-id');
+    expect(css).not.toContain('.checkpoint-id');
     expect(css).toContain('overflow-wrap: anywhere');
   });
 
@@ -167,7 +169,7 @@ describe('A9 unified desktop workbench contract', () => {
     expect(script).toContain('card.dataset.turnId = pending.turnId');
     expect(script).toContain('a9.resumeApproval(approvalId, decision, bindingDigest, conversationId, taskId, turnId)');
     expect(script).toContain("button.textContent = busy ? '处理中…' : label");
-    expect(script).toContain("setTaskState('运行中', 'running', '审批已提交");
+    expect(script).toContain("setTaskState('运行中', 'running', '已提交你的决定");
     expect(script).toContain('const finishPolling = beginSnapshotPolling();');
   });
 
@@ -191,10 +193,11 @@ describe('A9 unified desktop workbench contract', () => {
     expect(html).toContain('name="a9-mode-choice" value="full_access"');
     expect(html).toContain('name="a9-mode-choice" value="read_only"');
     expect(html).not.toContain('value="review"');
-    expect(html).toContain('标准开发模式直接写入工作区，完成后可在“改动”中审阅和撤销文件');
-    // 体验重构（ADR-0362）：界面用“标准开发 / 只读”称呼两种模式，内部值不变。
-    expect(html).toContain('<strong>标准开发模式 <em>推荐</em></strong>');
-    expect(html).toContain('<strong>只读模式</strong>');
+    expect(html).toContain('请求审批与完全访问都直接写入工作区，完成后可在“改动”中审阅和撤销文件');
+    // ADR-0410（取代 ADR-0362 的名称）：界面称“只读分析 / 请求审批 / 完全访问”，内部值不变。
+    expect(html).toContain('<strong>请求审批 <em>推荐</em></strong>');
+    expect(html).toContain('<strong>只读分析</strong>');
+    expect(html).toContain('<strong>完全访问</strong>');
     expect(script).toContain("const SUPPORTED_MODES = new Set(['full_access', 'read_only']);");
     expect(script).toContain("snapshot.mode === 'review'");
   });
@@ -273,7 +276,7 @@ describe('A9 unified desktop workbench contract', () => {
   it('shows bounded A9 initialization diagnostics instead of misreporting a mode-selection problem', () => {
     expect(script).toContain('function runtimeDiagnostic(snapshot)');
     expect(script).toContain("setFieldError('a9-runtime-error', runtimeError)");
-    expect(script).toContain('Runtime 初始化受限：${runtimeDiagnostic(snapshot)}');
+    expect(script).toContain('诊断信息：${runtimeDiagnostic(snapshot)}');
     expect(script).toContain("rows.push(['A9 Runtime diagnostic'");
   });
 
@@ -398,7 +401,7 @@ describe('A9 unified desktop workbench contract', () => {
     // 显示上限（ADR-0114）：单条说明 16 KB、单条工具输出 8 KB，截断必须明示。
     expect(script).toContain('const NOTE_LIMIT = 16 * 1024');
     expect(script).toContain('const TOOL_OUTPUT_LIMIT = 8 * 1024');
-    expect(cardRenderersSource).toContain('已截断；完整内容见持久化事件与日志');
+    expect(cardRenderersSource).toContain('已截断；完整内容见过程记录与日志');
     // 渲染安全：唯一 innerHTML 为静态状态图标，不可信文本一律 textContent。
     expect((script.match(/innerHTML/g) || [])).toHaveLength(1);
     expect(script).toContain("runtimeStatus.innerHTML = '<i aria-hidden=\"true\"></i>'");
@@ -440,9 +443,14 @@ describe('A9 unified desktop workbench contract', () => {
     const ready = { status: 'ready', mode: 'read_only', agentStatus: 'running',
       provider: { configured: true, probe: { classification: 'tool_calling' } } };
     const context: any = { root: { win7AgentComposerController: require('../../product/renderer/a9-composer-controller') }, renderQueue: () => {},
-      state: { snapshot: ready, running: true, queueUpdates: new Set(), steeringUpdates: new Set(), defaultModePending: new Set() }, el: node,
+      state: { snapshot: ready, running: true, queueUpdates: new Set(), steeringUpdates: new Set(), defaultModePending: new Set(),
+        attachments: new Map(), attachmentBusy: 0 }, el: node,
+      // A9-83（ADR-0407）：附件入口读取 IPC 能力；本片段不涉及附件，按“无附件能力”运行。
+      a9: undefined,
       text: (id: string, value: string) => { node(id).textContent = value; },
-      SUPPORTED_MODES: new Set(['read_only', 'full_access']), activeManagedProcesses: () => [], runtimeDiagnostic: () => 'restricted' };
+      SUPPORTED_MODES: new Set(['read_only', 'full_access']), activeManagedProcesses: () => [], runtimeDiagnostic: () => 'restricted',
+      // A9-82（ADR-0403）：syncComposer 末尾同步胶囊场景选择器；本片段只验证草稿/发送语义。
+      syncScenarioPicker: () => {}, syncThinkingPicker: () => {} };
     const source = defaultModeKeySource + script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function renderManagedProcesses('))
       + script.slice(script.indexOf('  function syncComposer('), script.indexOf('  function resizeComposer('));
     vm.runInNewContext(source + ';this.sync = syncComposer;this.sendable = canSubmit;', context);
@@ -477,9 +485,11 @@ describe('A9 unified desktop workbench contract', () => {
       provider: { configured: true, probe: { classification: 'tool_calling' } } };
     const context: any = { root: { win7AgentComposerController: require('../../product/renderer/a9-composer-controller') }, renderQueue: () => {},
       state: { snapshot: ready, running: false, activeConversationId: 'c1', draftTimer: null, queueUpdates: new Set(), steeringUpdates: new Set(),
-        defaultModePending: new Set() }, el: node,
+        defaultModePending: new Set(), attachments: new Map(), attachmentBusy: 0 }, el: node,
       text: (id: string, value: string) => { node(id).textContent = value; }, a9: { saveDraft: jest.fn() }, resizeComposer: () => {},
-      SUPPORTED_MODES: new Set(['read_only', 'full_access']), activeManagedProcesses: () => [], runtimeDiagnostic: () => 'restricted' };
+      SUPPORTED_MODES: new Set(['read_only', 'full_access']), activeManagedProcesses: () => [], runtimeDiagnostic: () => 'restricted',
+      // A9-82（ADR-0403）：syncComposer 末尾同步胶囊场景选择器；本片段只验证草稿/发送语义。
+      syncScenarioPicker: () => {}, syncThinkingPicker: () => {} };
     const next = (marker: string) => { const start = script.indexOf(marker); return script.slice(start, script.indexOf('\n  function ', start + marker.length) + 1); };
     const source = defaultModeKeySource + script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function renderManagedProcesses('))
       + script.slice(script.indexOf('  function syncComposer('), script.indexOf('  function resizeComposer('))
@@ -498,7 +508,7 @@ describe('A9 unified desktop workbench contract', () => {
       [{ pendingApproval: {} }, '请先处理当前对话的审批'],
       [{ pendingQuestion: {} }, '请先回答或取消上方的问题'],
       [{ status: 'diagnostics' }, '运行环境暂时不可用'],
-      [{ mode: 'needs_selection' }, '为当前工作区选择标准开发或只读模式'],
+      [{ mode: 'needs_selection' }, '为当前工作区选择权限'],
     ] as Array<[any, string]>) {
       context.state.snapshot = { ...ready, ...patch };
       context.sync();
@@ -510,11 +520,11 @@ describe('A9 unified desktop workbench contract', () => {
     context.sync();
     expect(node('session-status').textContent).toBe('任务正在执行；可以先起草下一条消息，结束后再发送。');
     expect(node('composer-draft-guidance').hidden).toBe(false);
-    // 默认对话待发送：说明首轮使用标准开发模式（full_access）。
+    // 默认对话待发送：说明首轮使用请求审批模式（full_access）。
     context.state.defaultConversationPending = true;
     context.state.workspaceOperation = false;
     context.sync();
-    expect(node('session-status').textContent).toBe('发送首条消息后以标准开发模式创建对话；需要读写文件或运行命令时才会创建默认目录。');
+    expect(node('session-status').textContent).toBe('发送首条消息后以请求审批模式创建对话；需要读写文件或运行命令时才会创建默认目录。');
     context.state.defaultConversationPending = false;
     context.state.running = false;
 
@@ -574,7 +584,6 @@ describe('A9 unified desktop workbench contract', () => {
     expect(nodes['task-prompt'].value).toBe('newer draft');
     expect(nodes['draft-status'].textContent).toContain('草稿保存失败');
     expect(nodes['draft-status'].dataset.tone).toBe('error');
-    expect(context.state.draftSaving).toBe(false);
   });
 
   it('loads persisted session events into the Inspector in order without duplicates or cross-session residue', async () => {
@@ -612,7 +621,7 @@ describe('A9 unified desktop workbench contract', () => {
       EVENT_TURN_LIMIT: 500, EVENT_TRIM_RATIO: 0.9,
       el: (id: string) => nodes.get(id),
       text: (id: string, value: any) => { const target = nodes.get(id); if (target) target.textContent = String(value == null ? '' : value); },
-      renderConversation: jest.fn(), openWorkspaceFile: jest.fn(),
+      renderConversation: jest.fn(), renderContextMeter: jest.fn(), openWorkspaceFile: jest.fn(),
     };
     vm.runInNewContext(`${outcomeLabels}\n${errorFormatter}\n${labels}\n${normalizeAndLoad}\n${timeline};this.load = loadConversationEvents;this.reset = resetConversationEvents;`, context);
 
@@ -656,12 +665,13 @@ describe('A9 unified desktop workbench contract', () => {
         TERMINAL_OUTCOMES: new Set(['completed', 'failed']),
         OUTCOME_LABELS: { completed: '完成', failed: '失败' },
         clampText: (value: any, limit: number) => String(value == null ? '' : value).slice(0, limit),
+        // A9-83：请求卡片把附件清单换成标签（真实实现，见 a9-card-renderers.js）。
+        renderRequestBody: cardRendererApi.renderRequestBody, splitAttachmentNote: cardRendererApi.splitAttachmentNote,
         // B3 的折叠渲染在专门的渲染测试里验证；这里只需要它把文本写进正文节点。
         DETAIL_MARKER: '\n\n原始错误：',
         setOutcomeText: (target: any, value: string) => { target.textContent = value; },
         el: (id: string) => nodes.get(id),
         text: (id: string, value: any) => { const target = nodes.get(id); if (target) target.textContent = String(value == null ? '' : value); },
-        eventsForTurn: (turnId: string) => state.turnEvents.get(turnId)?.events || [],
         resetConversationEvents: jest.fn(), loadConversationEvents: jest.fn(), scrollToLatest: jest.fn(),
       };
       vm.runInNewContext(`${source};this.render = renderConversation;`, context);
@@ -728,10 +738,11 @@ describe('A9 unified desktop workbench contract', () => {
         TERMINAL_OUTCOMES: new Set(['completed', 'completed_with_warnings', 'blocked', 'failed', 'cancelled', 'interrupted']),
         OUTCOME_LABELS: {},
         clampText: (value: any, limit: number) => String(value == null ? '' : value).slice(0, limit),
+        // A9-83：请求卡片把附件清单换成标签（真实实现，见 a9-card-renderers.js）。
+        renderRequestBody: cardRendererApi.renderRequestBody, splitAttachmentNote: cardRendererApi.splitAttachmentNote,
         formatElapsed: (ms: number) => `${Math.floor(ms / 1000)} 秒`,
         el: (id: string) => nodes.get(id),
         text: (id: string, value: any) => { const target = nodes.get(id); if (target) target.textContent = String(value == null ? '' : value); },
-        eventsForTurn: (turnId: string) => turnEvents.get(turnId)?.events || [],
         resetConversationEvents: jest.fn(), loadConversationEvents: jest.fn(), scrollToLatest: jest.fn(),
       };
       vm.runInNewContext(`${source};this.render = renderConversation;`, context);
@@ -789,7 +800,7 @@ describe('A9 unified desktop workbench contract', () => {
   });
 
   it('A9-19 L01: conversation rows keep the title and show only a short time', () => {
-    const source = script.slice(script.indexOf('  function conversationStatusLabel('), script.indexOf('  function appendConversationGroup('));
+    const source = script.slice(script.indexOf('  function shortConversationTime('), script.indexOf('  function appendConversationGroup('));
     const context: any = { Date, String, Number };
     vm.runInNewContext(`${source};this.short = shortConversationTime;`, context);
     const now = new Date();
@@ -837,14 +848,16 @@ describe('A9 unified desktop workbench contract', () => {
     const deferred: Function[] = [];
     const context: any = { api: { signalReady: () => order.push('ready') }, a9: {}, state: { snapshot: {} },
       bind: () => order.push('bind'), refreshSnapshot: async () => { order.push('snapshot'); },
+      // A9-82（ADR-0403）：空态/无工作区启动时先收起信息面板，再发出就绪信号。
+      collapseInspectorForEmptyStart: () => order.push('collapse'),
       root: { setTimeout: (fn: Function) => deferred.push(fn) }, text: () => {},
       loadConversationEvents: () => order.push('history'), refreshGit: () => { throw new Error('eager git'); },
       refreshDiagnostics: () => { throw new Error('eager diagnostics'); } };
     vm.runInNewContext(source + ';this.initialize = initialize;', context);
     await context.initialize();
-    expect(order).toEqual(['bind', 'snapshot', 'ready']);
+    expect(order).toEqual(['bind', 'snapshot', 'collapse', 'ready']);
     deferred[0]();
-    expect(order[3]).toBe('history');
+    expect(order[4]).toBe('history');
   });
 
   it('pages older history and exposes recoverable query errors without losing loaded events', async () => {
@@ -858,13 +871,15 @@ describe('A9 unified desktop workbench contract', () => {
     const ingested: any[] = [];
     const render = jest.fn();
     const renderTimeline = jest.fn();
+    const renderContextMeter = jest.fn();
     const context: any = { a9: { queryEvents }, state, normalizeQueriedEvent: (x: any) => x,
-      ingestEvents: (xs: any[]) => ingested.push(...xs), renderConversation: render, renderTimeline,
+      ingestEvents: (xs: any[]) => ingested.push(...xs), renderConversation: render, renderTimeline, renderContextMeter,
       eventsForInspector: () => ingested.slice().sort((a, b) => a.eventId - b.eventId),
       EVENT_GLOBAL_LIMIT: 2000 };
     vm.runInNewContext(errorFormatter + source + ';this.load = loadConversationEvents;', context);
     await context.load();
     expect(state.eventsBeforeId).toBe(301);
+    expect(renderContextMeter).toHaveBeenCalledWith(state.snapshot);
     await context.load(true);
     expect(state.eventsError).toContain('加载失败');
     expect(state.eventsError).not.toContain('private');
@@ -938,7 +953,8 @@ describe('A9 unified desktop workbench contract', () => {
     const windowStub: any = {
       win7Agent: { a9: { snapshot: () => new Promise(() => {}) }, signalReady: jest.fn() },
       addEventListener: (type: string, handler: () => void) => { (windowListeners[type] ||= []).push(handler); },
-      innerWidth: 1366,
+      // UX6：≥1440px 的桌面启动时左右都展开；1200–1439px 启动时先收起信息面板，见专门的用例。
+      innerWidth: 1600,
       setInterval, clearInterval, setTimeout, clearTimeout,
     };
     const documentStub: any = {
@@ -978,7 +994,7 @@ describe('A9 unified desktop workbench contract', () => {
     expect(html).toContain('class="inspector-inner"');
     expect(html).toContain('id="trust-note"');
     expect(html).toContain('aria-label="开关左侧导航"');
-    expect(html).toContain('aria-label="开关检查器"');
+    expect(html).toContain('aria-label="开关信息面板"');
     expect(script).toContain("setWorkbenchPaneClass('inspector-closed', true)");
     expect(script).toContain('function appendConversationGroup(');
     expect(script).toContain('function syncPaneState()');
@@ -1017,14 +1033,15 @@ describe('A9 unified desktop workbench contract', () => {
     };
     const LINE = (fontSize: number, lineHeight: number) => fontSize * lineHeight;
 
-    const chrome = 2 * box('.rail-inner', 'padding')[0]
+    // A9-82（ADR-0403）：左上角工作区卡片与「任务」导航已移除，只剩一行「新建对话 / 打开目录」；
+    // rail-task 常隐藏（运行状态由对话行状态点、标题栏与输入栏承载），不再计入；
+    // 关于权限收进底部工具行的图标，与设置/诊断同一行。
+    expect(html).toMatch(/<section id="rail-task"[^>]*\shidden[\s>]/);
+    expect(css).toMatch(/\[hidden\]\s*\{\s*display:\s*none\s*!important;/);
+    const chrome = box('.rail-inner', 'padding')[0] + box('.rail-inner', 'padding')[2]
       + Math.max(px('.brand-mark', 'height'), LINE(14, 1.55) + LINE(11, 1.4)) + box('.brand', 'padding')[2]
-      // A9-52：有工作区（即有对话可列）时左上角选择卡片隐藏，不计入列表预算。
-      + 2 * 44 + 4 + 2 * box('.product-nav', 'margin')[0]
-      + 2 * box('.rail-task', 'padding')[0] + 2 + LINE(11, 1.4)
-      + (px('.rail-task-state', 'margin-top') + LINE(13, 1.55)) + (box('.rail-task p', 'margin')[0] + LINE(11, 1.45))
-      + px('.trust-note summary', 'min-height') + 2 + box('.trust-note', 'margin')[2]
-      + 40;
+      + box('.rail-quick-actions', 'margin')[0] + px('.quick-action', 'min-height') + box('.rail-quick-actions', 'margin')[2]
+      + px('.rail-bottom', 'padding-top') + 1 + Math.max(px('.utility', 'min-height'), px('.trust-note summary', 'min-height'));
     const directory = (768 - chrome) - box('.conversation-directory', 'margin')[2] - 2;
     const overhead = px('.conversation-directory > header', 'min-height')
       + box('.conversation-search', 'padding')[0] + box('.conversation-search', 'padding')[2] + px('.conversation-search input', 'min-height')
@@ -1109,8 +1126,8 @@ describe('A9 unified desktop workbench contract', () => {
       return values;
     };
 
-    expect(rule('.product-nav')).toContain('grid-template-columns: minmax(0, 1fr) minmax(0, 1fr)');
-    expect(rule('.nav-item i')).toContain('display: none');
+    // A9-82（ADR-0403）：「新建对话 / 打开目录」在紧凑高度下仍是一行。
+    expect(rule('.rail-quick-actions')).toContain('grid-template-columns: minmax(0, 1fr) auto');
     // 行高合同不可借紧凑模式缩小。
     expect(compactCss).not.toMatch(/\.conversation-list button\s*\{[^}]*min-height:/);
     // 注记必须单行，否则 Win7 字体度量换行会再次吃掉列表高度。
@@ -1154,14 +1171,12 @@ describe('A9 unified desktop workbench contract', () => {
 
     const chrome = 2 * box('.rail-inner', 'padding')[0]
       + Math.max(px('.brand-mark', 'height'), px('.navigation-close', 'height'), px('.brand', 'min-height'))
-      // A9-52：有对话时工作区选择卡片隐藏，不占列表高度。
-      // 两个产品入口在紧凑高度下横排，因此只占一行。
-      + px('.nav-item', 'min-height')
-      // 运行中状态与 Stop 横排；边框在 border-box 高度外只计 rail-task 自身的上下边框。
-      + 2 * box('.rail-task', 'padding')[0] + 2
-      + Math.max(LINE(12, 1.55), px('.rail-stop', 'min-height'))
-      + px('.trust-note summary', 'min-height') + 2 + px('.trust-note', 'margin-bottom')
-      + px('.utility', 'min-height');
+      // A9-82（ADR-0403）：工作区卡片与「任务」导航移除，「新建对话 / 打开目录」横排只占一行。
+      + box('.rail-quick-actions', 'margin')[0] + px('.quick-action', 'min-height') + box('.rail-quick-actions', 'margin')[2]
+      // rail-task 常隐藏（HTML hidden + 全局 [hidden] !important），不占列表高度；
+      // 关于权限图标与设置/诊断同处底部一行，上边框 1px。
+      + px('.rail-bottom', 'padding-top') + 1
+      + Math.max(px('.utility', 'min-height'), px('.trust-note summary', 'min-height'));
     const directory = PHYSICAL_CONTENT_HEIGHT - chrome - px('.conversation-directory', 'margin-bottom');
     const noteDecl = rule('#conversation-directory-note');
     // 已绑定 + nowrap + margin:0 时，注记只占一行；若缺 nowrap，按 2 行计入以使模型变红。
@@ -1357,9 +1372,30 @@ describe('A9 unified desktop workbench contract', () => {
     expect(inspectorBtn.getAttribute('aria-expanded')).toBe('true');
   });
 
+  it.each([[1366, true], [1439, true], [1440, false], [1100, false]])('UX6 at %ipx starts with the inspector column collapsed: %s', (width, collapsed) => {
+    const h = createPaneHarness();
+    h.windowStub.innerWidth = width;
+    h.run(script);
+    h.ready();
+    const inspectorBtn = h.nodes.get('open-inspector')!;
+    // 1100px 时信息面板本就是关闭的抽屉，不使用桌面折叠类。
+    expect(h.workbench.classList.contains('inspector-closed')).toBe(collapsed);
+    expect(inspectorBtn.getAttribute('aria-expanded')).toBe(String(width >= 1440));
+    expect(h.workbench.classList.contains('rail-closed')).toBe(false);
+    if (!collapsed) return;
+    // 打开后仍是桌面列；之后缩放窗口不会把它再次收起（A9-16 U05）。
+    inspectorBtn.fire('click');
+    expect(h.workbench.classList.contains('inspector-closed')).toBe(false);
+    expect(h.nodes.get('inspector')!.classList.contains('open')).toBe(false);
+    expect(inspectorBtn.getAttribute('aria-expanded')).toBe('true');
+    h.fireWindow('resize');
+    expect(h.workbench.classList.contains('inspector-closed')).toBe(false);
+    expect(inspectorBtn.getAttribute('aria-expanded')).toBe('true');
+  });
+
   it('renders the A9-52 inbox: live rows first, settled rows collapsed, rows from every resident workspace (U01/A-3)', () => {
     const h = createPaneHarness();
-    const source = script.slice(script.indexOf('  function conversationStatusLabel('), script.indexOf('  function hydrateDraft('));
+    const source = script.slice(script.indexOf('  function shortConversationTime('), script.indexOf('  function hydrateDraft('));
     const el = (id: string) => h.document.getElementById(id) as any;
     const switchConversation = jest.fn();
     const activateWorkspace = jest.fn();
@@ -1430,7 +1466,7 @@ describe('A9 unified desktop workbench contract', () => {
   }
   function createInboxHarness() {
     const h = createPaneHarness();
-    const source = script.slice(script.indexOf('  function conversationStatusLabel('), script.indexOf('  function hydrateDraft('));
+    const source = script.slice(script.indexOf('  function shortConversationTime('), script.indexOf('  function hydrateDraft('));
     const el = (id: string) => h.document.getElementById(id) as any;
     const storage = new Map<string, string>();
     const calls: Array<[string, any, string]> = [];
@@ -1953,7 +1989,7 @@ describe('A9 unified desktop workbench contract', () => {
     const el = (id: string): any => h.document.getElementById(id);
     const state: any = { snapshot: { scope: { workspaceId: 'old', conversationId: 'c' }, activeConversationId: 'c',
       workdir: { path: 'C:\\我的文档\\任务_1109', origin: 'auto', created: true } },
-      activeConversationId: 'c', snapshotGeneration: 0, snapshotPollingPauses: 0, workspaceDirectory: [], explorerRequest: 0, workdirBusy: false, workspaceOperation: false };
+      activeConversationId: 'c', snapshotGeneration: 0, snapshotPollingPauses: 0, workspaceDirectory: [], explorerRequest: 0, workdirBusy: false, workspaceOperation: false, split: { open: false, move: null } };
     const methods = { renameWorkdir: jest.fn(), linkWorkdir: jest.fn(), openWorkdir: jest.fn() };
     const forScope = jest.fn(() => methods);
     const startDefaultConversation = jest.fn();
@@ -1964,7 +2000,7 @@ describe('A9 unified desktop workbench contract', () => {
       root: {}, refreshSnapshot, loadConversationEvents: jest.fn(async () => {}),
       saveDraftNow: jest.fn(async () => ({ ok: true })), syncSnapshotPolling: jest.fn(),
       syncComposer: jest.fn(), resizeComposer: jest.fn(), stopLiveTracking: jest.fn(), resetConversationEvents: jest.fn(),
-      renderComposerWorkspace: jest.fn(), renderConversationDirectory: jest.fn(), setTaskState: jest.fn(),
+      renderComposerWorkspace: jest.fn(), renderConversationDirectory: jest.fn(), setTaskState: jest.fn(), renderSplit: jest.fn(),
       canSubmit: () => !state.workspaceOperation && Boolean(el('task-prompt').value.trim()),
       pathName: (value: string) => String(value || '').split(/[\\/]+/).filter(Boolean).pop() || '',
       text: (id: string, value: string) => { el(id).textContent = value; },
@@ -1972,8 +2008,11 @@ describe('A9 unified desktop workbench contract', () => {
       openDialog: (node: any) => { node.hidden = false; }, closeDialog: (node: any) => { node.hidden = true; },
       clearGlobalError: () => { errors.length = 0; }, showGlobalError: (message: string) => errors.push(message),
     };
+    // 权限后果文案取自生产常量（ADR-0401），不在测试里另写一份。
+    const modeConsequences = script.slice(script.indexOf('  const MODE_CONSEQUENCES = '), script.indexOf('  // 面向用户的运行状态'));
     const source = script.slice(script.indexOf('  function workdirError('), script.indexOf('  function copyOutput('));
-    vm.runInNewContext(source + ';this.workdir = { renderWorkdir, prepareDefaultConversation, submitDefaultPrompt, runWorkdirAction, openWorkdirRename, appendWorkdirBoundaryAction };', context);
+    const draftGuard = script.slice(script.indexOf('  function unsentDefaultDraft()'), script.indexOf('  async function runConversationOperation('));
+    vm.runInNewContext(modeConsequences + draftGuard + source + ';this.workdir = { renderWorkdir, prepareDefaultConversation, submitDefaultPrompt, runWorkdirAction, openWorkdirRename, appendWorkdirBoundaryAction };', context);
     return { h, el, state, methods, forScope, startDefaultConversation, setMode, refreshSnapshot, context, errors, ...context.workdir };
   }
 
@@ -2004,8 +2043,8 @@ describe('A9 unified desktop workbench contract', () => {
     // A9-56（ADR-0324 替代 A9-55 §3.2）：发送前权限标签即显示 Full Access；创建前不可切换到其他工作区的模式。
     expect(t.el('a9-mode-open').hidden).toBe(false);
     expect(t.el('a9-mode-open').disabled).toBe(true);
-    expect(t.el('a9-mode-open').textContent).toBe('权限：标准开发');
-    expect(t.el('a9-mode-open').title).toContain('标准开发模式');
+    expect(t.el('a9-mode-open').textContent).toBe('权限：请求审批');
+    expect(t.el('a9-mode-open').title).toContain('请求审批：');
     expect(t.el('conversation-new-dialog').hidden).toBe(true);
   });
 
@@ -2048,6 +2087,12 @@ describe('A9 unified desktop workbench contract', () => {
     const functions = script.slice(script.indexOf('  function canSubmit('), script.indexOf('  function renderManagedProcesses('))
       + script.slice(script.indexOf('  function syncComposer('), script.indexOf('  function resizeComposer('))
       + script.slice(script.indexOf('  async function saveDraftNow('), script.indexOf('  async function runConversationOperation('));
+    t.context.syncScenarioPicker = () => {};
+    t.context.syncThinkingPicker = () => {};
+    // A9-83（ADR-0407）：默认目录新对话的首条消息不能带附件；附件入口按“无附件能力”运行。
+    t.context.a9 = undefined;
+    t.state.attachments = new Map();
+    t.state.attachmentBusy = 0;
     vm.runInNewContext(functions + ';this.sync = syncComposer;this.sendable = canSubmit;this.save = saveDraftNow;this.schedule = scheduleDraftSave;', t.context);
     t.context.sync();
     expect(t.el('task-prompt').disabled).toBe(false);
@@ -2088,7 +2133,7 @@ describe('A9 unified desktop workbench contract', () => {
     t.el('a9-mode-open').textContent = '权限：Read Only';
     await t.prepareDefaultConversation();
     expect(t.state.defaultPreviousScope).toEqual({ workspaceId: 'old', conversationId: 'c' });
-    expect(t.el('a9-mode-open').textContent).toBe('权限：标准开发');
+    expect(t.el('a9-mode-open').textContent).toBe('权限：请求审批');
     t.el('task-prompt').value = '只问一个问题';
     const scope = { workspaceId: 'new', conversationId: 'new-c' };
     t.startDefaultConversation.mockResolvedValue({ ok: true, accepted: true, scope, workdir: { path: 'C:\\我的文档\\问题_1109', origin: 'auto', created: false } });
@@ -2102,7 +2147,7 @@ describe('A9 unified desktop workbench contract', () => {
     expect(script).toContain('await api.a9.startDefaultConversation(prompt, DEFAULT_CONVERSATION_MODE, ...(toolScenario ? [toolScenario] : []))');
     expect(script).toContain("const DEFAULT_CONVERSATION_MODE = 'full_access';");
     // 常规快照渲染仍按各工作区自己的模式显示，并清掉发送前提示。
-    expect(script).toContain("'只读并行' : modeLabel(snapshot.mode)}`;\n    modeButton.title = snapshot.mode === 'full_access'");
+    expect(script).toContain("'只读并行'\n      : fullAuto ? '完全访问' : modeLabel(snapshot.mode)}`;\n    modeButton.title = fullAuto ?");
   });
 
   it('A9-55 ordinary workspace without workdir metadata hides directory management', () => {
@@ -2329,6 +2374,53 @@ describe('A9 unified desktop workbench contract', () => {
     t.context.setInboxView('inbox');
     expect(t.h.nodes.get('conversation-list')!.children.some((c: any) => c.classList.contains('workspace-group'))).toBe(false);
     expect(t.context.switchConversation).not.toHaveBeenCalled();
+  });
+
+  it('UX5 the group + reuses an existing blank conversation and creates a new one only when none is blank', async () => {
+    const t = createInboxHarness();
+    t.context.loadInboxPrefs();
+    const { a, b, snapshot, iso } = reminderSnapshot();
+    const blank = { sessionId: 'b3', title: '新对话', activity: 'idle', updatedAt: iso(0), lastActivityAt: iso(0), hasDraft: false };
+    snapshot.workspaces[1].conversations.push(blank);
+    t.context.showToast = jest.fn();
+    t.context.activateWorkspace.mockResolvedValue({ ok: true });
+    t.context.switchConversation.mockResolvedValue({ ok: true });
+    t.context.setInboxView('workspace');
+    const plus = (workspaceId: string) => {
+      const head: any = t.h.nodes.get('conversation-list')!.children
+        .find((c: any) => c.classList.contains('workspace-group') && c.dataset.workspaceId === workspaceId);
+      return head.children.find((child: any) => child.className === 'conversation-group-new');
+    };
+    // 其他工作区已有空白对话：切过去，不新建。
+    t.render(snapshot);
+    plus(b).fire('click');
+    await t.flush();
+    expect(t.context.activateWorkspace).toHaveBeenCalledTimes(1);
+    expect(t.context.activateWorkspace).toHaveBeenCalledWith({ workspaceId: b, conversationId: 'b3' });
+    expect(t.context.showToast).toHaveBeenCalledWith('已切换到现有的空白对话', '直接在下方输入任务即可，不用再新建。');
+
+    // 有草稿、完成过一轮、改过名、正在运行或已结束的都不算空白：照常新建。
+    for (const change of [{ hasDraft: true }, { lastCompletedAt: iso(0) }, { title: '整理目录' }, { activity: 'running' }, { settledAt: iso(0) }]) {
+      t.context.activateWorkspace.mockClear();
+      snapshot.workspaces[1].conversations[2] = { ...blank, ...change };
+      t.render(snapshot);
+      plus(b).fire('click');
+      await t.flush();
+      expect(t.context.activateWorkspace).toHaveBeenCalledWith({ workspaceId: b, createConversation: true });
+    }
+
+    // 当前工作区：手动改名为“新对话”的不算；自动标题的空白对话在本工作区内直接切换。
+    t.context.activateWorkspace.mockClear();
+    snapshot.conversations.push({ sessionId: 'a5', title: '新对话', titleSource: 'manual', state: 'active', activity: 'idle', updatedAt: iso(0), lastActivityAt: iso(0) });
+    t.render(snapshot);
+    plus(a).fire('click');
+    await t.flush();
+    expect(t.context.activateWorkspace).toHaveBeenCalledWith({ workspaceId: a, createConversation: true });
+    snapshot.conversations[4] = { ...snapshot.conversations[4], titleSource: 'auto' };
+    t.render(snapshot);
+    plus(a).fire('click');
+    await t.flush();
+    expect(t.context.switchConversation).toHaveBeenCalledWith('a5');
   });
 
   it('A9-72 switching the arrangement keeps the current conversation, the unsent draft and the focused row', () => {
@@ -2584,7 +2676,7 @@ describe('A9 unified desktop workbench contract', () => {
 
   function createNoticeHarness(snapshot: any) {
     const h = createPaneHarness();
-    const inbox = script.slice(script.indexOf('  function conversationStatusLabel('), script.indexOf('  function hydrateDraft('));
+    const inbox = script.slice(script.indexOf('  function shortConversationTime('), script.indexOf('  function hydrateDraft('));
     const composer = script.slice(script.indexOf('  function composerModeView('), script.indexOf('  function renderWriteSlot('));
     const notice = script.slice(script.indexOf('  const NOTICE_KIND_TEXT'), script.indexOf('  function renderSnapshot('));
     const el = (id: string) => h.document.getElementById(id) as any;
@@ -2722,7 +2814,7 @@ describe('A9-30 streamed activity cards', () => {
     const block: any = { pendingItems: new Map([['call', item]]) };
     const context: any = { document, TOOL_OUTPUT_LIMIT: 8192, Number, String, Date, state: {},
       clampText: (s: string, n: number) => s.slice(0, n),
-      toolDetailText: (d: any) => d.shell.stdout, appendWorkdirBoundaryAction: jest.fn(),
+      toolDetailText: (d: any) => d.shell.stdout, toolSummaryText: () => '', appendWorkdirBoundaryAction: jest.fn(),
       settleItem: jest.fn(), toolEndStatus: () => ['success', '已完成'],
     };
     const source = script.slice(script.indexOf('  function attachActivityDetail('), script.indexOf('  function projectOutcome('));
@@ -2762,7 +2854,7 @@ describe('A9-32 recovery card uses production DOM and preserves node identity', 
     const block: any = { root: new harness.FakeNode() };
     const recovery = { taskId: 'task', originalGoal: '原目标', confirmedSteps: ['read: recorded'], changedPaths: ['中文.txt'], verification: 'not_verified', unknownResults: [{ status: 'result_unknown' }], canContinue: false, blockedReason: 'A9_MANAGED_PROCESS_CLEANUP_UNCONFIRMED' };
     box.render(block, recovery); const card = block.continueEl;
-    expect(card.textContent).toContain('原目标'); expect(card.textContent).toContain('副作用结果未知'); expect(card.textContent).toContain('A9_MANAGED_PROCESS_CLEANUP_UNCONFIRMED'); expect(block.continueButton.disabled).toBe(true);
+    expect(card.textContent).toContain('原目标'); expect(card.textContent).toContain('操作的结果无法确认'); expect(card.textContent).toContain('A9_MANAGED_PROCESS_CLEANUP_UNCONFIRMED'); expect(block.continueButton.disabled).toBe(true);
     card.scrollTop = 80; recovery.canContinue = true; recovery.blockedReason = ''; state.continuingTasks.set('current', 'task'); box.render(block, recovery);
     expect(block.continueEl).toBe(card); expect(card.scrollTop).toBe(80); expect(block.continueButton.textContent).toBe('正在继续'); expect(block.continueButton.disabled).toBe(true);
     state.continuingTasks.delete('current'); box.render(block, recovery); expect(block.continueButton.disabled).toBe(false);

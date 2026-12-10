@@ -82,6 +82,11 @@ const OFFICE_IDENTITIES = Object.freeze({
   'A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF-R2': Object.freeze({
     profile: 'D-013-a9-78-office-pdf-a9-trusted-shell-current-user', version: '0.3.0-a9.78.dev.3', pdf: true, candidateSource: true,
   }),
+  'A9-80-DEVELOPER-INPUTS-D013-OFFICE-PDF-R2': Object.freeze({
+    profile: 'D-013-a9-78-office-pdf-a9-trusted-shell-current-user', version: '0.3.0-a9.80.dev.1',
+    releaseId: 'WIN7-CODING-AGENT-A9-80-DEV', status: 'A9_80_DEVELOPER_CHECK_NOT_WIN7_CANDIDATE',
+    pdf: true, candidateSource: true,
+  }),
 });
 const officeIdentity = (id) => typeof id === 'string' && Object.prototype.hasOwnProperty.call(OFFICE_IDENTITIES, id)
   ? OFFICE_IDENTITIES[id] : null;
@@ -120,9 +125,11 @@ function manifestContract(descriptor) {
   const hasCandidate = Object.prototype.hasOwnProperty.call(descriptor, 'candidate');
   const office = officeIdentity(lockId);
   if (office || officeProfiles.includes(descriptor.runner_helper_profile)) {
+    const expectedReleaseId = office?.releaseId || 'WIN7-CODING-AGENT-A9-78-DEV';
+    const expectedStatus = office?.status || 'A9_78_DEVELOPER_CHECK_NOT_WIN7_CANDIDATE';
     if (!office || descriptor.runner_helper_profile !== office.profile || hasCandidate ||
-        descriptor.release_id !== 'WIN7-CODING-AGENT-A9-78-DEV') throw new Error('A9_PACKAGE_RUNTIME_CONFIG_INVALID');
-    return { kind: 'DEVELOPER', version: office.version, status: 'A9_78_DEVELOPER_CHECK_NOT_WIN7_CANDIDATE', lockId };
+        descriptor.release_id !== expectedReleaseId) throw new Error('A9_PACKAGE_RUNTIME_CONFIG_INVALID');
+    return { kind: 'DEVELOPER', version: office.version, status: expectedStatus, lockId };
   }
   if (lockId === undefined) {
     if (hasCandidate) throw new Error('A9_PACKAGE_RUNTIME_CONFIG_INVALID');

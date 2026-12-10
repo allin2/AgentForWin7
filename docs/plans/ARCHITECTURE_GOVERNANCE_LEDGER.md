@@ -73,7 +73,7 @@ G-02、G-06、G-10、G-11 的状态按 2026-12-01 选项甲更新，依据见 §
 | G-11 | 巨型文件：`a9-workbench.js` 7699 行、`a9-agent-runtime.js` 5219 行、`a9-persistence.ts` 4941 行（`91bd84ed…`）。基线 `0dea4bbc…` 为 7643、5120、4943 行 | Renderer、A9 运行时、State | 降低理解与并行修改冲突 | 高：分别承载 UI 状态、运行时闭包状态与 SQLite Schema 4 | 指定所有者后按职责拆分 | `DEFERRED` | Phase C C1 批次 3 已完成，拆出 6 个文件：`a9-card-renderers.js` 与 `a9-runtime-{office,model-failure,redaction,persisted-context,unavailable}.js`。State 未拆。触发条件见 §10.4 |
 | G-12 | 7 包构建模块清单在多处重复：基线 `verify_integration.mjs:27`（当前已迁至 `scripts/lib/module_graph.mjs`）、`build-a9-product-v3.mjs:33`（`RUNTIME_MODULES`）与 `:692`（打包复制的 6 包列表）。`context_project.mjs:105` 的 `MODULE_PROFILES` 不是该清单：它是上下文投影的主题分类表，共 8 键，含非包的 `office`，其 `shell` 指 TrustedShell 主题，不随包增删同步，不纳入本项 | 构建、打包 | 模块增删一处维护 | 打包工具改动需 `verify:release` 与发布合同复核 | B3 先让 verify 入口与守卫共用一份图；打包工具另行处理 | `DEFERRED` | 打包工具属发布路径；打包与上下文脚本 R1 未改，行号基线与当前一致 |
 | G-13 | core 内 4 份相同的 `sha256(string)`（`context-compactor.ts`、`context-manager.ts`、`tool-observation.ts`、`working-memory.ts`） | core | 很小 | 低 | — | `DEFERRED` | 收益不足以单独成批 |
-| G-14 | `a9-office-template.ts` 中 `SAFE_TAG_RE`、`EMPTY_SHA256` 未使用；标签校验实际在 Worker `office-template-core.js:24` 执行 | workspace | 删除死代码 | 低 | `tsc --noUnusedLocals` 无该两项 | `DEFERRED` | 与 B2 目标无关，留作后续小清理 |
+| G-14 | `a9-office-template.ts` 中 `SAFE_TAG_RE`、`EMPTY_SHA256` 未使用；标签校验实际在 Worker `office-template-core.js:24` 执行 | workspace | 删除死代码 | 低 | `tsc --noUnusedLocals` 无该两项 | `DONE` | 按 ADR-0397 删除 `src/workspace/src/a9-office-template.ts` 内 `SAFE_TAG_RE` 与 `EMPTY_SHA256`，未使用符号诊断已清零 |
 
 ## 3. 批次记录
 

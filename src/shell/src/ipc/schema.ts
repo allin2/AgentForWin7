@@ -4,9 +4,14 @@
  * 未通过校验的消息拒绝并记录审计日志
  */
 
-import Ajv, { type ValidateFunction, type ErrorObject } from 'ajv';
+import type Ajv from 'ajv';
+import type { ValidateFunction, ErrorObject } from 'ajv';
 import { IPCMessageType, IPCDirection, MESSAGE_DIRECTION_MAP } from './messages';
 import { ShellError, ShellErrorCode } from '../errors';
+
+// Fail-closed at module load if the packaged ajv runtime closure is missing,
+// without eagerly parsing 60+ ajv files or JIT-compiling all schemas at startup.
+require.resolve('ajv');
 
 // ─── JSON Schema 定义 ────────────────────────────────────────────────────────
 
@@ -347,30 +352,42 @@ export interface AuditLogEntry {
 }
 
 class SchemaValidator {
-  private ajv: Ajv;
+  private ajv: Ajv | null = null;
   private validators: Map<string, ValidateFunction> = new Map();
   private auditLog: AuditLogEntry[] = [];
 
-  constructor() {
-    this.ajv = new Ajv({ allErrors: true, strict: false });
-    // 添加 date-time format 支持
-    this.ajv.addFormat('date-time', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
-    this.buildValidators();
+  private getAjv(): Ajv {
+    if (!this.ajv) {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const ajvModule = require('ajv') as { default?: typeof Ajv } & (typeof Ajv);
+      const AjvCtor = ajvModule.default ?? ajvModule;
+      this.ajv = new AjvCtor({ allErrors: true, strict: false });
+      // 添加 date-time format 支持
+      this.ajv.addFormat('date-time', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+    }
+    return this.ajv;
   }
 
-  private buildValidators(): void {
-    for (const [msgType, payloadSchema] of Object.entries(payloadSchemas)) {
-      const fullSchema = {
-        ...baseEnvelopeSchema,
-        properties: {
-          ...baseEnvelopeSchema.properties,
-          type: { ...baseEnvelopeSchema.properties.type, const: msgType },
-          direction: { const: MESSAGE_DIRECTION_MAP[msgType as IPCMessageType] },
-          payload: payloadSchema,
-        },
-      };
-      this.validators.set(msgType, this.ajv.compile(fullSchema));
+  private getValidator(msgType: unknown): ValidateFunction | undefined {
+    if (typeof msgType !== 'string') return undefined;
+    const existing = this.validators.get(msgType);
+    if (existing) return existing;
+    if (!Object.prototype.hasOwnProperty.call(payloadSchemas, msgType)) {
+      return undefined;
     }
+    const payloadSchema = payloadSchemas[msgType];
+    const fullSchema = {
+      ...baseEnvelopeSchema,
+      properties: {
+        ...baseEnvelopeSchema.properties,
+        type: { ...baseEnvelopeSchema.properties.type, const: msgType },
+        direction: { const: MESSAGE_DIRECTION_MAP[msgType as IPCMessageType] },
+        payload: payloadSchema,
+      },
+    };
+    const compiled = this.getAjv().compile(fullSchema);
+    this.validators.set(msgType, compiled);
+    return compiled;
   }
 
   /**
@@ -383,17 +400,21 @@ class SchemaValidator {
     }
 
     const raw = msg as Record<string, unknown>;
-    const msgType = raw['type'] as string | undefined;
+    const rawType = raw['type'];
+    const msgType = typeof rawType === 'string' ? rawType : undefined;
 
-    if (!msgType || !this.validators.has(msgType)) {
+    const validate = msgType ? this.getValidator(msgType) : undefined;
+    if (!msgType || !validate) {
+      const displayType = typeof rawType === 'string'
+        ? rawType
+        : (rawType == null ? '(unknown)' : String(rawType));
       return this.reject(
-        msgType ?? '(unknown)',
+        displayType,
         typeof raw.id === 'string' ? raw.id : '(unknown)',
-        [`未知消息类型: ${msgType ?? '(空)'}`],
+        [`未知消息类型: ${rawType == null ? '(空)' : String(rawType)}`],
       );
     }
 
-    const validate = this.validators.get(msgType)!;
     const valid = validate(msg);
 
     if (!valid) {
@@ -408,23 +429,23 @@ class SchemaValidator {
     return { valid: true, errors: [] };
   }
 
-  /** 获取指定消息类型的 JSON Schema */
+  /** 获取指定消息类型的 JSON Schema（返回独立深拷贝，避免修改污染内部定义） */
   getMessageSchema(type: IPCMessageType): object {
-    const payloadSchema = payloadSchemas[type];
-    if (!payloadSchema) {
+    if (typeof type !== 'string' || !Object.prototype.hasOwnProperty.call(payloadSchemas, type)) {
       throw new ShellError(
         ShellErrorCode.IPC_SCHEMA_INVALID,
         `未找到消息类型的 Schema: ${type}`,
       );
     }
-    return {
+    const payloadSchema = payloadSchemas[type];
+    return JSON.parse(JSON.stringify({
       ...baseEnvelopeSchema,
       properties: {
         ...baseEnvelopeSchema.properties,
         type: { ...baseEnvelopeSchema.properties.type, const: type },
         payload: payloadSchema,
       },
-    };
+    }));
   }
 
   /** 获取审计日志副本 */

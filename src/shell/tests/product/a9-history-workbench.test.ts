@@ -343,7 +343,7 @@ describe('A9-58 full history search and factual delivery renderer', () => {
     card.open = true; await card.fire('toggle'); await view.settle();
     expect(card.textContent).toContain('退出 0 本身不表示测试已验证'); expect(card.textContent).toContain('exit=1');
     expect(card.textContent).toContain('event=12'); expect(card.textContent).toContain('另有 54 项'); expect(card.textContent).toContain('已截断');
-    const focus = button(card, '重新读取交付事实'); focus.focus(); view.node('conversation').scrollTop = 333;
+    const focus = button(card, '重新读取交付记录'); focus.focus(); view.node('conversation').scrollTop = 333;
     await view.ui.refreshSnapshot(); await view.settle();
     expect(card.open).toBe(true); expect(view.document.activeElement).toBe(focus); expect(view.node('conversation').scrollTop).toBe(333);
     // Old execution DOM click handlers cannot dispatch Diff or Undo while browsing.

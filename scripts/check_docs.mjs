@@ -99,11 +99,10 @@ function checkLinks(filename, source) {
 }
 
 const docFiles = repositoryFiles().filter((filename) => {
-  const rel = relative(filename);
-  return (
-    /^(?:docs\/).*\.(?:md|html)$/i.test(rel) ||
-    /(?:^|\/)(?:README|AGENTS|CLAUDE)\.md$/i.test(rel)
-  );
+  const rel = relative(filename).split(path.sep).join("/");
+  if (/^docs\/.*\.html$/i.test(rel)) return true;
+  if (/\.md$/i.test(rel) && !/(?:^|\/)license(?:\.[^/]+)?$/i.test(rel)) return true;
+  return false;
 });
 
 // DOCS_05 (ADR-0191): reports dated on or after the OUTPUT_STYLE effective date must not
@@ -137,7 +136,16 @@ function checkVagueWording(filename, source) {
 }
 
 for (const filename of docFiles) {
-  const source = fs.readFileSync(filename, "utf8");
+  const raw = fs.readFileSync(filename);
+  if (/\.md$/i.test(filename)) {
+    if (raw.length >= 3 && raw[0] === 0xEF && raw[1] === 0xBB && raw[2] === 0xBF) {
+      failures.push({ kind: "encoding-eol", file: relative(filename), reason: "UTF-8 BOM is forbidden in Markdown files" });
+    }
+    if (raw.includes(0x0D)) {
+      failures.push({ kind: "encoding-eol", file: relative(filename), reason: "CR/CRLF line endings are forbidden in Markdown files (use LF)" });
+    }
+  }
+  const source = raw.toString("utf8");
   checkLinks(filename, source);
   if (inVagueWordingScope(relative(filename))) checkVagueWording(filename, source);
   if (source.includes("docs/tasks/active/")) {

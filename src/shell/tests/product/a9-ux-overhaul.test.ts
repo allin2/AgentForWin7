@@ -146,7 +146,8 @@ function workbench(initial: any = snapshot(), extraA9: any = {}) {
     listSessions: jest.fn(async () => ({ sessions: [{ sessionId: 'explorer', status: 'ACTIVE', workspacePath: 'C:\\new' }] })),
     listWorkspace: jest.fn(async () => ({ result: { entries: [] } })),
   };
-  const window: any = { win7Agent: api, innerWidth: 1366, setInterval, clearInterval, setTimeout, clearTimeout,
+  // 这些用例验证信息面板展开时的自动读取；UX6 起 1366px 启动时面板先收起，故用 ≥1440px 的桌面宽度。
+  const window: any = { win7Agent: api, innerWidth: 1600, setInterval, clearInterval, setTimeout, clearTimeout,
     addEventListener: (type: string, listener: (event?: any) => any) => register(`window:${type}`, listener) };
   window.win7AgentStatus = require('../../product/renderer/a9-agent-status');
   window.win7AgentComposerController = require('../../product/renderer/a9-composer-controller');
@@ -156,6 +157,8 @@ function workbench(initial: any = snapshot(), extraA9: any = {}) {
   return { api, a9, ui: window.win7AgentA9Workbench, document, node: (id: string) => nodes.get(id)!, fire,
     get current() { return current; }, set current(value) { current = value; },
     async ready() { await fire('document:DOMContentLoaded'); await jest.advanceTimersByTimeAsync(0); },
+    // A9-82（ADR-0403）：空对话启动时信息面板默认收起；验证自动读取的用例先把面板打开。
+    async openInspector() { await fire('open-inspector:click'); await jest.advanceTimersByTimeAsync(0); },
   };
 }
 
@@ -178,14 +181,57 @@ describe('ADR-0362 UX overhaul behaviours', () => {
     expect(setMode).toHaveBeenCalledTimes(1);
     expect(setMode).toHaveBeenCalledWith('full_access');
     expect(view.node('a9-mode-dialog').attributes.has('open')).toBe(false);
-    expect(view.node('a9-mode-open').textContent).toBe('权限：标准开发');
-    // 非阻断提示，附带一键改为只读的入口；不抢走输入框焦点。
+    expect(view.node('a9-mode-open').textContent).toBe('权限：请求审批');
+    // ADR-0401：可写模式走警示色样式钩子，提示写明后果且不把它说成隔离。
+    expect(view.node('a9-mode-open').dataset.mode).toBe('full_access');
+    expect(view.node('a9-mode-open').title).toContain('权限与你本人使用这台电脑相同');
+    expect(view.node('a9-mode-open').title).not.toMatch(/沙箱|隔离/);
+    // 非阻断提示，附带打开权限对话框的入口（可改为只读分析或完全访问）；不抢走输入框焦点。
     const toast = view.node('a9-notice-toasts').children[0];
-    expect(toast.textContent).toContain('已启用标准开发模式');
-    expect(toast.textContent).toContain('改为只读');
+    expect(toast.textContent).toContain('已启用请求审批模式');
+    expect(toast.textContent).toContain('改为只读分析');
+    expect(toast.textContent).toContain('更改权限');
     // 后续快照不会重复写入权限。
     await view.ui.refreshSnapshot();
     expect(setMode).toHaveBeenCalledTimes(1);
+  });
+
+  it('ADR-0410: names full access in the header and preselects the matching radio each time the dialog opens', async () => {
+    const view = workbench(snapshot({ autoApprove: true, modeScope: 'workspace', scope: { workspaceId: 'ws-1', conversationId: 'conversation' } }));
+    await view.ready();
+    const button: any = view.node('a9-mode-open');
+    expect(button.textContent).toBe('权限：完全访问');
+    expect(button.dataset).toMatchObject({ auto: 'true', mode: 'full_access' });
+    expect(button.title).toContain('完全访问：在请求审批的基础上');
+    const radios = ['read_only', 'full_access', 'full_access_auto'].map((value) => {
+      const option = { value, scrollIntoView: jest.fn() };
+      return { value, checked: value === 'full_access', focus: jest.fn(), option, closest: (selector: string) => (selector === '.a9-mode-option' ? option : null) };
+    });
+    const dialog: any = view.node('a9-mode-dialog');
+    dialog.querySelectorAll = (selector: string) => (selector === 'input[name="a9-mode-choice"]' ? radios : []);
+    dialog.querySelector = (selector: string) => (selector === 'input[name="a9-mode-choice"]:checked'
+      ? radios.find((radio) => radio.checked) || null : null);
+    const checked = () => radios.filter((radio) => radio.checked).map((radio) => radio.value);
+    await view.fire('a9-mode-open:click');
+    expect(checked()).toEqual(['full_access_auto']);
+    // 矮窗下第三项在折叠线以下：打开时把选中项整项滚入视野并给它焦点。
+    expect(radios[2].focus).toHaveBeenCalled();
+    expect(radios[2].option.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+
+    view.current = { ...view.current, autoApprove: false };
+    await view.ui.refreshSnapshot();
+    expect(button.textContent).toBe('权限：请求审批');
+    expect(button.dataset.auto).toBe('false');
+    await view.fire('a9-mode-open:click');
+    expect(checked()).toEqual(['full_access']);
+
+    // 只读分析下宿主不会报告完全访问；即使快照异常带了标记，界面也不显示完全访问。
+    view.current = { ...view.current, mode: 'read_only', autoApprove: true };
+    await view.ui.refreshSnapshot();
+    expect(button.textContent).toBe('权限：只读分析');
+    expect(button.dataset.auto).toBe('false');
+    await view.fire('a9-mode-open:click');
+    expect(checked()).toEqual(['read_only']);
   });
 
   it.each([
@@ -219,7 +265,7 @@ describe('ADR-0362 UX overhaul behaviours', () => {
     await view.ready();
     expect(setMode).toHaveBeenCalledTimes(1);
     expect(view.node('a9-mode-dialog').attributes.has('open')).toBe(true);
-    expect(view.node('a9-notice-toasts').textContent).not.toContain('已启用标准开发模式');
+    expect(view.node('a9-notice-toasts').textContent).not.toContain('已启用请求审批模式');
     await view.ui.refreshSnapshot();
     expect(setMode).toHaveBeenCalledTimes(1);
   });
@@ -299,6 +345,7 @@ describe('ADR-0362 UX overhaul behaviours', () => {
       readWorkspaceFile,
     });
     await view.ready();
+    await view.openInspector();
     await jest.advanceTimersByTimeAsync(0);
     const fileBtn = view.node('workspace-tree').children[0].children[0] as any;
     fileBtn.onclick();
@@ -348,6 +395,7 @@ describe('ADR-0362 UX overhaul behaviours', () => {
       archiveConversation,
     });
     await view.ready();
+    await view.openInspector();
     view.ui.selectTab('changes');
     await jest.advanceTimersByTimeAsync(0);
     expect(gitStatus).toHaveBeenCalledTimes(1);

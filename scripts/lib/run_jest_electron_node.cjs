@@ -3,7 +3,8 @@
 const { createRequire } = require('node:module');
 const { join } = require('node:path');
 
-if (process.versions.electron !== '22.3.27' || !process.versions.node.startsWith('16.')) {
+const { electron, node, modules } = process.versions;
+if (electron !== '22.3.27' || node !== '16.17.1' || modules !== '110') {
   throw new Error('VERIFY_ELECTRON_NODE_VERSION_MISMATCH');
 }
 

@@ -24,6 +24,13 @@ export const A9_MAX_ACTIVE_CONVERSATIONS = 16;
 export const A9_TURN_STEERING_LIMIT = 8000;
 export const A9_TASK_STEERING_LIMIT = 16000;
 
+const CONVERSATION_REQUEST_JSON = "CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END";
+const CONVERSATION_REQUEST_TASK = `json_extract(${CONVERSATION_REQUEST_JSON}, '$.taskId')`;
+const CONVERSATION_REQUEST_FILTER = `kind = 'model' AND event_type = 'conversation.request'
+  AND json_extract(${CONVERSATION_REQUEST_JSON}, '$.interruptedTurnId') IS NULL
+  AND json_type(${CONVERSATION_REQUEST_JSON}, '$.requestPrompt') = 'text'
+  AND typeof(${CONVERSATION_REQUEST_TASK}) = 'text' AND ${CONVERSATION_REQUEST_TASK} <> ''`;
+
 export type A9PermissionModeValue = 'full_access' | 'review' | 'read_only';
 export type A9ConversationStateValue = 'active' | 'archived';
 export type A9ConversationActivityValue = 'idle' | 'running' | 'waiting_approval' | 'waiting_input' | 'interrupted';
@@ -156,16 +163,6 @@ export type A9OpenOutcome =
   | { status: 'diagnostics'; error: string; hint: string };
 
 export type A9SchemaV4Profile = 'canonical' | 'win7_19_legacy';
-
-interface A9EventRow {
-  id?: number;
-  session_id: string;
-  turn_id: string | null;
-  kind: 'model' | 'tool';
-  event_type: string;
-  payload_json: string;
-  created_at: string;
-}
 
 export interface A9TaskContinueInput {
   conversationId: string;
@@ -1342,7 +1339,9 @@ export class A9PersistenceManager {
         }
         const { workspaceHistory, proof } = closeBinding(sessionId, metadata, historyOf(metadata.workdir));
         const workdir = { version: 1, origin: 'linked', previousWorkspace: source, workspaceHistory, createdAt: null };
-        const next: Record<string, unknown> = { ...metadata, workdir, [MANAGED_BINDING_KEY]: proof };
+        // ADR-0411：对话自己的权限模式只适用于原工作区。关联到另一个工作区时在同一事务里清除，关联后沿用目标工作区的设置。
+        const { modeOverride: _sourceModeOverride, ...kept } = metadata;
+        const next: Record<string, unknown> = { ...kept, workdir, [MANAGED_BINDING_KEY]: proof };
         if (damagedText !== undefined) {
           let bytes = 0;
           let end = 0;
@@ -1388,6 +1387,12 @@ export class A9PersistenceManager {
       ...conversationFromRow(row),
       ...(options.includeDraftPresence ? { hasPersistedDraft: row.has_draft === 1 } : {}),
     }));
+  }
+
+  findConversationTitle(workspacePath: string, sessionId: string): string | undefined {
+    const row = this.db.prepare('SELECT title FROM a9_sessions WHERE session_id = ? AND workspace_path = ?')
+      .get(sessionId, workspacePath) as { title: string } | undefined;
+    return row?.title;
   }
 
   getActiveConversationId(workspacePath: string): string | null {
@@ -2053,7 +2058,7 @@ export class A9PersistenceManager {
   }
 
   /** The workspace writer owns this transaction; intent, new Turn and request commit together. */
-  requestTaskContinuation(workspacePath: string, input: A9TaskContinueInput, turnId: string, requestPrompt: string): { turnId: string; taskId: string; duplicate: boolean } {
+  requestTaskContinuation(workspacePath: string, input: A9TaskContinueInput, turnId: string): { turnId: string; taskId: string; duplicate: boolean } {
     return this.db.transaction(() => {
       const duplicate = this.findTaskContinuation(workspacePath, input);
       if (duplicate) return duplicate;
@@ -2470,10 +2475,60 @@ export class A9PersistenceManager {
     return { visibleRounds: facts.size, completeRounds, recent: selected };
   }
 
-  /** A9-17: UI-only keyset paging. Only selected payloads cross into JS;
-   * SQL still scans/sorts session metadata, so database work is not constant.
-   * modern Provider restoration uses scanConversationFactsAsync; the full
-   * synchronous listConversationFacts API remains for legacy callers. */
+  /**
+   * A9-82: index request identities on the current connection. The v4 file
+   * stays readable in older builds. Only sessions in the bounded cache are
+   * indexed. Local writes update the index in the same SQLite transaction;
+   * an external connection's write invalidates the warm session on next read.
+   */
+  private indexConversationRequests(sessionId: string): void {
+    this.db.exec(`
+      CREATE TEMP TABLE IF NOT EXISTS a9_page_sessions (
+        session_id TEXT NOT NULL UNIQUE, data_version INTEGER NOT NULL
+      );
+      CREATE TEMP TABLE IF NOT EXISTS a9_page_requests (
+        id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, created_at TEXT NOT NULL, task_id TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS temp.a9_page_request_order ON a9_page_requests (session_id, created_at, task_id);
+      CREATE INDEX IF NOT EXISTS temp.a9_page_request_task ON a9_page_requests (session_id, task_id, id);
+      CREATE TEMP TRIGGER IF NOT EXISTS a9_page_request_delete AFTER DELETE ON main.a9_events BEGIN
+        DELETE FROM a9_page_requests WHERE id = OLD.id;
+      END;
+      CREATE TEMP TRIGGER IF NOT EXISTS a9_page_request_insert AFTER INSERT ON main.a9_events BEGIN
+        DELETE FROM a9_page_requests WHERE id = NEW.id;
+        INSERT INTO a9_page_requests
+          SELECT id, session_id, created_at, ${CONVERSATION_REQUEST_TASK} FROM main.a9_events
+          WHERE id = NEW.id AND ${CONVERSATION_REQUEST_FILTER}
+            AND session_id IN (SELECT session_id FROM a9_page_sessions);
+      END;
+      CREATE TEMP TRIGGER IF NOT EXISTS a9_page_request_update AFTER UPDATE ON main.a9_events BEGIN
+        DELETE FROM a9_page_requests WHERE id IN (OLD.id, NEW.id);
+        INSERT INTO a9_page_requests
+          SELECT id, session_id, created_at, ${CONVERSATION_REQUEST_TASK} FROM main.a9_events
+          WHERE id = NEW.id AND ${CONVERSATION_REQUEST_FILTER}
+            AND session_id IN (SELECT session_id FROM a9_page_sessions);
+      END;
+    `);
+    const dataVersion = readDataVersion(this.db);
+    const cached = this.db.prepare('SELECT data_version FROM temp.a9_page_sessions WHERE session_id = ?')
+      .get(sessionId) as { data_version: number } | undefined;
+    if (cached?.data_version === dataVersion) return;
+    this.db.prepare('DELETE FROM temp.a9_page_requests WHERE session_id = ?').run(sessionId);
+    this.db.prepare(`
+      INSERT INTO temp.a9_page_requests
+      SELECT id, session_id, created_at, ${CONVERSATION_REQUEST_TASK} FROM main.a9_events
+      WHERE session_id = ? AND ${CONVERSATION_REQUEST_FILTER}
+    `).run(sessionId);
+    this.db.prepare('INSERT OR REPLACE INTO temp.a9_page_sessions (session_id, data_version) VALUES (?, ?)')
+      .run(sessionId, dataVersion);
+    const oldest = 'SELECT session_id FROM temp.a9_page_sessions ORDER BY rowid DESC LIMIT -1 OFFSET 16';
+    this.db.exec(`DELETE FROM temp.a9_page_requests WHERE session_id IN (${oldest});
+      DELETE FROM temp.a9_page_sessions WHERE session_id IN (${oldest});`);
+  }
+
+  /** A9-17 keyset paging. A9-82 reads the indexed request head before looking
+   * up checkpoints. A checkpoint without a request can only displace that
+   * head if its timestamp is at least as recent as the last selected request. */
   listConversationFactPage(sessionId: string, options: {
     limit?: number; before?: { createdAt: string; taskId: string };
   } = {}): { facts: ReturnType<A9PersistenceManager['listConversationFacts']>;
@@ -2485,42 +2540,61 @@ export class A9PersistenceManager {
       throw new Error('A9_CONVERSATION_PAGE_INVALID');
     }
     const before = options.before;
-    const rows = this.db.prepare(`
-      WITH requests AS (
-        SELECT id, created_at,
-          json_extract(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END, '$.taskId') AS task_id
-        FROM a9_events WHERE session_id = ? AND kind = 'model' AND event_type = 'conversation.request' AND json_extract(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END, '$.interruptedTurnId') IS NULL
-          AND json_type(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END, '$.requestPrompt') = 'text'
-      ), latest_requests AS (
-        SELECT task_id, MAX(id) AS request_id FROM requests
-        WHERE typeof(task_id) = 'text' AND task_id <> '' GROUP BY task_id
-      ), checkpoints AS (
-        SELECT c.turn_id, c.created_at, COALESCE(t.task_id, 'legacy:' || c.turn_id) AS task_id,
-          ROW_NUMBER() OVER (PARTITION BY COALESCE(t.task_id, 'legacy:' || c.turn_id)
-            ORDER BY c.created_at DESC, c.turn_id DESC) AS ordinal
-        FROM a9_checkpoints c LEFT JOIN a9_turns t ON t.turn_id = c.turn_id WHERE c.session_id = ?
-      ), keys AS (
-        SELECT task_id FROM latest_requests UNION SELECT task_id FROM checkpoints
+    const sql = `
+      WITH requests AS MATERIALIZED (
+        SELECT id, created_at, task_id FROM temp.a9_page_requests request
+        WHERE session_id = @session AND id = (
+          SELECT MAX(id) FROM temp.a9_page_requests
+          WHERE session_id = @session AND task_id = request.task_id
+        )
+        ${before ? 'AND (created_at, task_id) < (@beforeTime, @beforeTask)' : ''}
+        ORDER BY created_at DESC, task_id DESC LIMIT @fetch
+      ), checkpoint_only AS MATERIALIZED (
+        SELECT c.turn_id, c.created_at, COALESCE(t.task_id, 'legacy:' || c.turn_id) AS task_id
+        FROM a9_checkpoints c
+        LEFT JOIN a9_turns t ON t.turn_id = c.turn_id
+        WHERE c.session_id = @session
+          AND c.created_at >= COALESCE((SELECT MIN(created_at) FROM requests HAVING COUNT(*) = @fetch), '')
+          ${before ? "AND c.created_at <= @beforeTime" : ''}
+          AND NOT EXISTS (
+            SELECT 1 FROM temp.a9_page_requests
+            WHERE session_id = @session AND task_id = COALESCE(t.task_id, 'legacy:' || c.turn_id)
+          )
+          AND (t.task_id IS NULL OR c.turn_id = (
+            SELECT ck.turn_id FROM a9_turns other
+            JOIN a9_checkpoints ck ON ck.turn_id = other.turn_id AND ck.session_id = @session
+            WHERE other.session_id = @session AND other.task_id = t.task_id
+            ORDER BY ck.created_at DESC, ck.turn_id DESC LIMIT 1
+          ))
+          ${before ? "AND (c.created_at, COALESCE(t.task_id, 'legacy:' || c.turn_id)) < (@beforeTime, @beforeTask)" : ''}
+        ORDER BY c.created_at DESC, task_id DESC LIMIT @fetch
       ), candidates AS (
-        SELECT k.task_id, r.request_id, c.turn_id, COALESCE(e.created_at, c.created_at) AS created_at
-        FROM keys k LEFT JOIN latest_requests r ON r.task_id = k.task_id
-        LEFT JOIN a9_events e ON e.id = r.request_id
-        LEFT JOIN checkpoints c ON c.task_id = k.task_id AND c.ordinal = 1
-      ), page AS (
-        SELECT * FROM candidates
-        ${before ? 'WHERE created_at < ? OR (created_at = ? AND task_id < ?)' : ''}
-        ORDER BY created_at DESC, task_id DESC LIMIT ?
+        SELECT task_id, created_at, id AS request_id, NULL AS checkpoint_id FROM requests
+        UNION ALL
+        SELECT task_id, created_at, NULL, turn_id FROM checkpoint_only
+      ), page AS MATERIALIZED (
+        SELECT * FROM candidates ORDER BY created_at DESC, task_id DESC LIMIT @fetch
       )
-      SELECT p.*, e.payload_json AS request_payload, c.payload_json AS checkpoint_payload,
+      SELECT p.*, e.payload_json AS request_payload, c.turn_id, c.payload_json AS checkpoint_payload,
         c.created_at AS checkpoint_at, t.status AS task_status, t.updated_at AS task_updated,
         tr.status AS turn_status, tr.outcome_json AS turn_payload
       FROM page p LEFT JOIN a9_events e ON e.id = p.request_id
-      LEFT JOIN a9_checkpoints c ON c.turn_id = p.turn_id AND c.session_id = ?
-      LEFT JOIN a9_tasks t ON t.task_id = p.task_id AND t.session_id = ?
-      LEFT JOIN a9_turns tr ON tr.turn_id = p.turn_id
+      LEFT JOIN a9_checkpoints c ON c.turn_id = COALESCE(p.checkpoint_id, (
+        SELECT ck.turn_id FROM a9_turns chosen
+        JOIN a9_checkpoints ck ON ck.turn_id = chosen.turn_id AND ck.session_id = @session
+        WHERE chosen.session_id = @session AND chosen.task_id = p.task_id
+        ORDER BY ck.created_at DESC, ck.turn_id DESC LIMIT 1
+      )) AND c.session_id = @session
+      LEFT JOIN a9_tasks t ON t.task_id = p.task_id AND t.session_id = @session
+      LEFT JOIN a9_turns tr ON tr.turn_id = c.turn_id
       ORDER BY p.created_at DESC, p.task_id DESC
-    `).all(sessionId, sessionId, ...(before ? [before.createdAt, before.createdAt, before.taskId] : []),
-      limit + 1, sessionId, sessionId) as any[];
+    `;
+    // Hold one main-database snapshot for data_version, the cache and the page.
+    const rows = this.db.transaction(() => {
+      this.indexConversationRequests(sessionId);
+      return this.db.prepare(sql).all({ session: sessionId, fetch: limit + 1,
+        ...(before ? { beforeTime: before.createdAt, beforeTask: before.taskId } : {}) }) as any[];
+    })();
     const hasMore = rows.length > limit;
     const selected = rows.slice(0, limit);
     const last = selected[selected.length - 1];
@@ -2582,7 +2656,10 @@ export class A9PersistenceManager {
     }
   }
 
-  /** Legacy synchronous search: one statement over the whole retained history. */
+  /**
+   * @internal Differential-test reference for `searchRetainedHistoryAsync`:
+   * single-statement synchronous scan over the whole retained history.
+   */
   searchRetainedHistory(workspace: string, input: { query: string; limit?: number;
     before?: { createdAt: string; source: string; id: string } }, project: (payload: string, type: string) => string): any {
     this.validateHistorySearch(workspace, input);

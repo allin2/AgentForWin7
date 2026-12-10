@@ -7,6 +7,7 @@
  * 无数据超时取消、AbortSignal 监听器移除、API Key 不进入错误文本。
  */
 import * as http from 'http';
+import { getEventListeners } from 'events';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -266,7 +267,7 @@ describe('A9-04: SSE parser edge cases', () => {
     }
   });
 
-  it('returns a structured error for malformed complete SSE events', async () => {
+  it('reports the count of malformed SSE events without returning the upstream text', async () => {
     const fixture = await startFixture((_req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       res.write('data: {not valid json}\n\n');
@@ -276,7 +277,7 @@ describe('A9-04: SSE parser edge cases', () => {
     try {
       const provider = new OpenAICompatibleProvider({ baseUrl: fixture.baseUrl, model: 'm' });
       await expect(provider.sendStreamRequest({ id: 'r', model: 'm', messages: [{ role: 'user', content: 'x' }] }, () => {}))
-        .rejects.toThrow(/Malformed SSE events/);
+        .rejects.toMatchObject({ message: 'Malformed SSE events received (1)' });
     } finally {
       await fixture.close();
     }
@@ -302,7 +303,7 @@ describe('A9-04: SSE parser edge cases', () => {
 });
 
 describe('A9-04: retry, timeout and proxy behavior', () => {
-  it('retries 5xx with RetryConfig delays and succeeds', async () => {
+  it('retries 5xx with RetryConfig delays and releases abort listeners on success', async () => {
     let hits = 0;
     const fixture = await startFixture((_req, res) => {
       hits += 1;
@@ -323,9 +324,11 @@ describe('A9-04: retry, timeout and proxy behavior', () => {
         model: 'm',
         retryConfig: { maxRetries: 3, initialDelayMs: 60, maxDelayMs: 500, backoffMultiplier: 3 },
       });
-      const response = await provider.sendStreamRequest({ id: 'r', model: 'm', messages: [{ role: 'user', content: 'x' }] }, () => {});
+      const { signal } = new AbortController();
+      const response = await provider.sendStreamRequest({ id: 'r', model: 'm', messages: [{ role: 'user', content: 'x' }] }, () => {}, { signal });
       expect(response.content).toBe('recovered');
       expect(hits).toBe(3);
+      expect(getEventListeners(signal, 'abort')).toHaveLength(0);
       // initialDelayMs=60 * multiplier^attempt：60 + 180 = 240ms 下限。
       expect(Date.now() - started).toBeGreaterThanOrEqual(200);
     } finally {

@@ -1,6 +1,5 @@
 import { ContextBudget, ContextItem, ContextManager, ContextManifest } from './context-manager';
 import { ContextBootstrapInput } from './context-bootstrap';
-import { ContextCompactor } from './context-compactor';
 import { AgentError } from './errors';
 import {
   BudgetExceededReason,

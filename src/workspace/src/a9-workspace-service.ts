@@ -39,29 +39,29 @@ import {
 import { WorkspaceError } from './types';
 import { copyTreeAsync, removeTreeAsync } from './async-tree';
 import { IoGuard, captureNearestAnchor, identityChanged, samePath } from './directory-identity';
-import { OfficeBatchService, OfficeBatchApprovalPort, OfficeBatchIdentity, OfficeScanOptions,
+import type { OfficeBatchService, OfficeBatchApprovalPort, OfficeBatchIdentity, OfficeScanOptions,
   OfficeOrganizeActionInput, OfficeBatchExecuteOptions, OfficeMetadataScan, OfficeOrganizePlan, OfficeBatchResult } from './a9-office-batch';
-import {
+import type {
   OfficeArchiveService, OfficeArchiveApprovalPort, OfficeZipWorkerPort,
   OfficeArchivePlanInput, OfficeArchivePlan, OfficeArchiveApprovalBinding,
   OfficeArchiveExecuteOptions, OfficeArchiveResult,
 } from './a9-office-archive';
-import {
+import type {
   OfficeTemplateService, OfficeTemplateWorkerPort, OfficeTemplateApprovalPort,
   TemplateInspectResult, TemplateRenderSampleInput, TemplateSamplePlan,
   TemplateSampleResult, TemplateSampleConfirmation, TemplateBatchPlanInput,
   TemplateBatchPlan, TemplateBatchResult, TemplateApprovalBinding,
 } from './a9-office-template';
-import {
+import type {
   OfficeReportService, OfficeReportWorkerPort, OfficeReportApprovalPort,
   PresentationCreateInput, PresentationPlan, PresentationResult,
   HtmlReportCreateInput, HtmlReportPlan, HtmlReportResult, ReportApprovalBinding,
 } from './a9-office-report';
-import {
+import type {
   OfficeMailService, MailSourceAdapter, OfficeMailApprovalPort,
   MailExtractPlanInput, MailExtractPlan, MailExtractApprovalBinding, MailExtractResult,
 } from './a9-office-mail';
-import {
+import type {
   OfficeSkillsService, OfficeSkillsApprovalPort, OfficeSkillsInstallInput,
   OfficeSkillsInstallPlan, OfficeSkillsApprovalBinding, OfficeSkillsInstallResult,
 } from './a9-office-skills';
@@ -267,12 +267,25 @@ export class A9WorkspaceService {
   private readonly rootIdentityError: WorkspaceError | undefined;
   private readonly ignoreFilter: IgnoreFilter;
   private readonly checkpointManager: CheckpointManager;
-  private readonly officeBatch: OfficeBatchService;
-  private readonly officeArchive: OfficeArchiveService;
-  private readonly officeTemplate: OfficeTemplateService;
-  private readonly officeReport: OfficeReportService;
-  private readonly officeMail: OfficeMailService;
-  private readonly officeSkills: OfficeSkillsService;
+  private officeBatch: OfficeBatchService | undefined;
+  private officeArchive: OfficeArchiveService | undefined;
+  private officeTemplate: OfficeTemplateService | undefined;
+  private officeReport: OfficeReportService | undefined;
+  private officeMail: OfficeMailService | undefined;
+  private officeSkills: OfficeSkillsService | undefined;
+  private readonly officeOptions: {
+    officeBatchApproval?: OfficeBatchApprovalPort;
+    officeArchiveApproval?: OfficeArchiveApprovalPort;
+    officeArchiveWorker?: OfficeZipWorkerPort;
+    officeTemplateApproval?: OfficeTemplateApprovalPort;
+    officeTemplateWorker?: OfficeTemplateWorkerPort;
+    officeTemplateSamples?: Map<string, any>;
+    officeReportApproval?: OfficeReportApprovalPort;
+    officeReportWorker?: OfficeReportWorkerPort;
+    officeMailApproval?: OfficeMailApprovalPort;
+    officeMailEmlAdapter?: MailSourceAdapter;
+    officeSkillsApproval?: OfficeSkillsApprovalPort;
+  };
   private readonly baselines = new Map<string, BaselineFact>();
   private readonly containsSensitiveData: (value: string | Buffer) => boolean;
   private readonly containsSensitiveFeedbackData: (value: string | Buffer) => boolean;
@@ -366,45 +379,111 @@ export class A9WorkspaceService {
       throw new WorkspaceError('WORKSPACE_ROOT_INVALID', 'Checkpoint 与工作区根目录不匹配。');
     }
     this.checkpointManager = sharedCheckpointManager ?? new CheckpointManager(canonicalRoot, undefined, this.containsSensitiveData);
-    this.officeBatch = new OfficeBatchService(canonicalRoot, this.checkpointManager, value => this.resolvePath(value), options.officeBatchApproval);
-    this.officeArchive = new OfficeArchiveService(
-      canonicalRoot,
-      this.checkpointManager,
-      value => this.resolvePath(value),
-      options.officeArchiveApproval ?? (options.officeBatchApproval as unknown as OfficeArchiveApprovalPort | undefined),
-      options.officeArchiveWorker,
-    );
-    this.officeTemplate = new OfficeTemplateService(
-      canonicalRoot,
-      this.checkpointManager,
-      value => this.resolvePath(value),
-      options.officeTemplateApproval ?? (options.officeBatchApproval as unknown as OfficeTemplateApprovalPort | undefined),
-      options.officeTemplateWorker,
-      options.officeTemplateSamples,
-    );
-    this.officeReport = new OfficeReportService(
-      canonicalRoot,
-      this.checkpointManager,
-      value => this.resolvePath(value),
-      options.officeReportApproval ?? (options.officeBatchApproval as unknown as OfficeReportApprovalPort | undefined),
-      options.officeReportWorker,
-    );
-    this.officeMail = new OfficeMailService(
-      canonicalRoot,
-      this.checkpointManager,
-      value => this.resolvePath(value),
-      options.officeMailApproval ?? (options.officeBatchApproval as unknown as OfficeMailApprovalPort | undefined),
-      options.officeMailEmlAdapter,
-    );
-    this.officeSkills = new OfficeSkillsService(
-      canonicalRoot,
-      this.checkpointManager,
-      value => this.resolvePath(value),
-      options.officeSkillsApproval ?? (options.officeBatchApproval as unknown as OfficeSkillsApprovalPort | undefined),
-    );
+    this.officeOptions = {
+      officeBatchApproval: options.officeBatchApproval,
+      officeArchiveApproval: options.officeArchiveApproval,
+      officeArchiveWorker: options.officeArchiveWorker,
+      officeTemplateApproval: options.officeTemplateApproval,
+      officeTemplateWorker: options.officeTemplateWorker,
+      officeTemplateSamples: options.officeTemplateSamples,
+      officeReportApproval: options.officeReportApproval,
+      officeReportWorker: options.officeReportWorker,
+      officeMailApproval: options.officeMailApproval,
+      officeMailEmlAdapter: options.officeMailEmlAdapter,
+      officeSkillsApproval: options.officeSkillsApproval,
+    };
     if (!sharedCheckpointManager && fs.existsSync(this.checkpointManager.getRecoveryRoot())) {
       this.checkpointManager.ensureRecoveryIgnore();
     }
+  }
+
+  private getOfficeBatch(): OfficeBatchService {
+    if (!this.officeBatch) {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { OfficeBatchService: Service } = require('./a9-office-batch') as typeof import('./a9-office-batch');
+      this.officeBatch = new Service(
+        this.workspaceRoot,
+        this.checkpointManager,
+        value => this.resolvePath(value),
+        this.officeOptions.officeBatchApproval,
+      );
+    }
+    return this.officeBatch;
+  }
+
+  private getOfficeArchive(): OfficeArchiveService {
+    if (!this.officeArchive) {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { OfficeArchiveService: Service } = require('./a9-office-archive') as typeof import('./a9-office-archive');
+      this.officeArchive = new Service(
+        this.workspaceRoot,
+        this.checkpointManager,
+        value => this.resolvePath(value),
+        this.officeOptions.officeArchiveApproval ?? (this.officeOptions.officeBatchApproval as unknown as OfficeArchiveApprovalPort | undefined),
+        this.officeOptions.officeArchiveWorker,
+      );
+    }
+    return this.officeArchive;
+  }
+
+  private getOfficeTemplate(): OfficeTemplateService {
+    if (!this.officeTemplate) {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { OfficeTemplateService: Service } = require('./a9-office-template') as typeof import('./a9-office-template');
+      this.officeTemplate = new Service(
+        this.workspaceRoot,
+        this.checkpointManager,
+        value => this.resolvePath(value),
+        this.officeOptions.officeTemplateApproval ?? (this.officeOptions.officeBatchApproval as unknown as OfficeTemplateApprovalPort | undefined),
+        this.officeOptions.officeTemplateWorker,
+        this.officeOptions.officeTemplateSamples,
+      );
+    }
+    return this.officeTemplate;
+  }
+
+  private getOfficeReport(): OfficeReportService {
+    if (!this.officeReport) {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { OfficeReportService: Service } = require('./a9-office-report') as typeof import('./a9-office-report');
+      this.officeReport = new Service(
+        this.workspaceRoot,
+        this.checkpointManager,
+        value => this.resolvePath(value),
+        this.officeOptions.officeReportApproval ?? (this.officeOptions.officeBatchApproval as unknown as OfficeReportApprovalPort | undefined),
+        this.officeOptions.officeReportWorker,
+      );
+    }
+    return this.officeReport;
+  }
+
+  private getOfficeMail(): OfficeMailService {
+    if (!this.officeMail) {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { OfficeMailService: Service } = require('./a9-office-mail') as typeof import('./a9-office-mail');
+      this.officeMail = new Service(
+        this.workspaceRoot,
+        this.checkpointManager,
+        value => this.resolvePath(value),
+        this.officeOptions.officeMailApproval ?? (this.officeOptions.officeBatchApproval as unknown as OfficeMailApprovalPort | undefined),
+        this.officeOptions.officeMailEmlAdapter,
+      );
+    }
+    return this.officeMail;
+  }
+
+  private getOfficeSkills(): OfficeSkillsService {
+    if (!this.officeSkills) {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { OfficeSkillsService: Service } = require('./a9-office-skills') as typeof import('./a9-office-skills');
+      this.officeSkills = new Service(
+        this.workspaceRoot,
+        this.checkpointManager,
+        value => this.resolvePath(value),
+        this.officeOptions.officeSkillsApproval ?? (this.officeOptions.officeBatchApproval as unknown as OfficeSkillsApprovalPort | undefined),
+      );
+    }
+    return this.officeSkills;
   }
 
   getCheckpointManager(): CheckpointManager {
@@ -413,96 +492,99 @@ export class A9WorkspaceService {
 
   /** A9-70 P1: asynchronous, bounded read-only metadata; no model calls. */
   scanMetadata(targetPath = '', options: OfficeScanOptions = {}): Promise<OfficeMetadataScan> {
-    return this.officeBatch.scan(targetPath, options);
+    return this.getOfficeBatch().scan(targetPath, options);
   }
 
   /** Creates a memory-only immutable preview. This does not confer approval. */
   planOrganize(identity: OfficeBatchIdentity, actions: OfficeOrganizeActionInput[], signal?: AbortSignal): Promise<OfficeOrganizePlan> {
-    return this.officeBatch.plan(identity, actions, signal);
+    return this.getOfficeBatch().plan(identity, actions, signal);
   }
 
   /** Host-only entry. A trusted Core/Policy approval port is required at construction. */
   executeOrganize(options: OfficeBatchExecuteOptions): Promise<OfficeBatchResult> {
-    return this.officeBatch.execute(options);
+    return this.getOfficeBatch().execute(options);
   }
 
   prepareOrganize(options: Omit<OfficeBatchExecuteOptions, 'approvalId'>): ReturnType<OfficeBatchService['prepare']> {
-    return this.officeBatch.prepare(options);
+    return this.getOfficeBatch().prepare(options);
   }
 
   /** A9-70 P2: read-only ZIP32 source manifest & output plan; no writes. */
   planArchive(identity: OfficeBatchIdentity, input: OfficeArchivePlanInput, signal?: AbortSignal): Promise<OfficeArchivePlan> {
-    return this.officeArchive.plan(identity, input, signal);
+    return this.getOfficeArchive().plan(identity, input, signal);
   }
 
   prepareArchive(planId: string, identity: OfficeBatchIdentity, signal?: AbortSignal): Promise<OfficeArchiveApprovalBinding> {
-    return this.officeArchive.prepare(planId, identity, signal);
+    return this.getOfficeArchive().prepare(planId, identity, signal);
   }
 
   executeArchive(options: OfficeArchiveExecuteOptions): Promise<OfficeArchiveResult> {
-    return this.officeArchive.execute(options);
+    return this.getOfficeArchive().execute(options);
   }
 
   /** A9-70 P3: DOCX template inspection, sample rendering, viewer confirmation & batch output. */
   inspectTemplate(templatePath: string, signal?: AbortSignal): Promise<TemplateInspectResult> {
-    return this.officeTemplate.inspect(templatePath, signal);
+    return this.getOfficeTemplate().inspect(templatePath, signal);
   }
 
   planTemplateSample(identity: OfficeBatchIdentity, input: TemplateRenderSampleInput, signal?: AbortSignal): Promise<TemplateSamplePlan> {
-    return this.officeTemplate.planSample(identity, input, signal);
+    return this.getOfficeTemplate().planSample(identity, input, signal);
   }
 
   prepareTemplateSample(planId: string, identity: OfficeBatchIdentity, signal?: AbortSignal): Promise<TemplateApprovalBinding> {
-    return this.officeTemplate.prepareSample(planId, identity, signal);
+    return this.getOfficeTemplate().prepareSample(planId, identity, signal);
   }
 
   executeTemplateSample(options: { planId: string; identity: OfficeBatchIdentity; approvalId: string; signal?: AbortSignal }): Promise<TemplateSampleResult> {
-    return this.officeTemplate.executeSample(options);
+    return this.getOfficeTemplate().executeSample(options);
   }
 
   confirmTemplateSample(input: TemplateSampleConfirmation, signal?: AbortSignal) {
-    return this.officeTemplate.confirmSample(input, signal);
+    return this.getOfficeTemplate().confirmSample(input, signal);
   }
 
-  listTemplateSamples(workspaceId: string, conversationId: string) {
-    return this.officeTemplate.listSamples(workspaceId, conversationId);
+  listTemplateSamples(workspaceId: string, conversationId: string): ReturnType<OfficeTemplateService['listSamples']> {
+    if (!this.officeTemplate && (!this.officeOptions.officeTemplateSamples || this.officeOptions.officeTemplateSamples.size === 0)) {
+      return [];
+    }
+    return this.getOfficeTemplate().listSamples(workspaceId, conversationId);
   }
 
   planTemplateBatch(identity: OfficeBatchIdentity, input: TemplateBatchPlanInput, signal?: AbortSignal): Promise<TemplateBatchPlan> {
-    return this.officeTemplate.planBatch(identity, input, signal);
+    return this.getOfficeTemplate().planBatch(identity, input, signal);
   }
 
   prepareTemplateBatch(planId: string, identity: OfficeBatchIdentity, signal?: AbortSignal): Promise<TemplateApprovalBinding> {
-    return this.officeTemplate.prepareBatch(planId, identity, signal);
+    return this.getOfficeTemplate().prepareBatch(planId, identity, signal);
   }
 
   executeTemplateBatch(options: { planId: string; identity: OfficeBatchIdentity; approvalId: string; signal?: AbortSignal }): Promise<TemplateBatchResult> {
-    return this.officeTemplate.executeBatch(options);
+    return this.getOfficeTemplate().executeBatch(options);
   }
 
   /** A9-70 P4: PPTX structured layouts / template fill and escaped offline HTML dashboard. */
   planPresentation(identity: OfficeBatchIdentity, input: PresentationCreateInput, signal?: AbortSignal): Promise<PresentationPlan> {
-    return this.officeReport.planPresentation(identity, input, signal);
+    return this.getOfficeReport().planPresentation(identity, input, signal);
   }
 
   preparePresentation(planId: string, identity: OfficeBatchIdentity, signal?: AbortSignal): Promise<ReportApprovalBinding> {
-    return this.officeReport.preparePresentation(planId, identity, signal);
+    return this.getOfficeReport().preparePresentation(planId, identity, signal);
   }
 
   executePresentation(options: { planId: string; identity: OfficeBatchIdentity; approvalId: string; signal?: AbortSignal }): Promise<PresentationResult> {
-    return this.officeReport.executePresentation(options);
+    return this.getOfficeReport().executePresentation(options);
   }
 
   planHtmlReport(identity: OfficeBatchIdentity, input: HtmlReportCreateInput, signal?: AbortSignal): Promise<HtmlReportPlan> {
-    return this.officeReport.planHtmlReport(identity, input, signal);
+    return this.getOfficeReport().planHtmlReport(identity, input, signal);
   }
 
   prepareHtmlReport(planId: string, identity: OfficeBatchIdentity, signal?: AbortSignal): Promise<ReportApprovalBinding> {
-    return this.officeReport.prepareHtmlReport(planId, identity, signal);
+    return this.getOfficeReport().prepareHtmlReport(planId, identity, signal);
   }
 
   executeHtmlReport(options: { planId: string; identity: OfficeBatchIdentity; approvalId: string; signal?: AbortSignal }): Promise<HtmlReportResult> {
-    return this.officeReport.executeHtmlReport(options);
+    return this.getOfficeReport().executeHtmlReport(options);
   }
 
   /** A9-70 P5: Read-only MailSourceAdapter (Mock/SURROGATE & EML) + host-approved attachment extraction. */
@@ -510,43 +592,43 @@ export class A9WorkspaceService {
     input: { source: 'mock' | 'eml'; folder?: string; cursor?: string; limit?: number; emlDir?: string; mockPath?: string },
     signal?: AbortSignal,
   ) {
-    return this.officeMail.list(input, signal);
+    return this.getOfficeMail().list(input, signal);
   }
 
   readMailMessage(
     input: { source: 'mock' | 'eml'; messageId: string; emlDir?: string; mockPath?: string },
     signal?: AbortSignal,
   ) {
-    return this.officeMail.read(input, signal);
+    return this.getOfficeMail().read(input, signal);
   }
 
   planMailExtract(identity: OfficeBatchIdentity, input: MailExtractPlanInput, signal?: AbortSignal): Promise<MailExtractPlan> {
-    return this.officeMail.planExtract(identity, input, signal);
+    return this.getOfficeMail().planExtract(identity, input, signal);
   }
 
   prepareMailExtract(planId: string, identity: OfficeBatchIdentity, signal?: AbortSignal): Promise<MailExtractApprovalBinding> {
-    return this.officeMail.prepareExtract(planId, identity, signal);
+    return this.getOfficeMail().prepareExtract(planId, identity, signal);
   }
 
   executeMailExtract(options: { planId: string; identity: OfficeBatchIdentity; approvalId: string; signal?: AbortSignal }): Promise<MailExtractResult> {
-    return this.officeMail.executeExtract(options);
+    return this.getOfficeMail().executeExtract(options);
   }
 
   /** A9-70 P6: Built-in office skill presets installer (refuses overwrite). */
   listBuiltinOfficeSkills() {
-    return this.officeSkills.listBuiltin();
+    return this.getOfficeSkills().listBuiltin();
   }
 
   planInstallOfficeSkills(identity: OfficeBatchIdentity, input: OfficeSkillsInstallInput = {}, signal?: AbortSignal): Promise<OfficeSkillsInstallPlan> {
-    return this.officeSkills.planInstall(identity, input, signal);
+    return this.getOfficeSkills().planInstall(identity, input, signal);
   }
 
   prepareInstallOfficeSkills(planId: string, identity: OfficeBatchIdentity, signal?: AbortSignal): Promise<OfficeSkillsApprovalBinding> {
-    return this.officeSkills.prepareInstall(planId, identity, signal);
+    return this.getOfficeSkills().prepareInstall(planId, identity, signal);
   }
 
   executeInstallOfficeSkills(options: { planId: string; identity: OfficeBatchIdentity; approvalId: string; signal?: AbortSignal }): Promise<OfficeSkillsInstallResult> {
-    return this.officeSkills.executeInstall(options);
+    return this.getOfficeSkills().executeInstall(options);
   }
 
   // -------------------------------------------------------------------------
@@ -1841,6 +1923,8 @@ export class A9WorkspaceService {
     const operations: ExternalFactOperation[] = [];
     const slice = new CooperativeSlice();
 
+    const existingCheckpoint = await this.checkpointManager.loadCheckpointAsync(turnId);
+
     // 新建与修改。
     for (const [rel, fact] of current) {
       await slice.step();
@@ -1891,6 +1975,16 @@ export class A9WorkspaceService {
           operations.push({ kind: 'unrecoverable', change: { path: rel, kind: 'modified', reason: '轮后文件不可读，无法绑定撤销目标身份' } });
           report.unrecoverable.push({ path: rel, kind: 'modified', reason: 'backup_failed' });
           report.changes.push({ path: rel, kind: 'modified', recoverable: false, newHash: fact.sha256 });
+        }
+      } else {
+        const prior = existingCheckpoint?.changes[rel];
+        if (prior && (prior.newKind !== 'file' || (isContentHash(fact.sha256) && prior.newHash !== fact.sha256))) {
+          operations.push({ kind: 'file', path: rel, action: 'modified', options: {
+            originalBlobPath: before.blobPath,
+            originalHash: before.sha256,
+            newHash: isContentHash(fact.sha256) ? fact.sha256 : undefined,
+            ...(!isContentHash(fact.sha256) ? { unrecoverable: true } : {}),
+          } });
         }
       }
     }
@@ -1946,10 +2040,61 @@ export class A9WorkspaceService {
 
     const emptyTreeHash = this.checkpointManager.emptyDirectoryTreeHash();
     const baselineDirectories = baseline.directories ?? {};
+    const persistedFrozenMs = existingCheckpoint?.externalBaseline
+      ? Date.parse(existingCheckpoint.externalBaseline.frozenAt)
+      : Date.parse(baseline.frozenAt);
+    const emittedFilePaths = new Set(
+      operations
+        .filter((op): op is Extract<ExternalFactOperation, { kind: 'file' }> => op.kind === 'file')
+        .map((op) => op.path),
+    );
+    const emittedNestedDirs = new Set<string>();
     // 目录事实最后写入；undo 会先移除轮内新建的深层对象，再恢复目录骨架和文件。
     for (const [rel, before] of Object.entries(baselineDirectories)) {
       await slice.step();
-      if (currentDirectories.has(rel)) continue;
+      if (currentDirectories.has(rel)) {
+        const prior = existingCheckpoint?.changes[rel];
+        if (prior) {
+          const priorMs = Date.parse(prior.timestamp);
+          const baselineEarlier = Number.isFinite(persistedFrozenMs) && Number.isFinite(priorMs) && persistedFrozenMs <= priorMs;
+          const prefix = `${rel}/`;
+          const childChanged = Array.from(emittedFilePaths).some((p) => p.startsWith(prefix))
+            || Array.from(currentDirectories).some((d) => d.startsWith(prefix) && !Object.prototype.hasOwnProperty.call(baselineDirectories, d))
+            || Object.keys(baselineDirectories).some((d) => d.startsWith(prefix) && !currentDirectories.has(d));
+          if (prior.newKind !== 'directory' || childChanged) {
+            if (!baselineEarlier) {
+              for (const [childRel, childFact] of current) {
+                if (childRel.startsWith(prefix) && !emittedFilePaths.has(childRel) && isContentHash(childFact.sha256)) {
+                  operations.push({ kind: 'file', path: childRel, action: 'created', options: { newHash: childFact.sha256 } });
+                  emittedFilePaths.add(childRel);
+                }
+              }
+              for (const childDir of currentDirectories) {
+                if (
+                  childDir.startsWith(prefix)
+                  && Object.prototype.hasOwnProperty.call(baselineDirectories, childDir)
+                  && !existingCheckpoint?.changes[childDir]
+                  && !emittedNestedDirs.has(childDir)
+                ) {
+                  operations.push({ kind: 'directory', path: childDir, action: 'created', options: { emptyTreeHash } });
+                  emittedNestedDirs.add(childDir);
+                }
+              }
+            }
+            operations.push({
+              kind: 'directory',
+              path: rel,
+              action: 'present',
+              options: {
+                originalSnapshotPath: before.snapshotPath,
+                originalTreeHash: before.treeHash,
+                emptyTreeHash,
+              },
+            });
+          }
+        }
+        continue;
+      }
       if (unobserved(rel)) {
         operations.push({ kind: 'unrecoverable', change: { path: rel, kind: 'modified', reason: '轮后无法读取上级目录，目录状态未知，不自动恢复' } });
         report.unrecoverable.push({ path: rel, kind: 'modified', reason: 'collect_unreadable' });

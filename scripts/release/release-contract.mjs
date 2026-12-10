@@ -396,23 +396,57 @@ export function copyRuntimeJavaScript(source, destination) {
   }
 }
 
+const NON_RUNTIME_DEPENDENCY_FILE = /\.(?:d\.[cm]?ts|[cm]?ts|[cm]?js\.map|d\.[cm]?ts\.map)$/i;
+
+function copyRuntimePackageDirectory(source, destination) {
+  const sourceStat = fs.lstatSync(source);
+  if (sourceStat.isSymbolicLink()) throw new Error(`SOURCE_SYMLINK_PROHIBITED:${source}`);
+  if (!sourceStat.isDirectory()) throw new Error(`SOURCE_DIRECTORY_REQUIRED:${source}`);
+  const entries = fs.readdirSync(source, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name, 'en'));
+  let copiedAny = false;
+  for (const entry of entries) {
+    const from = path.join(source, entry.name);
+    const to = path.join(destination, entry.name);
+    if (entry.isSymbolicLink()) throw new Error(`SOURCE_SYMLINK_PROHIBITED:${from}`);
+    if (entry.isDirectory()) {
+      if (copyRuntimePackageDirectory(from, to)) copiedAny = true;
+    } else if (entry.isFile()) {
+      if (NON_RUNTIME_DEPENDENCY_FILE.test(entry.name)) continue;
+      if (!copiedAny) fs.mkdirSync(destination, { recursive: true });
+      fs.copyFileSync(from, to);
+      copiedAny = true;
+    } else {
+      throw new Error(`SOURCE_SPECIAL_FILE_PROHIBITED:${from}`);
+    }
+  }
+  return copiedAny;
+}
+
 export function copyRuntimeDependencies(root, appRoot) {
   const names = ['ajv', 'fast-deep-equal', 'fast-uri', 'json-schema-traverse', 'require-from-string'];
   const primary = names.map((name) => {
     const source = path.join(root, 'src', 'shell', 'node_modules', name);
-    const packageJson = loadJson(path.join(source, 'package.json'));
-    copyDirectory(source, path.join(appRoot, 'node_modules', name));
+    const pkgPath = path.join(source, 'package.json');
+    const sourceStat = fs.lstatSync(source);
+    if (sourceStat.isSymbolicLink()) throw new Error(`SOURCE_SYMLINK_PROHIBITED:${source}`);
+    if (!sourceStat.isDirectory()) throw new Error(`SOURCE_DIRECTORY_REQUIRED:${source}`);
+    const pkgStat = fs.lstatSync(pkgPath);
+    if (pkgStat.isSymbolicLink()) throw new Error(`SOURCE_SYMLINK_PROHIBITED:${pkgPath}`);
+    if (!pkgStat.isFile()) throw new Error(`SOURCE_SPECIAL_FILE_PROHIBITED:${pkgPath}`);
+    const packageJson = loadJson(pkgPath);
+    copyRuntimePackageDirectory(source, path.join(appRoot, 'node_modules', name));
     return {
       name,
       version: packageJson.version,
       license: packageJson.license || 'UNKNOWN',
-      package_json_sha256: sha256File(path.join(source, 'package.json')),
+      package_json_sha256: sha256File(pkgPath),
     };
   });
   return [...primary, ...copyOfficeLiteRuntime(root, appRoot, copyDirectory)];
 }
 
 export function verifyPackagedJavaScript(appRoot) {
+  const realAppRoot = fs.realpathSync(appRoot);
   const requireFromApp = createRequire(path.join(appRoot, 'package.json'));
   for (const entry of [
     './dist/ipc/schema.js',
@@ -423,7 +457,29 @@ export function verifyPackagedJavaScript(appRoot) {
     './workspace/dist/index.js',
   ]) {
     try {
-      requireFromApp(entry);
+      const loaded = requireFromApp(entry);
+      if (entry === './dist/ipc/schema.js') {
+        const ajvEntry = fs.realpathSync(requireFromApp.resolve('ajv'));
+        const relAjv = path.relative(realAppRoot, ajvEntry);
+        if (relAjv.startsWith('..') || path.isAbsolute(relAjv)) {
+          throw new Error(`AJV_OUTSIDE_APP_ROOT:${ajvEntry}`);
+        }
+        const validator = new loaded.SchemaValidator();
+        const base = {
+          protocolVersion: '1.0.0',
+          id: 'pkg-verify-1',
+          type: 'session.create',
+          direction: 'renderer_to_core',
+          sessionId: 'pkg-verify-session',
+          timestamp: '2026-01-01T00:00:00.000Z',
+          payload: { workspacePath: 'C:\\workspace' },
+        };
+        const validResult = validator.validateMessage(base);
+        const invalidResult = validator.validateMessage({ ...base, payload: { workspacePath: 123 } });
+        if (!validResult.valid || invalidResult.valid) {
+          throw new Error('PACKAGED_SCHEMA_VALIDATION_MISMATCH');
+        }
+      }
     } catch (error) {
       throw new Error(`PACKAGED_MODULE_LOAD_FAILED:${entry}:${error && error.message ? error.message : String(error)}`);
     }

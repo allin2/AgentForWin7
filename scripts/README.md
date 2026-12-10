@@ -36,14 +36,15 @@ node scripts/audit_tool_tokens.mjs [--json] [--baseline <旧报告.json>] [--max
 node scripts/test_audit_tool_tokens.mjs
 ```
 
-`verify:release` 执行当前发布规则检查。按 A9-43 D4，11 项历史回放在缺归档时记为 `NOT_PERFORMED`。
+`verify:release` 执行当前发布规则检查。单独运行前，用 `npm run build` 生成当前源码的 `dist`，并确认根目录的 better-sqlite3 可在开发机 Node 中加载。
+按 A9-43 D4，11 项历史回放在缺归档时记为 `NOT_PERFORMED`。
 恢复归档后设置 `A9_WIN10_ARCHIVE_ROOT` 为绝对路径；回放入口按原尺寸与 SHA-256 核验文件。
 两项旧 RC 包检查在包缺失时记为 `NOT_PERFORMED`；三项 Windows PowerShell 检查在非 Windows 开发机记同一状态。
 总入口只允许准确用例名及原因匹配的上述未执行项。未知跳过、重复跳过、原因变化、TODO 或计数矛盾均失败。
 汇总保留真实 `pass`、`skipped` 计数及逐项 `not_performed` 明细。开发机入口 PASS 不代表这些未执行项通过，也不代表 Win7 验收。
 
-`test:local` 复用 verify_integration，不添加安装、传输、浏览器或正式冻结。
-Electron Node 兼容门禁使用仓库锁定的 Electron 二进制。集成入口校验运行时身份。
+`test:local` 复用 verify_integration。入口退出时清理本轮临时夹具，失败诊断通过标准输出和退出码回收。Jest 转换缓存保存在本轮目录之外。
+Electron Node 兼容门禁校验 Electron 22.3.27、Node 16.17.1 与模块 ABI 110。
 State 和 Shell 原生 SQLite 测试按文件或模块记录 `NOT_PERFORMED`。详见 ADR-0381。
 模块清单、`dist` 依赖与构建顺序只在 `scripts/lib/module_graph.mjs` 维护。每次 build/test 前的 design-guards 静态扫描兄弟模块引用。
 扫描覆盖 tsc 在 `src/**` 下编译的全部后缀（`.ts`/`.tsx`/`.mts`/`.cts` 及 `.d.*`）和 `.js`/`.jsx`/`.cjs`/`.mjs`。
@@ -60,7 +61,7 @@ State 和 Shell 原生 SQLite 测试按文件或模块记录 `NOT_PERFORMED`。�
 默认 CI 的 docs job 先执行 `npm ci --prefix src/runner --ignore-scripts`，再通过 `npm run verify:tools` 执行守卫反例测试。以下不在扫描范围内：运行期拼接的路径、百分号编码的 ESM 说明符与目标、`package.json` 的 `imports`（`#` 前缀）、Node 20.17.0 拒绝的旧式 `./目录/` 文件夹映射、`tsconfig.json` 的 `extends`、经 `paths`/`baseUrl` 映射的非工作区名称。
 每次从源码构建所选消费者的依赖闭包；拒绝未知模块、缺失测试文件和编译失败，Jest 无测试仍非零退出。
 每步输出真实命令、退出码和耗时；`[verify-timing]` 区分构建与测试。无需为小改动运行全部模块。
-现有各包 `lint` 为 `tsc --noEmit`，构建已执行同类类型检查，因此不重复编译；Shell lint 还检查 JS 入口，保留。
+日常入口在构建已覆盖同一检查时跳过独立 `lint`。Shell 构建先检查产品 JavaScript 语法，再执行一次 TypeScript 类型检查和编译。直接运行包内 `npm run lint` 仍执行两项检查。自定义 lint、lint 生命周期脚本和未知构建命令保留独立 lint。
 
 日常集合移出两项，运行时打印 `NOT_PERFORMED`（ADR-0290、ADR-0291）：
 

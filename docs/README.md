@@ -1,8 +1,17 @@
 # 项目文档入口
 
-本目录按“规则、决策、任务、当前状态、证据、历史资料”分层。文档只在所属层维护事实，其他页面通过链接引用。
+## 从这里开始
 
-## 阅读顺序
+| 要找什么 | 阅读入口 |
+|---|---|
+| 试用、配置模型和了解产品能力 | [项目介绍与快速开始](../README.md#下载与运行) |
+| 了解权限模式、附件与本地预览 | [权限与安全](../README.md#权限与安全)、[A9-83 任务书](tasks/A9_83_COMPOSER_ATTACHMENTS_AND_FULL_AUTO.md) |
+| 查询已发布预览、开发机与 Win7 验证、正式门 A/B | [当前状态](STATUS.md)、[版本与验证](../README.md#版本与验证) |
+| 按改动范围构建或验证 | [开发入口](../README.md#开发)、[脚本说明](../scripts/README.md) |
+
+近期功能记录包括 [A9-78 本地办公](tasks/A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md)、[A9-80 桌面品牌化](tasks/A9_80_APP_ICON_AND_PE_BRANDING.md)、[A9-82 工作台](tasks/A9_82_WORKBENCH_UIUX_FUSION.md)和 [A9-83 附件与权限](tasks/A9_83_COMPOSER_ATTACHMENTS_AND_FULL_AUTO.md)。[A9-79 办公探针](tasks/A9_79_WPS_AND_INTRANET_MAIL_BATCH2.md)与 [A9-81 知识检索草稿](tasks/A9_81_KNOWLEDGE_MANAGEMENT_RAG.md)记录后续研究与设计。
+
+## 开发与治理阅读顺序
 
 1. [../AGENTS.md](../AGENTS.md)：最高项目约束与实现授权规则。
 2. [WIN7_CONSTRAINTS.md](WIN7_CONSTRAINTS.md)：Win7 平台红线、Runtime Profile 与依赖登记。
@@ -41,6 +50,8 @@
 | 历史记录 | `plans/`、`reports/`、`status/`、`prds/archive/`、`STATUS_LOG.md`、`tasks/` 已关闭与历史分区 | 时间点快照与过程材料；被决策记录、检查脚本和打包合同引用，保留在原路径 |
 
 2026-11-03 起，仓库当前树移出了 Python 原型、旧 Spike 离线输入和两份原生工件校验文件；取回方式见[根 README](../README.md#已移出的历史文件)。
+
+[A8 工作台历史演示](WIN7_CODING_AGENT_USER_GUIDE.html)保留 v0.2.0 的模拟交互。当前试用步骤见[快速开始](../README.md#下载与运行)。
 
 WIN7-28 修复证据的用途、目录位置与检索方式见[本机历史修复证据索引](acceptance/EVIDENCE_ARCHIVE_RETRIEVAL.md#本机历史修复证据索引)。
 

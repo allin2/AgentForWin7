@@ -4,18 +4,37 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
-const { ReplayModelAdapter } = require('./replay');
-const { createGatewayRuntimeModel, getSystemPromptContract } = require('./gateway-runtime');
 const { resolveProductSibling } = require('./a9-package-runtime');
 
+let replayModuleCache = null;
+function getReplayModule() {
+  if (!replayModuleCache) replayModuleCache = require('./replay'); // eslint-disable-line global-require
+  return replayModuleCache;
+}
+let gatewayRuntimeModuleCache = null;
+function getGatewayRuntimeModule() {
+  if (!gatewayRuntimeModuleCache) gatewayRuntimeModuleCache = require('./gateway-runtime'); // eslint-disable-line global-require
+  return gatewayRuntimeModuleCache;
+}
+
 function loadModules() {
-  return {
-    core: requireModule('core/dist'),
-    gateway: requireModule('gateway/dist'),
-    state: requireModule('state/dist'),
-    workspace: requireModule('workspace/dist'),
-    runner: requireModule('runner/dist'),
-  };
+  const cache = {};
+  const lazy = (key, relativeName) => ({
+    enumerable: true,
+    get() {
+      if (!Object.prototype.hasOwnProperty.call(cache, key)) {
+        cache[key] = requireModule(relativeName);
+      }
+      return cache[key];
+    },
+  });
+  return Object.defineProperties({}, {
+    core: lazy('core', 'core/dist'),
+    gateway: lazy('gateway', 'gateway/dist'),
+    state: lazy('state', 'state/dist'),
+    workspace: lazy('workspace', 'workspace/dist'),
+    runner: lazy('runner', 'runner/dist'),
+  });
 }
 
 function requireModule(relativeName) {
@@ -27,20 +46,37 @@ function requireModule(relativeName) {
 function createDesktopHost(options) {
   const config = options || {};
   const modules = config.modules || loadModules();
-  const core = modules.core;
-  const state = modules.state;
-  const workspace = modules.workspace;
-  const gateway = modules.gateway;
-  const runnerExecutor = config.runner || new modules.runner.UnavailableRunner();
+  const getState = () => modules.state;
+  const getCore = () => modules.core;
+  const getWorkspace = () => modules.workspace;
+  const getGateway = () => modules.gateway;
+  let runnerExecutor = config.runner || null;
+  const getRunnerExecutor = () => {
+    if (!runnerExecutor) runnerExecutor = new modules.runner.UnavailableRunner();
+    return runnerExecutor;
+  };
   const maxSessions = config.maxSessions || 16;
   const maxEvents = config.maxEvents || 10_000;
   const credentialVault = config.credentialVault || null;
-  const ledger = config.ledger || new state.InMemoryEventLedger(maxEvents);
-  const eventStream = new state.EventStream();
+  const InMemoryEventLedgerClass = config.modules
+    ? modules.state.InMemoryEventLedger
+    : requireModule('state/dist/event-protocol.js').InMemoryEventLedger;
+  const EventStreamClass = config.modules
+    ? modules.state.EventStream
+    : requireModule('state/dist/event-stream.js').EventStream;
+  const ledger = config.ledger || new InMemoryEventLedgerClass(maxEvents);
+  const eventStream = new EventStreamClass();
   const eventSubscription = eventStream.subscribe(config.maxPendingEvents || 1_024);
-  const broker = new core.CapabilityBroker();
+  let broker = null;
+  const getBroker = () => {
+    if (!broker) broker = new (getCore()).CapabilityBroker();
+    return broker;
+  };
   const sessions = new Map();
-  const sessionCatalog = config.sessionCatalog || new state.A8SessionCatalog({
+  const A8SessionCatalogClass = config.modules
+    ? modules.state.A8SessionCatalog
+    : requireModule('state/dist/a8-session-catalog.js').A8SessionCatalog;
+  const sessionCatalog = config.sessionCatalog || new A8SessionCatalogClass({
     idFactory: config.idFactory || (() => crypto.randomUUID()),
     clock: config.clock,
   });
@@ -155,11 +191,12 @@ function createDesktopHost(options) {
   }
 
   function restorePersistedReview(task, session, reviewId) {
-    if (typeof sessionCatalog.getReview !== 'function' || typeof sessionCatalog.getReviewFiles !== 'function' ||
-        !workspace.ReviewStagingSession || typeof workspace.ReviewStagingSession.restore !== 'function') return null;
+    if (typeof sessionCatalog.getReview !== 'function' || typeof sessionCatalog.getReviewFiles !== 'function') return null;
     const persisted = sessionCatalog.getReview(reviewId);
     const files = sessionCatalog.getReviewFiles(reviewId);
     if (!persisted || files.length === 0) return null;
+    const workspace = getWorkspace();
+    if (!workspace.ReviewStagingSession || typeof workspace.ReviewStagingSession.restore !== 'function') return null;
     const payload = persisted.payload && typeof persisted.payload === 'object' ? persisted.payload : {};
     const restoredReview = {
       schemaVersion: 1,
@@ -401,7 +438,7 @@ function createDesktopHost(options) {
 
   function listWorkspace(input) {
     const session = requireSession(input && input.sessionId, true);
-    return workspace.createReadonlyWorkspacePort(session.workspacePath).listDirectory({
+    return getWorkspace().createReadonlyWorkspacePort(session.workspacePath).listDirectory({
       path: input && input.path ? input.path : '',
       maxEntries: 300,
       maxOutputBytes: 64 * 1024,
@@ -410,7 +447,7 @@ function createDesktopHost(options) {
 
   function readWorkspaceFile(input) {
     const session = requireSession(input && input.sessionId, true);
-    return workspace.createReadonlyWorkspacePort(session.workspacePath).readText({
+    return getWorkspace().createReadonlyWorkspacePort(session.workspacePath).readText({
       path: input && input.path,
       encoding: input && input.encoding,
       startLine: input && input.startLine,
@@ -429,7 +466,7 @@ function createDesktopHost(options) {
     const preparedContext = prepareContextRefs(
       input && input.context && input.context.refs,
       session,
-      workspace,
+      getWorkspace,
     );
     const identity = sessionCatalog.beginTurn(session.sessionId);
     const task = {
@@ -487,7 +524,7 @@ function createDesktopHost(options) {
     if (task.review) throw productError('REVIEW_ALREADY_EXISTS', '当前任务已经存在 Review 准备区', '先处理当前 Review 或重新提交任务。');
     const proposals = normalizeReviewProposals(input && input.proposals);
     const reviewDirectory = config.reviewDirectory || path.join(os.tmpdir(), 'win7-coding-agent-a8-reviews');
-    const review = new workspace.ReviewStagingSession({
+    const review = new (getWorkspace()).ReviewStagingSession({
       workspaceRoot: session.workspacePath,
       workspaceId: session.workspaceId,
       sessionId: session.sessionId,
@@ -633,7 +670,7 @@ function createDesktopHost(options) {
     };
     emitTaskEvent(task, 'runner.started', { profileId: request.command, cwd: request.config.workDir });
     try {
-      task.result = await runnerExecutor.execute(request);
+      task.result = await getRunnerExecutor().execute(request);
       if (task.result.stdout && task.result.stdout.text) emitTaskEvent(task, 'runner.stdout', {
         text: task.result.stdout.text, bytes: task.result.stdout.bytesRead,
       });
@@ -744,6 +781,7 @@ function createDesktopHost(options) {
       gatewaySettings = { mode: 'replay' };
       return getSettings();
     }
+    const gateway = getGateway();
     if (mode === 'deepseek') {
       gateway.validateDeepSeekBaseUrl(values.gatewayUrl);
       gateway.validateDeepSeekModel(values.model);
@@ -831,6 +869,7 @@ function createDesktopHost(options) {
   }
 
   async function runTask(task, session, resumeOptions) {
+    const core = getCore();
     const runtime = createRuntime(session.workspacePath, task);
     const protocol = new core.AgentRuntimeProtocol(
       { run: (request) => runtime.run(request) },
@@ -931,7 +970,8 @@ function createDesktopHost(options) {
       planHash: plan.planHash, sessionId: task.sessionId, subject: 'desktop-user',
       previewSha256: plan.previewSha256, baselineSha256: plan.baseSha256,
     });
-    const token = broker.issueToken(task.sessionId, ['workspace_write'], 5 * 60 * 1000, core.bindCapabilityToToolCall({
+    const core = getCore();
+    const token = getBroker().issueToken(task.sessionId, ['workspace_write'], 5 * 60 * 1000, core.bindCapabilityToToolCall({
       ...call,
       approvalContext: { previewSha256: plan.previewSha256, baselineSha256: plan.baseSha256, planId: plan.planId, planHash: plan.planHash },
     }));
@@ -1051,6 +1091,9 @@ function createDesktopHost(options) {
   }
 
   function createRuntime(workspaceRoot, task) {
+    const core = getCore();
+    const workspace = getWorkspace();
+    const broker = getBroker();
     const writeMode = task.scenario === 'edit' || task.scenario === 'undo';
     const reviewMode = isReviewCapableScenario(task.scenario);
     const registry = new core.ToolRegistry();
@@ -1127,7 +1170,7 @@ function createDesktopHost(options) {
     };
     const runtime = new core.AgentRuntime({
       model: gatewaySettings.mode !== 'replay'
-        ? createGatewayRuntimeModel(core, gateway, gatewayProvider, {
+        ? getGatewayRuntimeModule().createGatewayRuntimeModel(core, getGateway(), gatewayProvider, {
           model: gatewaySettings.model,
           getSensitiveValues: knownCredentialValues,
           onChunk: ({ requestId, chunk }) => recordGatewayDelta(task, {
@@ -1137,7 +1180,7 @@ function createDesktopHost(options) {
             requestId, index, chunk: '', isFinal: true, finishReason,
           }),
         })
-        : new ReplayModelAdapter(core, task.scenario, {
+        : new (getReplayModule().ReplayModelAdapter)(core, task.scenario, {
           writeIntent: task.writeIntent,
           reviewProposals: task.reviewProposals,
         }),
@@ -1204,8 +1247,8 @@ function createDesktopHost(options) {
         },
       },
       verificationGate: new core.VerificationGate(),
-      events: new state.RuntimeEventLedgerSink(ledger, eventStream),
-      messageProjector: new state.RuntimeMessageProjection(ledger),
+      events: new (getState()).RuntimeEventLedgerSink(ledger, eventStream),
+      messageProjector: new (getState()).RuntimeMessageProjection(ledger),
       modelRetry: { maxAttempts: 1, baseDelayMs: 0 },
       loopDetectorThreshold: 3,
     });
@@ -1532,7 +1575,7 @@ function createDesktopHost(options) {
       stateRuntimeProfile: config.stateRuntimeProfile || null,
       persistenceRecovery: config.recoveryReport || null,
       persistedTaskCount: typeof sessionCatalog.listTasks === 'function' ? sessionCatalog.listTasks().length : null,
-      systemPrompt: getSystemPromptContract(),
+      systemPrompt: getGatewayRuntimeModule().getSystemPromptContract(),
       selectedWorkspace,
       sessionCount: Array.from(sessions.values()).filter((session) => session.status === 'ACTIVE').length,
       activeTask: activeTask ? { taskId: activeTask.taskId, sessionId: activeTask.sessionId, status: activeTask.status } : null,
@@ -1624,6 +1667,7 @@ function createDesktopHost(options) {
   }
 
   function createWriteContext(workspaceRoot) {
+    const workspace = getWorkspace();
     const recoveryDirectory = config.recoveryDirectory || path.join(os.tmpdir(), 'win7-coding-agent-a2-recovery');
     return {
       preparer: new workspace.TrustedWritePreparer(),
@@ -1685,12 +1729,12 @@ function validateWin7PathShape(candidatePath, platform) {
   return { normalized };
 }
 
-function prepareContextRefs(rawRefs, session, workspace) {
+function prepareContextRefs(rawRefs, session, getWorkspace) {
   if (rawRefs === undefined) return { refs: [], items: [] };
   if (!Array.isArray(rawRefs) || rawRefs.length > 24) {
     throw productError('CONTEXT_LIMIT_EXCEEDED', '单轮上下文引用不能超过 24 项', '移除不必要的文件、目录或文本附件。');
   }
-  const port = workspace.createReadonlyWorkspacePort(session.workspacePath);
+  const port = (typeof getWorkspace === 'function' ? getWorkspace() : getWorkspace).createReadonlyWorkspacePort(session.workspacePath);
   const refs = [];
   const items = [];
   let totalBytes = 0;

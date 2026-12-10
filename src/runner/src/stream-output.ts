@@ -83,7 +83,7 @@ export class SafeOutputStream {
   private readonly prefixLimit: number;
   private readonly normalizedSecrets: readonly string[];
   warning?: ShellOutputChunk['warning'];
-  constructor(encoding: StreamDecodeEncoding, private readonly secrets: readonly string[], private readonly redact: (s: string) => string) {
+  constructor(encoding: StreamDecodeEncoding, secrets: readonly string[], private readonly redact: (s: string) => string) {
     this.auto = encoding === 'auto';
     if (!this.auto) this.decoder = new TextDecoder(encoding === 'cp936' ? 'gbk' : encoding, { fatal: true });
     this.normalizedSecrets = secrets.map((s) => s.replace(/%[0-9a-f]{1,2}/gi, (p) => p.toUpperCase()));

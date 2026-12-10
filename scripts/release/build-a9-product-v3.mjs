@@ -29,9 +29,10 @@ import { verifyV26ReturnReview } from './a9-v26-return-evidence.mjs';
 import { applyHelperRecoveryToSbom, loadRecoveredHelper, validateRunnerInputSelection, verifyHelperRecoveryManifest } from './a9-helper-recovery.mjs';
 import { candidateIdentity, createCandidateContract, renderCandidateSuiteFile } from './a9-candidate-suite.mjs';
 import {
-  isOfficeDeveloperLock, officeDeveloperLockId, officePdfDeveloperLockId, officePdfR2DeveloperLockId, stageOfficeDeveloperInputs,
+  isOfficeDeveloperLock, officeDeveloperLockId, officePdfDeveloperLockId, officePdfR2DeveloperLockId, a980IconDeveloperLockId, stageOfficeDeveloperInputs,
   validateOfficePdfPin, validateOfficePdfRunner, verifyOfficeDeveloperInputs, verifyOfficeZipBindings,
 } from './a9-78-office-package.mjs';
+import { patchExecutableResources, verifyPatchedExecutable } from './pe-resource-patcher.mjs';
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, '..', '..');
@@ -70,6 +71,13 @@ const RELEASE_PROFILES = {
     releaseId: 'WIN7-CODING-AGENT-A9-78-DEV', version: '0.3.0-a9.78.dev.3',
     taskBook: 'docs/tasks/A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md',
     lockFile: 'a9-78-pdf-r2-dev-input-lock.json', kitFile: 'A9_78_DEVELOPER_CHECK.json',
+  },
+  [a980IconDeveloperLockId]: {
+    task: 'A9-80', developmentOnly: true, officePdf: true, officePdfCandidateSource: true,
+    brandExecutable: 'Win7CodingAgent.exe',
+    releaseId: 'WIN7-CODING-AGENT-A9-80-DEV', version: '0.3.0-a9.80.dev.1',
+    taskBook: 'docs/tasks/A9_80_APP_ICON_AND_PE_BRANDING.md',
+    lockFile: 'a9-80-dev-input-lock.json', kitFile: 'A9_80_DEVELOPER_CHECK.json',
   },
   'A9-ALPHA10-INPUTS-D013-V26-MANAGED': {
     task: 'A9-73', candidate: 'WIN7-64', candidateTentative: true, batch2: true,
@@ -392,18 +400,41 @@ function manifestStatus(profile) {
 // 协议 v3 流式 helper 的包：A9-30/31/32 开发包与正式 batch2 候选。
 function usesStreamingProtocol(profile) { return Boolean(profile.developmentOnly || profile.batch2); }
 // 新 Profile 在描述符与 manifest 中写入锁身份，运行时据此区分开发包与正式 batch2；旧 Profile 的字节不变。
-function stampsLockIdentity(profile) { return ['A9-32', 'A9-59', 'A9-78'].includes(profile.task) || Boolean(profile.batch2); }
+function stampsLockIdentity(profile) { return ['A9-32', 'A9-59', 'A9-78', 'A9-80'].includes(profile.task) || Boolean(profile.batch2); }
 function developerCases(profile) {
-  if (profile.task === 'A9-78') return ['PACKAGED-OFFICE-INPUTS', 'RUN-PYTHON', 'BUSYBOX', 'XLS-EXTRACTION', 'EXCEL-RECONCILIATION',
-    ...(profile.officePdf ? ['PDF-EXTRACTION', 'PDF-DIFF', 'PDF-SEARCH', 'PDF-SCANNED-REJECTION'] : [])];
+  if (profile.task === 'A9-78' || profile.task === 'A9-80') return ['PACKAGED-OFFICE-INPUTS', 'RUN-PYTHON', 'BUSYBOX', 'XLS-EXTRACTION', 'EXCEL-RECONCILIATION',
+    ...(profile.officePdf ? ['PDF-EXTRACTION', 'PDF-DIFF', 'PDF-SEARCH', 'PDF-SCANNED-REJECTION'] : []),
+    ...(profile.task === 'A9-80' ? ['WIN32-APP-ICON', 'PE-VERSION-BRANDING', 'TRAY-AND-RENDERER-ICON'] : [])];
   if (profile.task === 'A9-59') return ['HISTORY-PAGING', 'DELIVERY-METADATA', 'CHAT-ENTRY', 'BROWSE-ISOLATION', 'RESTART-NO-REPLAY'];
   return profile.task === 'A9-32' ? ['CONT-01', 'CONT-02', 'CONT-03'] : ['S01', 'S02', 'S03', 'S04', 'S05', 'S06'];
 }
 function helperDeliveryNote(profile) {
-  if (profile.task === 'A9-78') return 'D-013 protocol v3 with pinned portable Python and BusyBox; Job Object provides process-tree cleanup';
+  if (profile.task === 'A9-78' || profile.task === 'A9-80') return 'D-013 protocol v3 with pinned portable Python and BusyBox; Job Object provides process-tree cleanup';
   return profile.task === 'A9-30'
     ? 'v26 protocol v3 current-user streaming; Job containment is not a security sandbox'
     : 'v26 managed revision protocol v3 output and explicit Job ownership release; not a security sandbox';
+}
+function resolveBrandedExecutableName(options, lock, profile) {
+  if (!profile.brandExecutable) {
+    if (options.brandExecutable !== undefined) {
+      throw new Error(`A9_BRAND_EXECUTABLE_PROFILE_FORBIDDEN:${profile.task}`);
+    }
+    return null;
+  }
+  const locked = profile.brandExecutable;
+  if (lock.branding?.executable !== locked) {
+    throw new Error(`A9_BRAND_EXECUTABLE_LOCK_MISMATCH:${lock.branding?.executable || 'unset'}!=${locked}`);
+  }
+  if (options.brandExecutable === false) {
+    throw new Error(`A9_BRAND_EXECUTABLE_REQUIRED_BY_LOCK:${locked}`);
+  }
+  if (typeof options.brandExecutable === 'string' && options.brandExecutable !== locked) {
+    throw new Error(`A9_BRAND_EXECUTABLE_LOCK_MISMATCH:${options.brandExecutable}!=${locked}`);
+  }
+  if (!/^[A-Za-z0-9._-]+\.exe$/i.test(locked) || locked.includes('/') || locked.includes('\\')) {
+    throw new Error(`A9_BRAND_EXECUTABLE_INVALID:${locked}`);
+  }
+  return locked;
 }
 
 const A915_CANDIDATES = new Set(['WIN7-23', 'WIN7-24', 'WIN7-25', 'WIN7-26', 'WIN7-27', 'WIN7-28', 'WIN7-29', 'WIN7-30', 'WIN7-31', 'WIN7-32', 'WIN7-33', 'WIN7-34', 'WIN7-35', 'WIN7-36', 'WIN7-37', 'WIN7-38', 'WIN7-39', 'WIN7-40', 'WIN7-41', 'WIN7-42']);
@@ -665,6 +696,7 @@ export function buildA9ProductCandidate(options) {
   const lockPath = path.resolve(options.lockPath);
   const lock = loadJson(lockPath);
   const profile = validateA9Lock(lock);
+  const brandedExecutable = resolveBrandedExecutableName(options, lock, profile);
   const officeDeveloper = isOfficeDeveloperLock(lock.lock_id);
   validateRunnerInputSelection(options, profile);
   if (officeDeveloper && (!options.officeArtifacts || options.runnerProductZip)) throw new Error('A9_78_OFFICE_INPUTS_REQUIRED');
@@ -718,6 +750,54 @@ export function buildA9ProductCandidate(options) {
   try {
     const runtimeDistributions = buildRuntimeDistributions(root, runtimeBuildRoot);
     extractZip(electronZip, stage);
+    let brandingRecord = null;
+    if (brandedExecutable) {
+      const icoPath = path.join(root, 'src', 'shell', 'product', 'assets', 'app-icon.ico');
+      const svgPath = path.join(root, 'src', 'shell', 'product', 'renderer', 'app-icon.svg');
+      if (!fs.existsSync(icoPath)) throw new Error('A9_BRAND_ICON_ASSET_MISSING');
+      if (!fs.existsSync(svgPath)) throw new Error('A9_BRAND_SVG_ASSET_MISSING');
+      const icoBytes = fs.readFileSync(icoPath);
+      const svgBytes = fs.readFileSync(svgPath);
+      assertHash('A9_BRAND_ICON_ASSET', sha256Bytes(icoBytes), lock.branding.icon_asset_sha256);
+      assertHash('A9_BRAND_SVG_ASSET', sha256Bytes(svgBytes), lock.branding.renderer_icon_asset_sha256);
+      const upstreamExePath = path.join(stage, lock.inputs.electron_zip.required_entry);
+      const upstreamBytes = fs.readFileSync(upstreamExePath);
+      const productDisplayName = lock.branding?.product_name || 'Win7 Coding Agent';
+      const internalName = path.basename(brandedExecutable, '.exe');
+      const versionStrings = {
+        productName: productDisplayName,
+        fileDescription: productDisplayName,
+        companyName: 'Win7 Coding Agent',
+        internalName,
+        originalFilename: brandedExecutable,
+        fileVersion: lock.version,
+        productVersion: lock.version,
+      };
+      const patched = patchExecutableResources(upstreamBytes, { icoBytes, versionInfo: versionStrings });
+      const verifiedPe = verifyPatchedExecutable(patched.bytes, {
+        icoBytes,
+        manifestSha256: lock.branding.manifest_sha256,
+        versionInfo: versionStrings,
+        originalPeBytes: upstreamBytes,
+      });
+      assertHash('A9_BRAND_EXECUTABLE_LOCK', verifiedPe.sha256, lock.branding.executable_sha256);
+      assertHash('A9_BRAND_MANIFEST_LOCK', verifiedPe.manifestSha256, lock.branding.manifest_sha256);
+      const brandedExePath = path.join(stage, brandedExecutable);
+      if (brandedExePath !== upstreamExePath) fs.rmSync(upstreamExePath, { force: true });
+      fs.writeFileSync(brandedExePath, patched.bytes);
+      brandingRecord = {
+        executable: brandedExecutable,
+        executable_sha256: verifiedPe.sha256,
+        executable_bytes: verifiedPe.bytes,
+        patch_mode: patched.summary.mode,
+        upstream_electron_exe_sha256: lock.inputs.electron_zip.required_entry_sha256,
+        icon_ico_sha256: sha256Bytes(icoBytes),
+        icon_svg_sha256: sha256Bytes(svgBytes),
+        icon_frames: verifiedPe.frameSizes,
+        manifest_sha256: verifiedPe.manifestSha256,
+        version_info: { ...versionStrings },
+      };
+    }
     const appRoot = path.join(stage, 'resources', 'app');
     const nativeRoot = path.join(stage, 'resources', 'native');
     copyDirectory(path.join(root, 'src', 'shell', 'product'), path.join(appRoot, 'product'));
@@ -816,8 +896,9 @@ export function buildA9ProductCandidate(options) {
       : '') + (profile.officePdf
       ? '\nPDFium and its static third-party notices are in `resources/native/office/pdf/notices`. The adjacent notices manifest binds them to the shipped extractor.\n'
       : ''), 'utf8');
+    const launchExeName = brandingRecord ? brandingRecord.executable : 'electron.exe';
     fs.writeFileSync(path.join(stage, 'INSTALLATION.md'), officeDeveloper
-      ? '# A9-78 developer check package\n\nExtract into a fresh local directory. From that directory, run `electron.exe resources\\app --portable` as a standard user. Keep the package on a local disk. Portable Office uses the bundled Python and BusyBox. On Win7, the Python runtime assumes the required DLL loader updates (KB2533623 or equivalent) and UCRT.\n\nWindows product validation and formal acceptance are NOT_PERFORMED. ' +
+      ? `# ${profile.task} developer check package\n\nExtract into a fresh local directory. From that directory, run \`${launchExeName} resources\\app --portable\` as a standard user. Keep the package on a local disk. Portable Office uses the bundled Python and BusyBox. On Win7, the Python runtime assumes the required DLL loader updates (KB2533623 or equivalent) and UCRT.\n\nWindows product validation and formal acceptance are NOT_PERFORMED. ` +
         (profile.officePdf ? 'Text PDF extraction uses the bundled D-013 and PDFium. Scanned PDFs are unsupported.\n' : 'PDF extraction is not included.\n')
       : profile.developmentOnly
       ? '# ' + profile.task + ' developer check package\n\nOffline Windows x64 / Electron 22 / protocol v3. Extract to a new directory and use an isolated test data root. This package has no formal candidate identity or authority. Win7, Alpha ' + (profile.version ? profile.version.split('alpha.')[1] : '2') + ' and RC are NOT_PERFORMED.\n'
@@ -914,6 +995,7 @@ export function buildA9ProductCandidate(options) {
         approval_registry_commit: lock.inputs.runner_return_zip.approval_registry.commit,
         approval_registry_sha256: lock.inputs.runner_return_zip.approval_registry.sha256,
       } }),
+      ...(brandingRecord ? { branding: brandingRecord } : {}),
       files,
       gates: {
         developer_package_integrity: 'PASS',
@@ -1019,6 +1101,56 @@ export function verifyA9ProductZip(zipPath, lockOrPath) {
   for (const relative of [...commonClosure, ...profileClosure]) {
     if (!byName.has(`${rootPrefix}${relative}`)) throw new Error(`A9_ZIP_CLOSURE_MISSING:${relative}`);
   }
+  if (profile.brandExecutable) {
+    const expectedExe = profile.brandExecutable;
+    if (!manifest.branding || manifest.branding.executable !== expectedExe) {
+      throw new Error(`A9_ZIP_BRANDED_EXECUTABLE_MISMATCH:${manifest.branding?.executable || 'unset'}!=${expectedExe}`);
+    }
+    const exeEntry = byName.get(`${rootPrefix}${expectedExe}`);
+    if (!exeEntry) {
+      throw new Error(`A9_ZIP_BRANDED_EXECUTABLE_MISSING:${expectedExe}`);
+    }
+    if (expectedExe.toLowerCase() !== 'electron.exe' &&
+        entries.some((entry) => entry.name.toLowerCase() === `${rootPrefix}electron.exe`.toLowerCase())) {
+      throw new Error('A9_ZIP_UNBRANDED_ELECTRON_PRESENT');
+    }
+    const icoEntry = byName.get(`${rootPrefix}resources/app/product/assets/app-icon.ico`);
+    const svgEntry = byName.get(`${rootPrefix}resources/app/product/renderer/app-icon.svg`);
+    if (!icoEntry) throw new Error('A9_ZIP_CLOSURE_MISSING:resources/app/product/assets/app-icon.ico');
+    if (!svgEntry) throw new Error('A9_ZIP_CLOSURE_MISSING:resources/app/product/renderer/app-icon.svg');
+    const icoBytes = readZipEntry(icoEntry);
+    const svgBytes = readZipEntry(svgEntry);
+    assertHash('A9_ZIP_BRAND_ICON_ICO', sha256Bytes(icoBytes), lock.branding.icon_asset_sha256);
+    assertHash('A9_ZIP_BRAND_ICON_SVG', sha256Bytes(svgBytes), lock.branding.renderer_icon_asset_sha256);
+    if (manifest.branding.icon_ico_sha256 !== lock.branding.icon_asset_sha256 ||
+        manifest.branding.icon_svg_sha256 !== lock.branding.renderer_icon_asset_sha256 ||
+        manifest.branding.executable_sha256 !== lock.branding.executable_sha256 ||
+        manifest.branding.manifest_sha256 !== lock.branding.manifest_sha256 ||
+        manifest.branding.upstream_electron_exe_sha256 !== lock.inputs.electron_zip.required_entry_sha256) {
+      throw new Error('A9_ZIP_BRANDING_MANIFEST_MISMATCH');
+    }
+    const exeBytes = readZipEntry(exeEntry);
+    const exeSha = sha256Bytes(exeBytes);
+    assertHash('A9_ZIP_BRANDED_EXECUTABLE', exeSha, lock.branding.executable_sha256);
+    if (exeSha === lock.inputs.electron_zip.required_entry_sha256) {
+      throw new Error('A9_ZIP_UNPATCHED_ELECTRON_PRESENT');
+    }
+    verifyPatchedExecutable(exeBytes, {
+      icoBytes,
+      manifestSha256: lock.branding.manifest_sha256,
+      versionInfo: {
+        productName: lock.branding.product_name,
+        fileDescription: lock.branding.product_name,
+        companyName: 'Win7 Coding Agent',
+        internalName: path.basename(expectedExe, '.exe'),
+        originalFilename: expectedExe,
+        fileVersion: lock.version,
+        productVersion: lock.version,
+      },
+    });
+  } else if (manifest.branding !== undefined) {
+    throw new Error('A9_ZIP_UNEXPECTED_BRANDING');
+  }
   if (entries.some((entry) => /(?:^|\/)(?:winpty|node-pty|portable-data)(?:\/|$)/i.test(entry.name))) throw new Error('A9_ZIP_FORBIDDEN_PAYLOAD');
   return { manifest, fileCount: manifest.files.length, zipSha256: sha256File(zipPath) };
 }
@@ -1073,6 +1205,7 @@ function batch2InstallationGuide(lock, profile) {
 }
 
 export function packageApplicationName(profile) {
+  if (profile.task === 'A9-80') return 'win7-coding-agent-a9-80-developer';
   if (profile.task === 'A9-78') return 'win7-coding-agent-a9-78-developer';
   if (profile.task === 'A9-59') return 'win7-coding-agent-a9-alpha8-developer';
   return profile.developmentOnly ? 'win7-coding-agent-a9-alpha2-developer'
@@ -2574,6 +2707,16 @@ function verifyA9Manifest(stage, manifest, lock) {
     path.join(nativeRoot, 'storage', 'node_modules', 'better-sqlite3', 'build', 'Release', 'better_sqlite3.node'),
   ]) if (!fs.existsSync(required)) throw new Error(`A9_PACKAGE_CLOSURE_MISSING:${required}`);
   if (manifest.required_native.electron_abi !== 110 || lock.inputs.storage_return_zip.sqlite !== '3.43.1') throw new Error('A9_NATIVE_PROFILE_INVALID');
+  if (manifest.branding) {
+    const brandedPath = path.join(stage, manifest.branding.executable);
+    if (!fs.existsSync(brandedPath)) throw new Error(`A9_BRAND_EXECUTABLE_MISSING:${manifest.branding.executable}`);
+    if (manifest.branding.executable !== 'electron.exe' && fs.existsSync(path.join(stage, 'electron.exe'))) {
+      throw new Error('A9_UNBRANDED_ELECTRON_STILL_PRESENT');
+    }
+    assertHash('A9_BRAND_EXECUTABLE', sha256File(brandedPath), manifest.branding.executable_sha256);
+    assertHash('A9_BRAND_ICON_ICO', sha256File(path.join(appRoot, 'product', 'assets', 'app-icon.ico')), manifest.branding.icon_ico_sha256);
+    assertHash('A9_BRAND_ICON_SVG', sha256File(path.join(appRoot, 'product', 'renderer', 'app-icon.svg')), manifest.branding.icon_svg_sha256);
+  }
   const actual = createFileManifest(stage, lock.forbidden_payload_patterns).filter((item) => item.path !== 'release-manifest.json');
   if (actual.length !== manifest.files.length || actual.some((item, index) => item.path !== manifest.files[index].path || item.sha256 !== manifest.files[index].sha256 || item.size !== manifest.files[index].size)) {
     throw new Error('A9_MANIFEST_FILE_HASH_MISMATCH');
@@ -2620,6 +2763,16 @@ export function validateA9Lock(lock) {
       : 'D-013-a9-78-office-a9-trusted-shell-current-user';
     if (lock.schema_version !== 1 || lock.release_id !== profile.releaseId || lock.version !== profile.version ||
         lock.provenance?.task !== profile.task || lock.provenance.development_only !== true ||
+        (profile.brandExecutable
+          ? (lock.branding?.executable !== profile.brandExecutable ||
+             lock.branding?.product_name !== 'Win7 Coding Agent' ||
+             lock.branding?.icon_asset !== 'src/shell/product/assets/app-icon.ico' ||
+             lock.branding?.renderer_icon_asset !== 'src/shell/product/renderer/app-icon.svg' ||
+             !/^[a-f0-9]{64}$/.test(lock.branding?.executable_sha256 || '') ||
+             !/^[a-f0-9]{64}$/.test(lock.branding?.manifest_sha256 || '') ||
+             !/^[a-f0-9]{64}$/.test(lock.branding?.icon_asset_sha256 || '') ||
+             !/^[a-f0-9]{64}$/.test(lock.branding?.renderer_icon_asset_sha256 || ''))
+          : 'branding' in lock) ||
         lock.gates?.win10 !== 'PASS_D013_A9_78_RETURN_REVIEWED' || lock.gates.win7 !== 'NOT_PERFORMED' ||
         lock.inputs?.runner_return_zip?.profile !== runnerProfile ||
         lock.inputs.runner_return_zip.protocol_version !== 3 || lock.inputs.storage_return_zip?.electron_abi !== 110 ||
@@ -2820,6 +2973,7 @@ function parseArguments(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const key = argv[index];
     if (key === '--allow-uncommitted') { values.allowUncommitted = true; continue; }
+    if (key === '--no-brand-executable') { values.brandExecutable = false; continue; }
     const value = argv[index + 1];
     if (!key.startsWith('--') || !value || value.startsWith('--')) throw new Error(`A9_ARGUMENT_INVALID:${key}`);
     index += 1;
@@ -2832,6 +2986,7 @@ function parseArguments(argv) {
     else if (key === '--output') values.outputRoot = value;
     else if (key === '--source-commit') values.sourceCommit = value;
     else if (key === '--formal-input-lock') values.lockPath = value;
+    else if (key === '--brand-executable') values.brandExecutable = value;
     else throw new Error(`A9_ARGUMENT_UNKNOWN:${key}`);
   }
   if (!values.electronZip || (!values.runnerZip && !values.runnerProductZip) || !values.storageZip) throw new Error('A9_ARGUMENT_REQUIRED_INPUT_ARCHIVES');

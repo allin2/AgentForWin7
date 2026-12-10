@@ -57,6 +57,8 @@ Win7 端不再被定义为“Python 纯执行 CLI”。它可以包含桌面界�
 
 独立 Node.js 12 可作为 CLI/辅助进程候选，但不是 Electron 嵌入式 Node 的替代要求；精确补丁版本、原生模块 ABI 和 Win7 实机结果由 Spike 决定。ADR-0028（Accepted，附 Win7 Spike 条件）作为 **Electron 首选实施 Profile**（"可交付 Win7"以 SPIKE_01 实机为准，未通过前不表述为"已满足 Win7"）进一步提议：v1 统一为 Electron 22.3.27 单栈，进程边界为 main（仅编排）/ Agent Core（独立 `utilityProcess`，关闭 `runAsNode` fuse、不用 `ELECTRON_RUN_AS_NODE`）/ Renderer（最小权限）；**唯一自研原生组件**为一个 C++ x64 helper（D-013），另有 winpty/node-pty、SQLite 绑定、MinGit 等原生工件按 WIN7_CONSTRAINTS §6 登记；降级各档须另配独立 Core 宿主，淘汰路线见该 ADR。
 
+> 现状订正（ADR-0139）：当前 A9 实际实现将 Agent Core 与 State SQLite 持久化层直接运行在 Electron Main 进程内（见 §11 的 `Desktop Host / Core`），未使用独立 `utilityProcess`。上述 `utilityProcess` 边界保留为 ADR-0028 历史目标设计；将来若把 Core 迁入独立 `utilityProcess`，须另立 ADR 恢复原口径。
+
 ### 2.2 Agent Core
 
 职责：
@@ -143,7 +145,7 @@ Phase 3–7 的授权来源为 ADR-0036、各阶段任务书与整合任务书�
 
 ## 6. 进程、IPC 与数据流
 
-建议的最小进程边界为 Desktop Shell、Agent Core、Runner/Tool Host。Gateway 可以先内嵌于 Core，成熟后独立；后台协调器、插件宿主或多个 Runner 只在任务书证明必要时拆分。
+建议的最小逻辑边界为 Desktop Shell、Agent Core、Runner/Tool Host；在当前 A9 实现中，Agent Core 与状态层运行于 Electron Main 进程内（ADR-0139），未拆分独立 `utilityProcess`。Gateway 可以先内嵌于 Core，成熟后独立；后台协调器、插件宿主或多个 Runner 只在任务书证明必要时拆分。
 
 ```mermaid
 sequenceDiagram
@@ -249,7 +251,7 @@ A9 的权威需求和实现授权分别为
 
 ```mermaid
 flowchart LR
-    UI["Electron Renderer\n对话 / 工具 / Diff"] -->|"Schema IPC"| HOST["Desktop Host / Core"]
+    UI["Electron Renderer\n对话 / 工具 / Diff"] -->|"Schema IPC"| HOST["Electron Main\nDesktop Host / Core + State"]
     HOST --> MODE["Alpha 1 Mode Policy\nFull Access / Read Only"]
     HOST -. "Alpha 2" .-> REVIEW["Review staging\nDeferred by ADR-0096"]
     MODE --> FILE["File Tools\ncheckpoint / atomic / undo"]

@@ -255,6 +255,86 @@ function createA9WorkspaceRegistry(options) {
     return 128_000;
   }
 
+  /**
+   * ADR-0410：完全访问按工作区路径保存（宿主经 config.autoApprove 接入同一设置文件）。默认目录可以改名、
+   * 关联到别处，空出的路径之后可能被新对话重新使用，所以标记要跟着目录走，不能留在旧路径上。
+   */
+  function clearAutoApproveOrFail(workspaceRoot, outcome) {
+    if (!config.autoApprove) return;
+    try { config.autoApprove.set(config.autoApprove.scopeFor(workspaceRoot), false); }
+    catch (error) {
+      throw failure('A9_AUTO_APPROVE_SAVE_FAILED', `${outcome}：无法清除该目录上残留的完全访问（${error && error.code || 'unknown'}）。`);
+    }
+  }
+  function reportAutoApprove(code, step, error) {
+    const entry = { code, detail: `${step}:${String(error && error.code || error && error.message || 'unknown').slice(0, 120)}` };
+    if (typeof config.autoApprove.diagnostic === 'function') config.autoApprove.diagnostic(entry);
+    else process.emitWarning(`${entry.code}: ${entry.detail}`, { code: entry.code });
+  }
+  function readWorkdirIdentity(workspace, allowMissing = false) {
+    function directoryKey(directory) {
+      const stat = fs.lstatSync(directory, { bigint: true, throwIfNoEntry: false });
+      if (!stat) return null;
+      if (!stat.isDirectory() || !stat.ino || canonical(fs.realpathSync(directory)) !== canonical(directory)) {
+        throw failure('A9_WORKDIR_IDENTITY_CHANGED', '目录身份无法确认。');
+      }
+      return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+    }
+    try {
+      const parent = directoryKey(path.dirname(workspace));
+      const directory = directoryKey(workspace);
+      return parent && (directory || allowMissing) ? { parent, directory } : null;
+    } catch (_error) {
+      // 源目录无法确认时仍可用关联恢复路径。失败回滚时不得恢复它的授权。
+      return null;
+    }
+  }
+  function hasWorkdirIdentity(workspace, expected) {
+    if (!expected) return false;
+    const current = readWorkdirIdentity(workspace, expected.directory === null);
+    return current !== null && current.parent === expected.parent && current.directory === expected.directory;
+  }
+  /**
+   * 改名或关联之前，先清除会随旧位置留下的完全访问；清除失败就不改名、不关联。
+   * - 改名：清除新名字上残留的标记和旧路径的标记，改名完成后再把原来的选择写到新路径。
+   * - 关联：离开默认目录时清除它的标记；离开普通工作区时不动，那里的其他对话不受影响。
+   *   同时清除这个对话自己的完全访问；对话自己的权限模式在同一数据库事务里清除（ADR-0411），关联后沿用目标工作区的设置。
+   * 逐项记录已经清除的标记，改名或关联没有完成时由调用方核对后放回。
+   */
+  function clearAutoApproveBeforeMove(operation, info, target, conversationId, cleared) {
+    if (!config.autoApprove) return;
+    const store = config.autoApprove;
+    function clear(scope, kind) {
+      const enabled = store.enabled(scope) === true;
+      store.set(scope, false);
+      if (enabled) cleared.push({ scope, kind });
+    }
+    try {
+      if (operation === 'rename') clear(store.scopeFor(target), 'target');
+      if (operation === 'rename' || info.origin === 'auto') clear(store.scopeFor(info.path), 'workspace');
+      if (operation === 'link') clear(store.conversationScopeFor(conversationId), 'conversation');
+    } catch (error) {
+      const outcome = operation === 'rename' ? '目录没有改名' : '没有关联到新目录';
+      throw failure('A9_AUTO_APPROVE_SAVE_FAILED', `${outcome}：无法清除完全访问（${error && error.code || 'unknown'}）。`);
+    }
+  }
+  /** 仅向身份与绑定仍成立的位置放回完全访问。放回失败时保留请求审批并写诊断。 */
+  function restoreAutoApprove(cleared, canRestore) {
+    for (const { scope, kind } of cleared) {
+      try {
+        if (!canRestore(kind)) throw failure('A9_WORKDIR_IDENTITY_CHANGED', '目录身份或对话绑定无法确认。');
+        config.autoApprove.set(scope, true);
+      }
+      catch (error) { reportAutoApprove('A9_AUTO_APPROVE_RESTORE_FAILED', 'restore', error); }
+    }
+  }
+  /** 改名已经完成：原来开启的完全访问写到新路径。写入失败时新目录停在请求审批，并写诊断。 */
+  function grantRenamedAutoApprove(cleared, target) {
+    if (!cleared.some(item => item.kind === 'workspace')) return;
+    try { config.autoApprove.set(config.autoApprove.scopeFor(target), true); }
+    catch (error) { reportAutoApprove('A9_AUTO_APPROVE_CARRY_FAILED', 'write', error); }
+  }
+
   function startDefaultConversation(prompt, mode) {
     assertExecutionAllowed();
     if (creatingDefault) throw failure('A9_WORKSPACE_SELECTION_BUSY', '正在创建默认目录对话。');
@@ -264,6 +344,8 @@ function createA9WorkspaceRegistry(options) {
       const root = getDefaultRoot();
       const workspace = reserveWorkdir(root, prompt, config.now ? config.now() : new Date(),
         config.normalizeConversationTitle, store.listReservedWorkspacePaths());
+      // 新默认目录对话一律从请求审批开始：同名路径可能留着已改名或已删除对话的完全访问。清除失败就不创建。
+      clearAutoApproveOrFail(workspace, '新对话没有创建');
       const entry = open(workspace, { version: 1, origin: 'auto', createdAt: null });
       if (config.onActivate) config.onActivate(entry.workspaceRoot);
       activeId = entry.workspaceId;
@@ -286,13 +368,17 @@ function createA9WorkspaceRegistry(options) {
     const info = runtime.getWorkdirInfo({ verifyIdentity: operation !== 'link' });
     if (operation === 'rename' && info.origin !== 'auto') throw failure('A9_WORKDIR_NOT_AUTO', '仅默认目录支持重命名。');
     assertWorkdirIdle(entry, scope.conversationId);
+    const sourceIdentity = readWorkdirIdentity(info.path, info.origin === 'auto' && !info.created && !info.createdAt);
     // Block target-bound requests across picker/shutdown awaits.
     closing.add(entry.workspaceId);
     let targetEntry = null;
     let closed = false;
     let renamed = false;
     let committed = false;
+    let identityChanged = false;
     let target;
+    let targetIdentity;
+    const clearedAutoApprove = [];
     try {
       if (operation === 'rename') {
         if (!info.created) throw failure('A9_WORKDIR_NOT_CREATED', '工作目录尚未创建。');
@@ -301,6 +387,7 @@ function createA9WorkspaceRegistry(options) {
           throw failure('A9_WORKDIR_NAME_CONFLICT', '目录名已存在或被预留。');
         }
         target = path.join(path.dirname(info.path), name);
+        targetIdentity = readWorkdirIdentity(target, true);
       } else {
         const chosen = await value();
         if (!chosen) return { ok: false, cancelled: true };
@@ -308,6 +395,7 @@ function createA9WorkspaceRegistry(options) {
         target = identity(chosen).workspaceRoot;
       }
       assertWorkdirIdle(entry, scope.conversationId, target);
+      clearAutoApproveBeforeMove(operation, info, target, scope.conversationId, clearedAutoApprove);
       const next = admit(target, operation === 'rename' ? { origin: 'auto' } : undefined, entry.workspaceId);
       targetEntry = entries.get(next.workspaceId);
       if (targetEntry && targetEntry !== entry) assertWorkdirIdle(targetEntry, activeConversationIdOf(targetEntry.runtime));
@@ -320,8 +408,11 @@ function createA9WorkspaceRegistry(options) {
         entries.delete(targetEntry.workspaceId);
       }
       // Recheck physical identity after closing and before moving any bytes.
-      if (operation === 'rename') verifyWorkdir(getDefaultRoot(), info.path);
       if (operation === 'rename') {
+        verifyWorkdir(getDefaultRoot(), info.path);
+        if (sourceIdentity && !hasWorkdirIdentity(info.path, sourceIdentity)) {
+          throw failure('A9_WORKDIR_IDENTITY_CHANGED', '工作目录在关闭期间身份已变化。');
+        }
         if (pathOccupied(path.dirname(target), path.basename(target), manager().listReservedWorkspacePaths())) {
           throw failure('A9_WORKDIR_NAME_CONFLICT', '目录名在关闭期间已被占用。');
         }
@@ -338,12 +429,29 @@ function createA9WorkspaceRegistry(options) {
         throw error;
       }
       committed = true;
+      if (operation === 'rename') grantRenamedAutoApprove(clearedAutoApprove, target);
       closing.delete(entry.workspaceId);
       const opened = activate(target);
       opened.runtime.activateConversation(scope.conversationId);
       return { ok: true, scope: { workspaceId: opened.workspaceId, conversationId: scope.conversationId }, workdir: opened.runtime.getWorkdirInfo() };
+    } catch (error) {
+      identityChanged = error?.code === 'A9_WORKDIR_IDENTITY_CHANGED';
+      throw error;
     } finally {
       closing.delete(entry.workspaceId);
+      if (!committed) restoreAutoApprove(clearedAutoApprove, (kind) => {
+        if (renamed) return false;
+        if (kind === 'target') {
+          // 目标标记原来属于空出的名字。若名字已被别的工作区占用，不向它恢复标记。
+          return targetIdentity?.directory === null && hasWorkdirIdentity(target, targetIdentity)
+            && !pathOccupied(path.dirname(target), path.basename(target), manager().listReservedWorkspacePaths());
+        }
+        if (identityChanged || !hasWorkdirIdentity(info.path, sourceIdentity)) return false;
+        const store = manager();
+        if (store.getActiveConversationId(canonical(info.path)) !== scope.conversationId) return false;
+        const workdir = store.getConversationMetadata(scope.conversationId).workdir;
+        return workdir?.version === 1 && workdir.origin === info.origin;
+      });
       if (closed && !committed && !renamed) {
         const restored = activate(info.path);
         restored.runtime.activateConversation(scope.conversationId);
@@ -462,6 +570,24 @@ function createA9WorkspaceRegistry(options) {
     return entry.runtime;
   }
 
+  // ADR-0406: the read-only a9.conversation.browse may name any resident workspace, so
+  // a second pane can follow a background conversation without activating it. The
+  // scope must still be that workspace's active conversation; the Runtime then checks
+  // that the browsed target belongs to its canonical workspace. Nothing else uses this.
+  function resolveBrowseScope(scope) {
+    const entry = entries.get(scope && scope.workspaceId);
+    if (entry && entry.workspaceId === activeId) return resolve(scope);
+    if (!entry || closing.has(entry.workspaceId) || closingAll) {
+      throw failure('A9_SCOPE_STALE', '工作区未驻留或正在关闭，请刷新后重试。');
+    }
+    let current;
+    try { current = admit(entry.workspaceRoot); }
+    catch (_error) { throw failure('A9_SCOPE_STALE', '工作区目录身份复核未通过，请刷新后重试。'); }
+    if (current.workspaceId !== entry.workspaceId) throw failure('A9_SCOPE_STALE', '工作区目录身份已变化。');
+    if (activeConversationIdOf(entry.runtime) !== scope.conversationId) throw failure('A9_SCOPE_STALE', '对话目标已变化，请刷新后重试。');
+    return entry.runtime;
+  }
+
   // ADR-0322: inbox timestamps may target any conversation in a resident workspace.
   function resolveInboxScope(scope) {
     const entry = entries.get(scope && scope.workspaceId);
@@ -534,7 +660,7 @@ function createA9WorkspaceRegistry(options) {
   }
 
   return { reminderRecords, dueReminders, describeWorkspace, markReminderDue, markReminderNotified,
-    admit, open, activate, startDefaultConversation, getComposerMaxChars, changeWorkdir, resolve, resolveWorkdirLinkScope, resolveInboxScope, assertRuntimeAvailable, directory, configureProvider, close, shutdown,
+    admit, open, activate, startDefaultConversation, getComposerMaxChars, changeWorkdir, resolve, resolveWorkdirLinkScope, resolveInboxScope, resolveBrowseScope, assertRuntimeAvailable, directory, configureProvider, close, shutdown,
     getActive: () => entries.get(activeId) || null,
     getById: id => entries.get(id) || null,
     get size() { return entries.size; },

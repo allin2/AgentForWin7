@@ -317,7 +317,30 @@ try {
     if (expected) assert.ok(report.failures.some(({ kind }) => kind === 'task-lifecycle'), JSON.stringify(report));
   }
 
-  console.log('check_docs tests: 29/29 PASS');
+  // Full-repo Markdown link coverage (including .github/CONTRIBUTING.md) and UTF-8 no-BOM / LF checks.
+  {
+    const root = fixture();
+    write(root, '.github/CONTRIBUTING.md', '[broken](../missing.md)\n');
+    const { status, report } = check(root);
+    assert.equal(status, 1);
+    assert.deepEqual(linkFailures(report), ['.github/CONTRIBUTING.md -> ../missing.md']);
+  }
+  {
+    const root = fixture();
+    writeFileSync(join(root, 'docs/bom.md'), Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from('# BOM\n')]));
+    const { status, report } = check(root);
+    assert.equal(status, 1);
+    assert.ok(report.failures.some(({ kind, file }) => kind === 'encoding-eol' && file === 'docs/bom.md'), JSON.stringify(report));
+  }
+  {
+    const root = fixture();
+    writeFileSync(join(root, 'docs/crlf.md'), Buffer.from('# CRLF\r\n'));
+    const { status, report } = check(root);
+    assert.equal(status, 1);
+    assert.ok(report.failures.some(({ kind, file }) => kind === 'encoding-eol' && file === 'docs/crlf.md'), JSON.stringify(report));
+  }
+
+  console.log('check_docs tests: 32/32 PASS');
 } finally {
   for (const root of created) rmSync(root, { recursive: true, force: true });
 }

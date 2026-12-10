@@ -17,6 +17,7 @@ function mount(listCheckpoints: jest.Mock = jest.fn(async () => ({ ok: true, con
     title = '';
     type = '';
     attributes: Record<string, string> = {};
+    dataset: Record<string, string> = {};
     handlers: Record<string, () => void> = {};
     private ownText = '';
     set textContent(value: string) { this.ownText = String(value); this.children = []; }
@@ -46,7 +47,7 @@ function mount(listCheckpoints: jest.Mock = jest.fn(async () => ({ ok: true, con
     hooks.renderCheckpoints(snapshot);
   };
   const list = nodes.get('a9-checkpoint-list')!;
-  const checkpointIds = () => list.children.filter((item) => item.className === 'checkpoint-row').map((item) => item.children[0].textContent);
+  const checkpointIds = () => list.children.filter((item) => item.className === 'checkpoint-row').map((item) => item.dataset.turnId);
   const button = () => list.children[list.children.length - 1]?.children[0];
   return { nodes, hooks, render, checkpointIds, button, list, listCheckpoints };
 }
@@ -76,7 +77,7 @@ describe('A9-21 M3 real workbench checkpoint list', () => {
     expect(view.checkpointIds()).toEqual(Array.from({ length: 70 }, (_, i) => row(69 - i).turnId));
     expect(view.nodes.get('a9-checkpoint-count')!.textContent).toBe('共 70');
     expect(view.list.children[view.list.children.length - 1].className).toBe('checkpoint-row');
-    expect(view.list.children[69].children[1].children.map((action) => action.textContent)).toEqual(['查看改动', '撤销本轮全部', '复制 ID']);
+    expect(view.list.children[69].children[1].children.map((action) => action.textContent)).toEqual(['查看改动', '撤销本轮全部']);
   });
 
   it('keeps loaded history continuous and deduplicated when a new checkpoint arrives', async () => {
@@ -88,6 +89,20 @@ describe('A9-21 M3 real workbench checkpoint list', () => {
     expect(view.checkpointIds()).toEqual(Array.from({ length: 71 }, (_, i) => row(70 - i).turnId));
     expect(new Set(view.checkpointIds()).size).toBe(71);
     expect(view.nodes.get('a9-checkpoint-count')!.textContent).toBe('共 71');
+  });
+
+  it('shows a re-saved turn once at its newest position (same turn_id, refreshed created_at)', () => {
+    // a9_checkpoints 以 turn_id 为主键，重新保存会刷新 created_at；旧快照那条不得残留成第二行。
+    const view = mount();
+    const first = [row(1), row(2), row(3)];
+    view.render(first, 3);
+    const resaved = { turnId: row(2).turnId, createdAt: '2026-09-26T00:09:000Z' };
+    view.render([row(1), row(3), resaved], 3);
+    expect(view.checkpointIds()).toEqual([row(2).turnId, row(3).turnId, row(1).turnId]);
+    // 较旧的分页响应不能把较新的记录换回去。
+    view.render([row(1), row(2), row(3)], 3);
+    expect(view.checkpointIds()).toEqual([row(2).turnId, row(3).turnId, row(1).turnId]);
+    expect(view.nodes.get('a9-checkpoint-count')!.textContent).toBe('共 3');
   });
 
   it('clears old pages on conversation or workspace change and discards a late response', async () => {

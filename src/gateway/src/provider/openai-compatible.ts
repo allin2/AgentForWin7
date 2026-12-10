@@ -9,7 +9,9 @@
  *   结构化上报；重试退避使用 RetryConfig；401/403/参数与工具格式错误不重试；
  * - totalTimeoutMs 与无数据超时真实生效，超时取消请求并解除监听；
  * - proxyConfig 真实生效（HTTP 绝对形式 / HTTPS CONNECT 隧道）；
- * - API Key 只进入 Authorization 头，不进入错误文本、日志或模型内容。
+ * - API Key 只进入 Authorization 头，不进入错误文本、日志或模型内容；
+ * - A9-82 / ADR-0404：流式请求附带 stream_options.include_usage；服务端以
+ *   400/422 点名拒绝该字段时去掉它重发一次（不计入重试），本实例此后不再发送。
  */
 
 import * as http from 'http';
@@ -44,6 +46,7 @@ import {
   MAX_TOOL_CALL_NAME_BYTES,
   MAX_TOOL_CALL_SLOTS,
 } from './sse-parser';
+import type { SseParseOutcome, SseStreamEvent } from './sse-parser';
 import type { TruncationInfo } from '../types';
 import { imageContent, ModelImageInput } from './image-input';
 import { resolveProviderTlsConfig } from './network-policy';
@@ -194,10 +197,23 @@ function normalizeFunctionParameters(parameters: Record<string, unknown>): Recor
 /** 不可重试的 HTTP 状态：认证、参数与工具格式错误。 */
 const NON_RETRYABLE_STATUS = new Set([400, 401, 403, 404, 405, 422]);
 
+/**
+ * A9-82 / ADR-0404：只有参数错误（400/422）且脱敏后的错误摘要点名
+ * stream_options / include_usage 时，才判定为“不支持流式 usage 字段”。
+ * 其他参数与工具格式错误仍按既有合同不重试。
+ */
+function isStreamUsageRejection(err: any): boolean {
+  const statusCode = err?.statusCode;
+  if (statusCode !== 400 && statusCode !== 422) return false;
+  return /stream_options|include_usage/i.test(String(err?.message || ''));
+}
+
 export class OpenAICompatibleProvider {
   private readonly config: OpenAIProviderConfig;
   private readonly store: CredentialStore;
   private tlsEnvWarningEmitted = false;
+  /** ADR-0404：本实例是否仍请求流式 usage 帧；被服务端点名拒绝后关闭。 */
+  private streamUsageRequested = true;
 
   constructor(config: OpenAIProviderConfig) {
     if (!config || !config.baseUrl || config.baseUrl.trim().length === 0) {
@@ -259,7 +275,7 @@ export class OpenAICompatibleProvider {
       }
 
       try {
-        return await this.executeSingleStreamRequest(request, onChunk, options, totalDeadline);
+        return await this.executeStreamWithUsageFallback(request, onChunk, options, totalDeadline);
       } catch (err: any) {
         lastError = err;
         if (options.signal?.aborted) throw err;
@@ -290,17 +306,44 @@ export class OpenAICompatibleProvider {
         if (remaining <= 0) {
           throw new GatewayError(ErrorCode.CONNECTION_TIMEOUT, 'Total timeout exhausted during retry backoff');
         }
-        await new Promise((resolve, reject) => {
-          const timer = setTimeout(resolve, Math.min(backoffMs, remaining));
-          options.signal?.addEventListener('abort', () => {
+        await new Promise<void>((resolve, reject) => {
+          const signal = options.signal;
+          const abortBackoff = () => {
             clearTimeout(timer);
             reject(new GatewayError(ErrorCode.REQUEST_CANCELLED, 'Request cancelled by user'));
-          }, { once: true });
+          };
+          const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', abortBackoff);
+            resolve();
+          }, Math.min(backoffMs, remaining));
+          signal?.addEventListener('abort', abortBackoff, { once: true });
         });
       }
     }
 
     throw lastError || new GatewayError(ErrorCode.CONNECTION_TIMEOUT, 'Max retries reached');
+  }
+
+  /**
+   * ADR-0404：带 include_usage 发送；服务端以 400/422 点名拒绝该字段时，
+   * 去掉它立即重发一次。重发不计入重试次数，共用同一总超时与取消信号。
+   * 400/422 在任何流式内容之前返回，重发不会重复投递 chunk。
+   */
+  private async executeStreamWithUsageFallback(
+    request: OpenAIModelRequest,
+    onChunk: (chunk: OpenAIStreamChunk) => void,
+    options: OpenAIRequestOptions,
+    totalDeadline: number,
+  ): Promise<ModelResponse> {
+    const includeUsage = this.streamUsageRequested;
+    try {
+      return await this.executeSingleStreamRequest(request, onChunk, options, totalDeadline, includeUsage);
+    } catch (err: any) {
+      if (!includeUsage || !isStreamUsageRejection(err)) throw err;
+      if (options.signal?.aborted || Date.now() >= totalDeadline) throw err;
+      this.streamUsageRequested = false;
+      return await this.executeSingleStreamRequest(request, onChunk, options, totalDeadline, false);
+    }
   }
 
   private redact(text: string): string {
@@ -375,6 +418,7 @@ export class OpenAICompatibleProvider {
     onChunk: (chunk: OpenAIStreamChunk) => void,
     options: OpenAIRequestOptions,
     totalDeadline: number,
+    includeUsage: boolean,
   ): Promise<ModelResponse> {
     const endpoint = this.normalizeChatEndpoint(this.config.baseUrl);
     const parsedUrl = new url.URL(endpoint);
@@ -405,6 +449,7 @@ export class OpenAICompatibleProvider {
         tool_choice: request.toolChoice || 'auto',
       } : {}),
       stream: true,
+      ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
       ...((request.thinkingEnabled !== undefined || this.config.thinkingEnabled !== undefined) ? { thinking: { type: (request.thinkingEnabled ?? this.config.thinkingEnabled) ? 'enabled' : 'disabled' } } : {}),
       ...((request.reasoningEffort || this.config.reasoningEffort) ? { reasoning_effort: request.reasoningEffort || this.config.reasoningEffort } : {}),
       ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
@@ -445,20 +490,24 @@ export class OpenAICompatibleProvider {
         MAX_TOOL_CALL_SLOTS,
       );
       const parser = new SseParser();
-      let finishReason: FinishReason = FinishReason.STOP;
-      let sawFinishReason = false;
-      let sawDataEvent = false;
+      let finishReason: FinishReason | undefined;
       let streamDone = false;
-      let observedFinishReason: FinishReason | undefined;
-      let promptTokens = 0;
-      let completionTokens = 0;
-      let totalTokens = 0;
+      let promptTokens: number | undefined;
+      let completionTokens: number | undefined;
+      let totalTokens: number | undefined;
       let usageReported = false;
+      const modelUsage = () => ({
+        usageReported,
+        ...(usageReported ? { usageComplete: [promptTokens, completionTokens, totalTokens]
+          .every((value) => Number.isSafeInteger(value) && value! >= 0) } : {}),
+        usage: {
+          promptTokens: promptTokens ?? 0,
+          completionTokens: completionTokens ?? 0,
+          totalTokens: totalTokens || ((promptTokens ?? 0) + (completionTokens ?? 0)),
+        },
+      });
       let chunkIndex = 0;
       let settled = false;
-      /** G-2/G-3：截断粘性；一旦截断不再接收内容，finishReason 固定 LENGTH。 */
-      let responseTruncated = false;
-      let truncation: TruncationInfo | undefined;
       let noDataTimer: NodeJS.Timeout | undefined;
       let totalTimer: NodeJS.Timeout | undefined;
 
@@ -480,10 +529,8 @@ export class OpenAICompatibleProvider {
 
       /** G-3：截断后立即结算；结算幂等，先于连接销毁落定。 */
       const settleTruncated = (reason: 'response_content_limit' | 'tool_call_limit') => {
-        if (settled || responseTruncated) return;
-        responseTruncated = true;
-        finishReason = FinishReason.LENGTH;
-        truncation = {
+        if (settled) return;
+        const truncation: TruncationInfo = {
           reason,
           retainedBytes: contentBytes,
           // R-4：两种 reason 的 limitBytes 均为内容 1 MiB 字节口径；槽位用 limitSlots。
@@ -501,8 +548,7 @@ export class OpenAICompatibleProvider {
           finishReason: FinishReason.LENGTH,
           truncated: true,
           truncation,
-          usageReported,
-          usage: { promptTokens, completionTokens, totalTokens: totalTokens || (promptTokens + completionTokens) },
+          ...modelUsage(),
         });
       };
 
@@ -535,14 +581,11 @@ export class OpenAICompatibleProvider {
       }, Math.max(1, totalDeadline - Date.now()));
 
       /** 处理一个 SSE 事件；命中上限时截断结算。 */
-      const handleEvent = (event: import('./sse-parser').SseStreamEvent): void => {
-        if (settled || responseTruncated) return;
-        sawDataEvent = true;
-
+      const handleEvent = (event: SseStreamEvent): void => {
         // Once a finish reason has been declared, only usage/empty frames may
         // follow. Accepting further content or tool deltas would allow a
         // provider to append executable work after the terminal frame.
-        if (sawFinishReason && (
+        if (finishReason !== undefined && (
           (event.toolCallDeltas?.length ?? 0) > 0
           || (event.content !== null && event.content.length > 0)
         )) {
@@ -585,40 +628,42 @@ export class OpenAICompatibleProvider {
           return;
         }
 
-        // G-2：截断粘性——命中后不再改 finishReason；此处尚未截断才更新。
-        if (event.finishReason) {
-          if (!['stop', 'tool_calls', 'length', 'content_filter'].includes(event.finishReason)) {
+        const reportedFinishReason = event.finishReason;
+        if (reportedFinishReason) {
+          if (reportedFinishReason !== FinishReason.STOP
+            && reportedFinishReason !== FinishReason.TOOL_CALLS
+            && reportedFinishReason !== FinishReason.LENGTH
+            && reportedFinishReason !== FinishReason.CONTENT_FILTER) {
             settle(new GatewayError(ErrorCode.STREAM_INTERRUPTED, 'Gateway stream returned unsupported finish_reason'));
             return;
           }
-          sawFinishReason = true;
-          const nextFinishReason = event.finishReason === 'tool_calls'
-            ? FinishReason.TOOL_CALLS
-              : event.finishReason === 'length'
-                ? FinishReason.LENGTH
-                : event.finishReason === 'content_filter'
-                  ? FinishReason.CONTENT_FILTER
-                  : FinishReason.STOP;
-          if (observedFinishReason && observedFinishReason !== nextFinishReason) {
+          if (finishReason !== undefined && finishReason !== reportedFinishReason) {
             settle(new GatewayError(ErrorCode.STREAM_INTERRUPTED, 'Gateway stream returned conflicting finish_reason values'));
             return;
           }
-          observedFinishReason = nextFinishReason;
-          if (event.finishReason === 'tool_calls') {
-            finishReason = FinishReason.TOOL_CALLS;
-          } else if (event.finishReason === 'length') {
-            finishReason = FinishReason.LENGTH;
-          } else if (event.finishReason === 'content_filter') {
-            finishReason = FinishReason.CONTENT_FILTER;
-          } else {
-            finishReason = FinishReason.STOP;
-          }
+          finishReason = reportedFinishReason;
         }
         if (event.usage) {
           usageReported = true;
           promptTokens = event.usage.promptTokens ?? promptTokens;
           completionTokens = event.usage.completionTokens ?? completionTokens;
           totalTokens = event.usage.totalTokens ?? totalTokens;
+        }
+      };
+
+      const handleOutcomes = (outcomes: SseParseOutcome[]): void => {
+        for (const outcome of outcomes) {
+          if (settled) return;
+          if (outcome.kind === 'ignore') continue;
+          if (outcome.kind === 'done') {
+            streamDone = true;
+            continue;
+          }
+          if (streamDone) {
+            settle(new GatewayError(ErrorCode.STREAM_INTERRUPTED, 'Gateway stream emitted data after DONE'));
+            return;
+          }
+          handleEvent(outcome.event);
         }
       };
 
@@ -681,34 +726,14 @@ export class OpenAICompatibleProvider {
               : new GatewayError(ErrorCode.INVALID_FRAME, this.redact(err.message)));
             return;
           }
-          for (const outcome of outcomes) {
-            if (settled || responseTruncated) return;
-            if (outcome.kind === 'ignore') continue;
-            if (outcome.kind === 'done') {
-              streamDone = true;
-              continue;
-            }
-            if (streamDone) {
-              settle(new GatewayError(ErrorCode.STREAM_INTERRUPTED, 'Gateway stream emitted data after DONE'));
-              return;
-            }
-            handleEvent(outcome.event);
-          }
+          handleOutcomes(outcomes);
         });
 
         res.on('end', () => {
           if (settled) return;
           // 末尾无换行的残余 buffer 也要解析。
           try {
-            for (const outcome of parser.finish()) {
-              if (settled || responseTruncated) return;
-              if (outcome.kind === 'ignore' || outcome.kind === 'done') continue;
-              if (streamDone) {
-                settle(new GatewayError(ErrorCode.STREAM_INTERRUPTED, 'Gateway stream emitted data after DONE'));
-                return;
-              }
-              handleEvent(outcome.event);
-            }
+            handleOutcomes(parser.finish());
           } catch (err: any) {
             settle(err instanceof GatewayError
               ? err
@@ -717,13 +742,13 @@ export class OpenAICompatibleProvider {
           }
 
           // G-3：截断后已经 settleTruncated；此处只处理未截断路径。
-          if (settled || responseTruncated) return;
+          if (settled) return;
 
           if (parser.malformedEventCount > 0) {
-            // 畸形完整事件结构化上报，不静默忽略。
+            // Report the count without sending untrusted response text to diagnostics.
             settle(new GatewayError(
               ErrorCode.STREAM_INTERRUPTED,
-              `Malformed SSE events received (${parser.malformedEventCount}): ${(parser.malformedEvents[0] || '').slice(0, 120)}`,
+              `Malformed SSE events received (${parser.malformedEventCount})`,
             ));
             return;
           }
@@ -731,7 +756,7 @@ export class OpenAICompatibleProvider {
           const toolCalls: ToolCall[] = toolAccumulator.toArray();
           // G-4：参数/函数名超限的调用已在 ToolCall.truncated 标记；槽位溢出走 settleTruncated。
           // 响应级截断（settleTruncated）不携带 toolCalls；单项截断调用保留在数组中供 Core 拒绝执行。
-          if (!sawDataEvent || !sawFinishReason) {
+          if (finishReason === undefined) {
             settle(new GatewayError(
               ErrorCode.STREAM_INTERRUPTED,
               'Gateway stream ended without a finish_reason',
@@ -758,12 +783,7 @@ export class OpenAICompatibleProvider {
               requestId: request.id,
               content: accumulatedContent || '',
               finishReason,
-              usageReported,
-              usage: {
-                promptTokens,
-                completionTokens,
-                totalTokens: totalTokens || (promptTokens + completionTokens),
-              },
+              ...modelUsage(),
             });
             return;
           }
@@ -779,12 +799,7 @@ export class OpenAICompatibleProvider {
             content: accumulatedContent,
             finishReason,
             toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
-            usageReported,
-            usage: {
-              promptTokens,
-              completionTokens,
-              totalTokens: totalTokens || (promptTokens + completionTokens),
-            },
+            ...modelUsage(),
           });
         });
 

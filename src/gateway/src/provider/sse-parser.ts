@@ -31,7 +31,7 @@ export type SseParseOutcome =
   | { kind: 'done' }
   | { kind: 'ignore' };
 
-/** G-5：尚未遇到换行的待处理数据上限（UTF-8 字节）。 */
+/** G-5：每行待解析数据的上限（UTF-8 字节）。 */
 export const MAX_PENDING_LINE_BYTES = 2 * 1024 * 1024;
 /** G-6：畸形事件样本保留上限；总数另计。 */
 export const MAX_MALFORMED_SAMPLES = 20;
@@ -103,15 +103,23 @@ export class SseParser {
     let start = 0;
     for (;;) {
       const nl = text.indexOf('\n', start);
-      if (nl < 0) {
-        const rest = text.slice(start);
-        if (rest) {
-          this.lineSegs.push(rest);
-          this.pendingBytes += Buffer.byteLength(rest, 'utf8');
-        }
-        break;
+      const segment = nl < 0 ? text.slice(start) : text.slice(start, nl);
+      this.pendingBytes += Buffer.byteLength(segment, 'utf8');
+      const firstUnit = segment.charCodeAt(0);
+      if (firstUnit >= 0xdc00 && firstUnit <= 0xdfff) {
+        const previous = this.lineSegs[this.lineSegs.length - 1];
+        const lastUnit = previous?.charCodeAt(previous.length - 1);
+        // String inputs may split a surrogate pair. The joined code point uses four bytes instead of six.
+        if (lastUnit !== undefined && lastUnit >= 0xd800 && lastUnit <= 0xdbff) this.pendingBytes -= 2;
       }
-      this.lineSegs.push(text.slice(start, nl));
+      if (this.pendingBytes > MAX_PENDING_LINE_BYTES) {
+        throw new GatewayError(
+          ErrorCode.INVALID_FRAME,
+          `SSE pending line exceeds ${MAX_PENDING_LINE_BYTES} bytes; stream rejected`,
+        );
+      }
+      if (segment) this.lineSegs.push(segment);
+      if (nl < 0) break;
       let line = this.lineSegs.join('');
       this.lineSegs = [];
       this.pendingBytes = 0;
@@ -120,12 +128,6 @@ export class SseParser {
       const outcome = this.parseLine(line);
       if (outcome) this.pendingOutcomes.push(outcome);
       start = nl + 1;
-    }
-    if (this.pendingBytes > MAX_PENDING_LINE_BYTES) {
-      throw new GatewayError(
-        ErrorCode.INVALID_FRAME,
-        `SSE pending line exceeds ${MAX_PENDING_LINE_BYTES} bytes without a newline; stream rejected`,
-      );
     }
   }
 
@@ -241,22 +243,23 @@ export class ToolCallAccumulator {
   }
 
   apply(delta: NonNullable<SseStreamEvent['toolCallDeltas']>[number]): void {
-    const existing = this.slots.get(delta.index) ?? {
-      id: `call_${delta.index}`,
-      name: '',
-      arguments: '',
-      nameBytes: 0,
-      argsBytes: 0,
-    };
-
-    // G-4 槽位：index 超出 [0, maxSlots) 时计入溢出，不新开槽。
-    if (delta.index < 0 || delta.index >= this.maxSlots) {
+    // G-4 槽位：index 非整数或超出 [0, maxSlots) 时计入溢出，不新开槽。
+    if (!Number.isInteger(delta.index) || delta.index < 0 || delta.index >= this.maxSlots) {
       this.slotsOverflowed = true;
       this.overflowDroppedBytes += Buffer.byteLength(delta.functionName || '', 'utf8')
         + Buffer.byteLength(delta.argumentsDelta || '', 'utf8')
         + Buffer.byteLength(delta.id || '', 'utf8');
       return;
     }
+
+    const slotIndex = delta.index === 0 ? 0 : delta.index;
+    const existing = this.slots.get(slotIndex) ?? {
+      id: `call_${slotIndex}`,
+      name: '',
+      arguments: '',
+      nameBytes: 0,
+      argsBytes: 0,
+    };
 
     if (delta.id) existing.id = delta.id;
 
@@ -282,7 +285,7 @@ export class ToolCallAccumulator {
       }
     }
 
-    this.slots.set(delta.index, existing);
+    this.slots.set(slotIndex, existing);
   }
 
   toArray(): Array<{ id: string; name: string; arguments: string; truncated?: boolean }> {

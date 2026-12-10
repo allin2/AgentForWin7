@@ -7,6 +7,217 @@
 历史合同保留原状态与未关闭义务；不构成当前实施授权，也不改判原候选。
 任务书路径保持稳定，不通过移动文件表达生命周期。
 
+### A9-83 输入框附件与全自动（2026-12-08）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人于 2026-12-08 要求增加附件（“类似于➕从文件夹添加附件”，并可在对话框粘贴），指出“当前没有办法全自动，类似于完全访问模式或者 turbo 模式”，并指示“有问题按照推荐执行”。决策见 [ADR-0407](../DECISIONS.md#adr-0407-输入框附件-从文件夹添加粘贴与拖入a9-83)、[ADR-0408](../DECISIONS.md#adr-0408-全自动标准开发下高影响操作改为自动批准并逐条留痕a9-83) 、[ADR-0409](../DECISIONS.md#adr-0409-链接用系统浏览器打开工作区-html-与图片在信息面板本地预览a9-83-batch-2) 与 [ADR-0410](../DECISIONS.md#adr-0410-权限三选一只读分析请求审批完全访问完全访问按工作区保存a9-83)，实际分支 `feat/a9-83-attachments-full-auto`。
+
+- 开发机验证覆盖 Batch 1 附件与全自动、Batch 2 系统浏览器和本地预览，以及权限三选一。两轮审查修复覆盖重新关联与授权清除顺序，见 [ADR-0411](../DECISIONS.md#adr-0411-重新关联的对话沿用目标工作区的权限改名与关联前先清除旧位置的完全访问a9-83)。L2 聚焦收口绑定 `9a90541c…`，见[任务书 §6.7](A9_83_COMPOSER_ATTACHMENTS_AND_FULL_AUTO.md#67-l2-聚焦收口2026-12-09)。
+- 物理 Win7 SP1 x64 `DEV_CHANNEL` 定向验证 12/12 通过，绑定源码 `9a90541c…`、ZIP `66f5f6a5…` 与 run `c8884c70…`。正式门 A/B 为 `NOT_PERFORMED`。见[任务书 §6.8](A9_83_COMPOSER_ATTACHMENTS_AND_FULL_AUTO.md#68-win7-实机开发通道验证)。
+- 行为边界、必要验证与停止条件：见任务书 §3–§5。
+
+### A9-82 工作台 UI/UX 融合改造（2026-12-07）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人于 2026-12-07 下发《UI/UX 融合改造远程执行提示词》，分 3 批推进，每批完成后停止汇报，确认后再进入下一批。任务书见下方索引 A9-82 行，Batch 1 决策见 [ADR-0403](../DECISIONS.md#adr-0403-工作台外壳减法主栏随侧栏扩宽与悬浮输入栏a9-82-batch-1)，Batch 2 决策见 [ADR-0404](../DECISIONS.md#adr-0404-输入栏思考强度上下文占用环生成速度与执行卡片a9-82-batch-2)，Batch 3 决策见 [ADR-0405](../DECISIONS.md#adr-0405-同屏双对话分屏焦点栏即活动对话a9-82-batch-3)，另一栏实时只读的追加决策见 [ADR-0406](../DECISIONS.md#adr-0406-分屏另一栏实时只读browse-放宽到驻留工作区a9-82-batch-3-追加)。实际分支 `feat/a9-82-uiux-fusion`，基线 `1c83ea8`。
+
+- 当前批次：Batch 3（同屏双对话分屏：焦点栏即活动对话，另一栏实时显示已保存的对话内容与状态）。Batch 1（外壳减法、收件箱扁平化、主栏随侧栏扩宽、悬浮输入栏与胶囊场景菜单）与 Batch 2（输入栏思考强度切换、上下文占用环、生成速度、执行卡片强化；实时速率数据先按 600ms）已于 2026-12-08 确认。
+- 行为边界：Batch 1 只改 Renderer 与随之调整的测试、驱动预期。Batch 2 另按任务书 §4.2 数据合同在 Gateway 请求 usage、Core 透出用量样本与轮次汇总、Runtime 快照增加 `modelUsage` / `liveGeneration`。Batch 3 实现分屏并按 ADR-0406 扩展既有只读 `a9.conversation.browse` 的作用域。审核修复优化历史读取和用量显示。实施范围限本地开发与验证。Preload、IPC 白名单和请求 schema、持久化表结构、CSP、安全策略、审批与写入槽位沿用现有合同。A9-16 四态与 A9-72 收件箱能力保持。
+- 验证：Shell 全量 Jest；Batch 2 另跑 Gateway / Core 全量 Jest 与 `npm run test:local`；`verify_integration --daily --runtime electron-node`；`tsc --noEmit`；`npm run docs:check`；`npm run verify:tools`；`git diff --check`；`a9-package` 与 `a9-batch2-package` 发布测试；本机 Chromium 渲染 1366×768、1280×760、1024×600 截图核对。
+- 停止条件：见任务书 §3.3、§4.4、§5.5。
+- 结果（2026-12-08）：Batch 1 开发机验证通过，证据与残余风险见任务书 §3.4，负责人已确认。Batch 2 开发机验证通过，证据、250ms 显示刷新与 600ms 数据节奏的偏差及残余风险见任务书 §4.5，负责人已确认先按 600ms。Batch 3 及实时只读追加的开发机证据见任务书 §5.6–§5.7，审核修复见 §5.8。Electron 22 桌面、Win10 验收机与 Win7 实机为 `NOT_PERFORMED`。
+
+### 对话列表、窄桌面布局、等待进度与术语清理（2026-12-07）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人于 2026-12-07 指示“继续做 UX 剩下的几条”（UX 第 5–8 条），决策见 [ADR-0402](../DECISIONS.md#adr-0402-对话列表复用空白对话窄桌面先收起信息面板等待进度与界面术语)。实际分支 `ux/tool-summary-mode-labels-changes-panel`，基线 `0453f33`。
+
+- 交付：
+  - 同一工作区已有空白对话时，“新建对话”直接切过去并提示，不再堆出多个“新对话 · 刚刚”。
+  - 宽度 1200–1439px（常见于 1366×768、100% 缩放）时，启动时先收起右侧信息面板，对话区从约 770px 加宽到约 1130px。
+  - 等待提示加本轮总用时和已执行的操作数；“正在执行工具：”改为“正在执行：”。
+  - “检查器”改称“信息面板”；主界面文案中的“事实”“Agent”“Runtime”“审计摘要”“持久化事件”改为日常用语。
+- 已有、未重复做：按第一条消息自动命名（`maybeSetAutomaticTitle`）；“N/16 个未归档对话”只在接近上限时显示（A9-75）。
+- 行为边界：
+  - 只改 Renderer。不改 IPC、持久化、Core / Workspace、Runner 和发送门槛，不新增依赖、配置或系统权限。
+  - A9-16 U03–U05 的四态、断点和“缩放窗口不自动折叠”不变，只改 1200–1439px 的启动初值；左栏不默认收起。
+  - 错误码、诊断面板和设置中的专业项不改。
+- 验证：Shell 全量 Jest；`a9-package` 与 `a9-batch2-package` 发布测试；`npm run docs:check`、`npm run verify:tools` 与 `git diff --check`；对新增断言做负向对照；在 Chromium 中渲染实际工作台页面截图核对。
+- 停止条件：需要“发出第一条消息才创建对话”（改 Runtime / 持久化）、记忆信息面板开合状态（新增本机配置）、或改变 A9-16 断点时，停止并报告。
+
+#### 交付与开发机证据（基线 `0453f33` 本地工作树，未提交）
+
+- **空白对话**：判定为未归档、自动标题仍为“新对话”、空闲、从未完成过一轮、没有草稿、提醒或“已结束”标记。跨工作区摘要没有标题来源字段，只看标题。分组“+”和“新建对话”选择工作区两处入口都先查空白对话；选“打开其他文件夹…”和“不选目录，直接开始”照旧。
+- **等待进度根因**：原“本轮已运行”从本地提交时刻计时，而当前操作按事件时间计时，审批后继续等情况下会出现“当前操作比本轮还长”。本轮起点改为本地提交、轮次开始事件、当前操作开始三者中最早的。
+- **Shell 全量 Jest**（Node `20.17.0`）：113 套件，**2,381 `PASS` / 0 `FAIL`**。新增断言：分组“+”复用与不复用的 5 种情况、选择工作区复用、1366/1439/1440/1100px 启动初值、等待提示各阶段与计时、主界面术语。原有用例中，A9-16 面板夹具宽度改为 1600px，ADR-0362 自动读取用例改为 1600px，6 处断言随文案更新。
+- **发布测试**：`a9-package.test.mjs` 与 `a9-batch2-package.test.mjs` **124/124 `PASS`**。
+- **其他检查**：`npm run verify:tools` 6/6 `PASS`；`npm run docs:check` `PASS`；`git diff --check` `PASS`。
+- **负向对照**：6 项各自让对应的新增测试失败。6 项为：从不复用空白对话；忽略标题来源；去掉启动时收起；本轮只从本地提交计时；恢复“正在执行工具：”；恢复“检查器”。
+- **视觉核对**：用模拟预加载接口，在本机 Chromium 无头模式（1366×768 与 1600×900，浅色和深色）渲染实际 `workbench.html`。核对了 1366 启动收起、打开后的信息面板、1600 启动展开、运行中的等待提示。不是 Electron 22 窗口。
+- **已知限制**：真正“发出第一条消息才创建对话”需要改 Runtime 与持久化；信息面板开合状态不记忆，每次启动按宽度取默认值。两项都未做，需负责人决定。
+- **未执行范围**：真实 Electron 窗口、`Win10 验收机`、`Win7 SP1 x64 实机`（含 1366×768 100%/125% 实测）、提交、推送与正式门 A/B 均为 `NOT_PERFORMED`。
+
+### 首次使用引导：连接模型（2026-12-07）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人于 2026-12-07 指示“再做 UX 第 2 条”。实际分支 `ux/tool-summary-mode-labels-changes-panel`，基线 `5467b4d`。
+
+- 交付：
+  - 已打开工作区但模型未就绪（未配置，或连接测试未通过）时，欢迎区改为三步引导：填写模型信息、测试连接、描述第一个任务。每步显示状态，失败时说明原因，并给出直接操作。
+  - 任务示例在模型就绪后才显示。
+  - “直接开始”在未配置模型时的错误改为人话，并说明消息已保留。
+  - 清理连接状态文案中的“探测”“原生工具调用（tool_calls）”等术语。
+  - 空白对话从顶部显示欢迎区，不再按“跟随最新”滚到底部（否则引导标题会被滚出视野）；第一轮内容出现后恢复跟随最新。
+- 行为边界：
+  - 只改 Renderer。不改 IPC、持久化、Core / Workspace、模型配置与连接测试的行为，也不改发送门槛（发送仍要求连接测试通过）。
+  - 权限沿用 ADR-0362：默认标准开发模式、不强制选择，引导只说明后果和更改入口。
+  - 未打开工作区时 Renderer 读不到模型状态，本项不新增 IPC。
+- 验证：Shell 全量 Jest；`a9-package` 与 `a9-batch2-package` 发布测试；`npm run docs:check`、`npm run verify:tools` 与 `git diff --check`；对新增断言做负向对照；在 Chromium 中渲染实际工作台页面截图核对。
+- 停止条件：需要新增 IPC、在无工作区时读写模型配置，或改变发送门槛与权限默认值时，停止并报告。
+
+#### 交付与开发机证据（基线 `5467b4d` 本地工作树，未提交）
+
+- **引导状态**：第 1 步在未配置时为当前步，设置有误时标红；第 2 步在连接失败时标红并显示服务端给出的原因，按钮为“重新测试 / 修改设置”；模型只能对话时“修改设置”为主操作。第 3 步说明默认标准开发模式的后果（权限与本人使用这台电脑相同，不是隔离）和改为只读的入口。连接测试通过后引导消失，任务示例恢复。
+- **滚动根因**：渲染对话流时，只要处于“跟随最新”就滚到底部；空白对话里欢迎区比可视区高时，标题被滚出视野。改为空白对话出现时回到顶部、此后不抢滚动位置，第一轮内容出现后恢复跟随最新。
+- **Shell 全量 Jest**（Node `20.17.0`）：113 套件，**2,373 `PASS` / 0 `FAIL`**。新增断言在 `a9-75-ux-review.test.ts`：三步引导各状态、“直接开始”的未配置提示、空白对话滚动。
+- **发布测试**：`a9-package.test.mjs` 与 `a9-batch2-package.test.mjs` **124/124 `PASS`**。
+- **其他检查**：`npm run verify:tools` 6/6 `PASS`；`npm run docs:check` `PASS`；`git diff --check` `PASS`。
+- **负向对照**：4 项各自让对应的新增测试失败。4 项为：恢复原滚动逻辑；去掉“恢复跟随最新”；引导始终隐藏；去掉 `A9_PROVIDER_*` 错误码的中文提示。
+- **视觉核对**：用模拟预加载接口，在本机 Chromium 无头模式（1366×768，浅色和深色）渲染实际 `workbench.html`。核对了未配置、连接失败、模型只能对话、模型就绪四种状态。不是 Electron 22 窗口。
+- **已知限制**：未打开工作区时 Renderer 读不到模型状态，引导不显示；“直接开始”会先建默认工作目录，再显示引导并保留消息。要在无工作区时就显示引导，需新增 IPC，须负责人决定。
+- **未执行范围**：真实 Electron 窗口、`Win10 验收机`、`Win7 SP1 x64 实机`、提交、推送与正式门 A/B 均为 `NOT_PERFORMED`。
+
+### 工具结果摘要、权限后果提示与“改动”面板整理（2026-12-07）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人于 2026-12-07 指示“先做 UX 第 1、3、4 条”，决策见 [ADR-0401](../DECISIONS.md#adr-0401-工具结果摘要权限后果提示与检查器改动面板去开发者信息)。实际分支 `ux/tool-summary-mode-labels-changes-panel`，基线 `main` @ `9d6d487`。
+
+- 交付：
+  - 工具活动卡和只读历史中，每个工具一句中文摘要，原始输出折叠到“详情”。
+  - 顶部权限按钮对标准开发模式用警示色，并写明后果；运行时残留的英文模式名改为中文。
+  - “改动”面板去掉轮次编号和“复制 ID”。二进制和 Office 文件按类型说明，不显示“+0 −0”。“撤销本轮全部”改为行内确认的次要操作。
+  - 修复同一轮显示两次的问题。
+- 行为边界：只改 Renderer 显示、三处运行时错误文案，以及随之调整的驱动和测试。不改 IPC、持久化 schema、Core / Workspace 行为、TrustedShell、Runner 和撤销的 5 秒延迟；不把标准开发模式描述为隔离。
+- 验证：Shell 全量 Jest；`a9-package` 发布测试中与改动面板、W40/W41 驱动相关的用例；`npm run docs:check`、`npm run verify:tools` 与 `git diff --check`；对新增断言做负向对照；在 Chromium 中渲染实际工作台页面截图核对。
+- 停止条件：需要改 IPC、schema、Core / Workspace 行为、发布构建脚本，或需要改变撤销语义时，停止并报告。
+
+#### 交付与开发机证据（基线 `9d6d487` 本地工作树，未提交）
+
+- **重复轮次根因**：`a9_checkpoints` 以 `turn_id` 为主键，`saveCheckpoint` 的 `INSERT OR REPLACE` 会刷新 `created_at`；Renderer 以 `createdAt + turnId` 缓存且不清旧键，同一轮显示两次。改为按 `turnId` 去重，保留较新的一条。
+- **Shell 全量 Jest**（Node `20.17.0`）：113 套件，**2,370 `PASS` / 0 `FAIL`**。新增 `a9-tool-summary.test.ts`，以及改动面板确认、Office 类型摘要、重复轮次和权限按钮的断言。
+- **发布测试**：`a9-package.test.mjs` 与 `a9-batch2-package.test.mjs` **124/124 `PASS`**。重放的历史驱动只改写行定位；W40 历史驱动摘要已更新，差异经核对仅为 W39 M3 的行定位。
+- **其他检查**：`npm run verify:tools` 6/6 `PASS`；`npm run docs:check` `PASS`；`git diff --check` `PASS`。
+- **负向对照**：5 项各自让对应的新增测试失败。5 项为：恢复 `createdAt + turnId` 缓存键；点击即排队撤销；二进制文件显示 +0 −0；原始输出不折叠；不解析截断的 JSON。
+- **视觉核对**：用模拟预加载接口，在本机 Chromium `154` 无头模式（1366×768，浅色和深色）渲染实际 `workbench.html`。核对了改动面板、行内确认、Office 文件详情、工具摘要、失败命令自动展开和权限对话框。不是 Electron 22 窗口。
+- **未执行范围**：真实 Electron 窗口、W40 驱动实跑、`Win10 验收机`、`Win7 SP1 x64 实机`、提交、推送与正式门 A/B 均为 `NOT_PERFORMED`。
+
+### 核心状态机不变量审计与零依赖属性/有界模型测试（2026-12-06）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人于 2026-12-06 批准方案 A，实际分支为 `main`（基线 `c75c68a5…`，保留工作区既有 `docs/` 未提交改动不修改）。
+
+范围：聚焦 `src/gateway/src/provider/sse-parser.ts`、`src/workspace/src/checkpoint-manager.ts`、`src/workspace/src/directory-identity.ts`、`src/workspace/src/a9-office-transfer.ts` 及配套外部变更收集调用点 `src/workspace/src/a9-workspace-service.ts`，整理隐式不变量清单，在既有 Jest 测试体系中实现零新增依赖的确定性生成器、缩减器与有界状态机探索；对反例暴露的合同内产品缺陷做最小修复并补齐修复前后区分度验证。硬性边界：不引入任何新第三方依赖（遵守 C15/C16），保持 Windows 7 SP1 x64 与 Electron `22.3.27` / Node `16.17.1` 兼容，不改变公开接口、IPC 合同、Checkpoint Schema 4、TransferReceipt Schema 1 或安全审计红线；所有测试临时目录在 `finally`/`afterEach` 清理且零残留；不执行远端推送、产品发布、Win10/Win7 实机验证或正式门 A/B。必要验证为受影响模块编译与定向测试、Node `20.17.0` 与锁定 Electron `22.3.27` / Node `16.17.1` 兼容验证、`npm run verify:tools` 与 `npm run docs:check`。发生公开合同变更、跨模块依赖违规或无法在现有合同内收口的缺陷时停止并上报负责人。
+
+#### 交付、反例修复与开发机证据（基线 `c75c68a5…` 本地工作树）
+
+- **零依赖测试基础设施与三套不变量套件**：新增 `src/gateway/tests/unit/pbt-harness.ts`、`src/gateway/tests/unit/sse-invariants-pbt.test.ts`、`src/workspace/tests/unit/pbt-harness.ts`、`src/workspace/tests/unit/checkpoint-invariants-pbt.test.ts` 与 `src/workspace/tests/unit/identity-transfer-invariants-pbt.test.ts`，直接加载编译产物 `dist`，覆盖 SSE 分块与代理对等价、G-4/G-5/G-6 上限与槽位粘性截断、Checkpoint Schema 4 与有界 BFS 状态机（含 `truncated === false` 与精确 63 转移覆盖断言）、84 组直接工具+Shell 混合矩阵、7 项独立审核收口回归（`CP-I6a`～`CP-I6g`）、64 位 BigInt 目录身份、路径模糊校验及 17 项配对传输单点故障注入（逐点核验 `faultFired >= 1`）。
+- **两轮修复前实测复现与最小修复**：
+  - 首轮在未改源码的 `c75c68a5…` 基线上跑出 8 类可复现反例（Gateway `sse-invariants-pbt` 2/6 `FAIL`、Workspace 两套件 6/10 `FAIL`），再作最小合同内修复；
+  - 经独立只读审核（`codex/gpt-6.2-sol`，`effort=max`）复核并剔除过度防御/越界建议后，针对 3 项本轮回归（`P1-1`/`P1-2`/`P1-3`）与 4 项轻量边界/测试缺陷补写 7 项修复前必失败用例（`CP-I6a`～`CP-I6g`，修复前 7/7 `FAIL`）并完成收口：
+  1. [sse-parser.ts](../../src/gateway/src/provider/sse-parser.ts)：`ToolCallAccumulator.apply` 改为 `!Number.isInteger(delta.index) || delta.index < 0 || delta.index >= this.maxSlots`，关闭 `NaN` 与浮点 `index`（如 `0.001..0.070`）绕过 G-4 64 槽位上限的漏洞，并将 `-0` 归一化为 `0`。
+  2. [checkpoint-manager.ts](../../src/workspace/src/checkpoint-manager.ts) 与 [a9-workspace-service.ts](../../src/workspace/src/a9-workspace-service.ts)：`assertSafeTurnId` 拒绝 `.`、`..`、尾点及 Win32 保留设备名；`recordPreMutation` 切换 `create` 条目 `file↔directory` 时清理旧 `newHash`/`newBlobPath`/`newTreeHash`；`recordPostMutation` `absent` 分支补清 `newTreeHash`；`recordExternalFact`、`recordExternalDirectoryFact` 与 `recordExternalFactsBatched` 入口先校验整批路径再 `startTurn`；`applyExternalFact`/`applyExternalDirectoryFact`/`writePendingExternalBaseline` 与 `collectExternalChanges` 仅将冻结前记录纳入 `preBatchDirectOwned`、精确子记录优先于新建祖先推导、不以基线空目录骨架覆写完整直写目录快照、补齐嵌套新建子目录与回退至基线哈希的轮后状态同步。
+  3. [directory-identity.ts](../../src/workspace/src/directory-identity.ts)：`IoGuard.check` 按规范化路径长度选最深锚点；`IoGuard.ensureDirectory` 在 `EEXIST` 分支与返回前核验 `statSync(...).isDirectory()`，防止并发同名普通文件放行。
+  4. **经评估明确不改的已知边界**：SSE 跨 delta 孤立半代理对在 512 KiB 边缘多计 2 字节、显式非数字 `tc.index` 回落 `arrayIndex`、NTFS 大小写仅改名全链路折叠键及以新持久化因果字段替换 `frozenAt` 单调递增（后者触及 Schema 4，超出本轮硬边界）。
+- **开发机验证结果（macOS，Node `20.17.0` + Electron `22.3.27` / Node `16.17.1`）**：
+  - `npm run test:local`（Node `20.17.0`，含静态守卫与 7 模块编译）：7 模块全量日常集合 **280 套件、5,662 `PASS` / 13 既有跳过 / 0 `FAIL`**（Gateway 25 套件 `373/373`、Workspace 日常 45 套件 `806`/1 跳过、State 35 套件 `698/698`、Core 44 套件 `1,000/1,000`、Runner 13 套件 `326/326`、Git Adapter 6 套件 `108/108`、Shell 112 套件 `2,351`/12 跳过）；`tsc --noEmit --noUnusedLocals --noUnusedParameters`（Gateway、Workspace）均 0 诊断 `PASS`。
+  - `node scripts/verify_integration.mjs --module workspace --test-file tests/unit/a9-19-baseline-yield.test.ts`（按 `scripts/README.md` 补跑 6000 文件回归）：Node `20.17.0` 1 套件 **3/3 `PASS`**；Electron `22.3.27` / Node `16.17.1` 1 套件 **3/3 `PASS`**（Workspace 两运行时各自合计 46 套件 **809 `PASS` / 1 跳过 / 0 `FAIL`**）。
+  - `node scripts/verify_integration.mjs --daily --runtime electron-node`（Electron `22.3.27` / Node `16.17.1` / ABI `110` 兼容门禁）：6 模块（Gateway 25 套件 `373`、Workspace 45 套件 `806`/1 跳过、Core 44 套件 `1,000`、Runner 13 套件 `326`、Git Adapter 6 套件 `108`、Shell 59 套件 `764`）合计 **192 套件、3,377 `PASS` / 1 跳过 / 0 `FAIL`**；`state` 模块与 53 个 Shell SQLite 套件共 **54 项**按 [ADR-0381](../DECISIONS.md#adr-0381-开发机-electron-node-兼容门禁) 记为 `NOT_PERFORMED`（`NATIVE_ABI_MISMATCH_BETTER_SQLITE3`）。
+  - `npm run verify:tools` 与发布套件：**6/6 工具命令 `PASS`**（`check_docs` 32/32、`module_graph` 269 反例、`security_guards` 229 文件 0 违规且 20 反例全命中、6 套守卫 120/120 `PASS`）；7 套发布/品牌化测试（`pe-resource-patcher`、`office-lite-runtime`、`release-contract`、`a8-package`、`zip-utils`、`a9-alpha10-identity`、`a9-alpha11-identity`）**26/26 `PASS`**；`npm run docs:check` `PASS`；临时目录新增残留为零。
+  - **未执行范围**：`Win10 验收机`、`Win7 SP1 x64 实机`、远端推送、产品发布与正式门 A/B 均为 `NOT_PERFORMED`。
+
+### A9-80 桌面应用图标与 PE 资源品牌化（2026-12-05）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人批准将 C3 图标与 Tier 1 + Tier 2A（`Win7CodingAgent.exe` PE32+ 资源品牌化，[ADR-0399](../DECISIONS.md#adr-0399-桌面应用图标与-pe-资源品牌化tier-1--tier-2a)）迁移至已完成 9 轮性能优化的 `main`（基线 `c88900a6`），实际分支 `feat/a9-80-app-icon-pe-branding`。范围内包含静态图标资产（`renderer/app-icon.svg` 置于 `rendererRoot` 内满足 `installSessionPolicy`）、`BrowserWindow.icon`/托盘/`AppUserModelID` 接线、纯 Node.js `pe-resource-patcher.mjs`、`a9-80-dev-input-lock.json` 与 `build-a9-product-v3.mjs` 支持，保留 `main.js` 懒加载与 `ADR-0398` 瘦身成果不变；Win7 SP1 x64 实机验证、正式门 A/B 与远端推送为 `NOT_PERFORMED`。
+
+### 全项目性能优化（启动时间 / 安装包体积 / 内存占用，2026-12-04）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人以 `/goal` 授权在本地 `main` 分支（基线 `137f2c4e`）迭代优化启动时间、安装包体积与内存占用。
+
+范围：仅保留开发机可测量改善指标且通过相关测试、零功能/界面回归的改动，其余回滚；每轮优化单独本地提交并记录改前后实测数值。硬性边界：继续兼容 Windows 7 SP1 x64 与 Electron `22.3.27` / Node `16.17.1`；不升级 Electron/Node 大版本；不改变用户可见行为、IPC 合同、持久化/配置格式与安全审计边界；不执行远端推送、产品发布或正式门 A/B。发生行为回归、依赖方向违规、打包闭包测试失败或指标无改善时回滚该轮。目标机（Win10/Win7）实机验收与正式门 A/B 不在本轮实施范围，保持 `NOT_PERFORMED`。
+
+#### 优化交付与开发机证据（基线 `137f2c4e` → 最终代码 `491d1559`）
+
+9 轮优化全部保留并逐轮独立提交（`12232a81`、`6285843e`、`d4c50755`、`ba6eadcf`、`a53424a5`、`7ebb3dd3`、`3f0038aa`、`7c63ed71`、`c4f48e1a`），含新增 [ADR-0398](../DECISIONS.md#adr-0398-打包复制阶段剔除运行时依赖中的非运行期-typescript-与-source-map-文件)。随后 Codex `gpt-6.2-sol`（`max`）对 `137f2c4e..78bafd6b` 执行首轮独立只读审核，结论为 `FAIL`（`P0=0`、`P1=2`、`P2=4`）；全部 5 项代码与打包问题已在 `491d1559` 修复并补测（`verifyPackagedJavaScript` 真实执行包内 `SchemaValidator` 校验与 `ajv` 根边界检查、`SchemaValidator` 非字符串 `type` 拦截、`getMessageSchema()` 深拷贝隔离、`openA9RuntimePersistence` 显式 `modules` 优先、`office-lite` 与 `ajv` 包根 `lstat` 符号链接拒绝），第 6 项（原始记录留证）通过 `outputs/perf-opt-137f2c4e/` 闭环。
+
+原始基准脚本、7 次冷采样明细、仓库原生 `scripts/release/zip-utils.mjs#writeDeterministicZip`（`sourceDateEpoch = 1786464000`）压缩体积与 SHA-256、以及 `491d1559` 全量回归日志均保留于 `outputs/perf-opt-137f2c4e/`（含 `baseline-137f2c4e.json` 与 `final-491d1559.json`）。证据层级为 macOS 开发机：
+
+- **启动时间**：Electron `22.3.27` 无头主进程引导 `mainRequireMs`（7 次中位数）由 `56.69 ms` 降至 `8.73 ms`（-84.6%）；Node `20.17.0` `desktopHostMs` 由 `42.83 ms` 降至 `6.80 ms`（-84.1%）；冷运行时总耗时 `coldTotalMs`（`createDesktopHost` + `createA9AgentRuntime` + 首次 `getSnapshot`）由 `86.14 ms` 降至 `38.69 ms`（-55.1%）。
+- **安装包应用载荷体积（`resources/app`，`writeDeterministicZip`）**：未压缩体积由 `52,511,660 B`（4,464 文件）降至 `27,633,951 B`（3,250 文件，-47.4% / -1,214 文件）；确定性 ZIP 由 `13,678,389 B`（SHA-256 `3fe77067…`）降至 `8,147,290 B`（SHA-256 `fffd4b6b…`，-40.4% / -5.27 MiB），其中 `office-lite` 降 50.5%、`ajv` 闭包降 54.2%、7 模块 `dist/*.js` 降 9.8%。
+- **内存占用**：Electron `22.3.27` 主进程引导活堆由 `5.58 MiB` 降至 `2.72 MiB`（-51.3%）、RSS 由 `63.11 MiB` 降至 `44.42 MiB`（-29.6%）、加载模块数由 `103` 降至 `14`（-86.4%）；Node `20.17.0` 冷运行时活堆由 `14.00 MiB` 降至 `7.03 MiB`（-49.8%）、RSS 由 `74.88 MiB` 降至 `53.91 MiB`（-28.0%）、加载模块数由 `506` 降至 `75`（-85.2%）。
+- **开发机回归验证（绑定 `491d1559`）**：`npm run test:local`（7/7 模块，277 套件，5,638 通过 / 13 既有跳过 / 0 失败）、`npm run verify:tools`（5/5 命令 PASS）、4 个发布打包测试套件（`office-lite-runtime`、`release-contract`、`a8-package`、`zip-utils`，15/15 PASS，含缺损 Ajv 闭包与包根符号链接反例）；临时目录新增残留为零。
+- **未执行范围**：二轮独立复审（R2）、Windows 10 验收机、Windows 7 SP1 x64 实机、GUI 窗口首帧渲染、整包交付 ZIP 装配、远端推送与正式门 A/B 均为 `NOT_PERFORMED`。
+
+### 全项目体检与确定性修复（2026-12-03）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人本轮授权审查全仓库，修复可确认的问题并交回待裁决清单。实际分支 `main`，基线 `04b3e30e0e896974c10c2248dbc9093730b0cb84`，开始时工作区干净。
+
+范围覆盖既有 Gateway 响应限额、异常诊断和重试收尾，Git 只读投影，Core 与 Workspace 未使用的内部逻辑，开发机验证入口和当前文档。修正现有合同内的行为，沿用已锁运行时、持久化格式、权限和正式判据。身份、完整性或进程清理证据失配时停止相应下游。涉及发布、目标机窗口、原生变更、历史资产处置或重大产品行为的事项提交负责人复核。
+
+开发机验证覆盖基线日常集合、实际回环 SSE、真实临时 Git 仓库、验证入口的失败收尾及锁定 Electron 身份反例。先构建受影响依赖，再验证消费者及文档差异。证据位于 `outputs/project-audit-04b3e30e/`。
+
+#### 审查与修复结果
+
+盘点基线的 2,347 个跟踪文件。语法扫描覆盖 891 个 JS/TS 文件、330 个 JSON 文件、31 个 Python 文件、4 个 Shell 脚本，未报解析错误。逐项检查当前产品入口和合同，历史资产核对来源及用途。
+
+| 修复 | 开发机原始反例与本地结果 |
+|---|---|
+| [Gateway 行长](../../src/gateway/src/provider/sse-parser.ts) | 旧实现接受两种带换行的超限帧切法。新实现按 UTF-8 字节检查每一段并在解析前拒绝，等于 2 MiB 的行仍可解析。 |
+| [Gateway 诊断与重试](../../src/gateway/src/provider/openai-compatible.ts) | 旧错误回显畸形上游正文，重试成功后仍有监听器。新错误仅含畸形帧计数，退避结束与取消均释放监听器。 |
+| [Git 投影](../../src/git-adapter/src/trusted-projection.ts) | 旧实现遇到 `HEAD` 同名文件时没有差异预览，并把 540,292 字节的中文差异标成未截断。Git 配置查询失败后仍继续读取状态。新实现绑定 `HEAD` 修订、按 UTF-8 字节截断，并在无法确认过滤器配置时显示诊断。 |
+| [本地验证入口](../../scripts/verify_integration.mjs) | 旧实现把不同的 Node 16 次版本视作合格，异常退出遗留运行目录。入口现校验 Electron 22.3.27、Node 16.17.1 和 ABI 110。实际配置缺失及未捕获异常均返回失败，临时目录为零。 |
+| [开发通道夹具](../../scripts/win7-dev/test/channel.test.mjs)和 [RC0708 夹具](../../scripts/release/test/rc0708-lifecycle.test.mjs) | 开发通道测试从证据树迁至系统临时目录，并在退出后核对零新增。RC0708 旧版单测通过时仍留下 6 个目录，复用既有收尾后为零。审查初期的旧版 `outputs/win7-dev/unit-pKE33o` 与 `unit-SxaH2U` 仍待清理裁决。 |
+| [Core](../../src/core/src/a9-agent-loop.ts)、[Workspace](../../src/workspace/src/checkpoint-manager.ts) 与入口文档 | 移除从未读取的问答副本、重复变量和没有调用者的旧快照写入方法。整理当前 CI 与预览状态、D-013 版本、WinHTTP 补丁适用范围及本地检查前置。 |
+
+Node 20.17.0 开发机的基线日常回归为 277 个套件、5,628 项 `PASS`、13 项跳过。修复后 Gateway 367、Git Adapter 108、Core 1,000、Workspace 定向 128、Shell 定向消费者 53 项 `PASS`。Workspace 定向有 1 项平台条件跳过。锁定 Electron 22.3.27 的实际 Node 16.17.1 / ABI 110 下，Gateway 与 Git 定向合计 80 项 `PASS`。开发机 `verify:tools` 五条命令 `PASS`，D-013 平台中立逻辑测试 `PASS`。
+
+发布工具回归首轮缺少根目录可解析的 better-sqlite3。使用现有锁定的 SQLite 3.43.1 / ABI 115 复测，423 项 `PASS`，16 项 `NOT_PERFORMED`。16 项包括 11 项历史归档回放、2 项旧候选包及 3 项 Windows PowerShell 5.1 检查。后续 RC0708 夹具收尾、SSE 字符边界和 Workspace 死代码清理分别有定向复验。
+
+完整 Electron 日常集合、Windows 原生执行、交付 ZIP 装配、Win10/Win7 实机及正式门 A/B 均为 `NOT_PERFORMED`。
+
+#### 待负责人复核
+
+| 顺序 | 问题与证据 | 裁决或后续处理 |
+|---|---|---|
+| 1 | 正式 A9-78 仍缺包身份及 PDFium 正式准入。独立 Alpha.11 线保留正式门 A 锁与进程观察前置。[A9-78 前置项](A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md#正式装配与门-a-的前置项)及[当前状态](../STATUS.md#当前交付进行中的工作与授权) | 若进入正式交付，分别签定候选范围与目标机窗口。 |
+| 2 | 资料索引保留已移出工作区的缓存。开发机用实际 SQLite 逐次索引 5 份文本，再移走对应源文件。缓存仍有 5 条来源记录和 32,063,488 字节，第 6 份触发 `A9_DOCUMENT_INDEX_LIMIT`。[索引实现](../../src/shell/product/a9-document-index.js) | 优先定义面向可重建缓存的淘汰或重建操作。保留选中来源的完整检索结果和数据库上限。 |
+| 3 | 同目录写锁使用 PID 存活判断。过期锁恰逢 PID 复用时继续拒绝接管。[持久化判据](../../src/state/src/a9-persistence.ts)及[ADR-0364](../DECISIONS.md#adr-0364-staging-state-与-shell-修复合入) | 评审进程实例身份、旧锁迁移和恢复路径。 |
+| 4 | Windows CI 仅跑 Runner、Workspace、Git Adapter。当前 Electron 兼容门禁单独跳过本机 ABI 不适用的 SQLite 用例。[CI 配置](../../.github/workflows/ci.yml)和[ADR-0381](../DECISIONS.md#adr-0381-开发机-electron-node-兼容门禁) | 优先补一个包内普通用户启动、SQLite 恢复和退出的真实链路。 |
+| 5 | State 的计量与保留只有宿主接口。自动保留、空间上限和断点策略仍待裁决。Office 保留路径规则已有登记的触发条件。[ADR-0380](../DECISIONS.md#adr-0380-a9-st04-只读存储计量与显式保留保护)和[治理台账 §10.4](../plans/ARCHITECTURE_GOVERNANCE_LEDGER.md#104-触发条件与待办) | 以可恢复证据和明确空间要求决定接线顺序。 |
+| 6 | Shell 的 lint 和 build 重复运行 TypeScript 检查。基线样本中 Workspace、Shell 的日常测试分别耗时 72 秒和 101 秒。发布工具回归耗时 443 秒，测试输出在子进程退出后一次性打印。Renderer、Runtime 与 State 三个文件分别为 7,699、5,259 和 4,980 行。[Shell 入口](../../src/shell/package.json)、[发布验证入口](../../scripts/verify_project.mjs)和[治理台账](../plans/ARCHITECTURE_GOVERNANCE_LEDGER.md#104-触发条件与待办) | 先按实测耗时定位重复工作。保留发布计数和判据，评估运行中输出进度。按已有触发条件做行为等价的局部拆分。 |
+| 7 | `spikes/` 占基线 73,230,915 字节中的 36,346,272 字节。两个历史 helper 工件合计 25,685,839 字节。全树 100 组相同 Blob 的额外逻辑体积共 470,879 字节。`InstaBox Test` 工作流只检查机器环境（对应 `.github/workflows/instabox-test.yml` 已按 ADR-0397 删除）。[归档取回](../acceptance/EVIDENCE_ARCHIVE_RETRIEVAL.md) | 历史工件保留至后续专项归档迁移；按 [ADR-0397](../DECISIONS.md#adr-0397-待复核清理项裁决与低风险清理) 暂不动 `spikes/`。 |
+| 8 | TypeScript 额外检查报告 39 项未使用符号诊断，包括 `a9-office-template.ts` 的两个常量。明细见 `outputs/project-audit-04b3e30e/unused-current.log`。[治理台账 G-14](../plans/ARCHITECTURE_GOVERNANCE_LEDGER.md#2-统一任务台账) | 随 Office 宿主下一次改动处理两个常量。公开参数和历史接口保留调用兼容性。 |
+
+### 全项目删减与简化（2026-12-03）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人授权优先删除已确认无用的代码，再简化其余路径。实际分支为 `main`，基线为 `04b3e30e0e896974c10c2248dbc9093730b0cb84` 加上一轮体检的 19 个未提交文件。
+
+范围为模块内部无调用声明、只写不读的状态、Core 验证结果传递、Gateway SSE 结算和 Shell 本地构建去重。保留公开入口、IPC、持久化格式、终态和安全判据。复用现有检查，验证当前编译产物、SSE 回环报文、Core 终态和审计、工作台草稿及构建失败时的产物隔离。保留真实 Electron Node 兼容检查和发布闭包相关测试。发生行为差异、身份不符或失败后产物超出合同边界时停止关联下游。整份历史资产、已发布接口、目标机和正式签发不在本轮实施范围。
+
+#### 交付与开发机证据
+
+- 删除无调用的工作台助手、Git 分类助手、依赖扫描器包装函数和上下文投影空数组。移除仅写不读的草稿保存标志、旧 Agent 面板 Turn ID，以及 Runner 对原始密钥数组的冗余成员引用。七个模块的 TypeScript 未使用声明诊断从 39 项降至 3 项。
+- [Gateway](../../src/gateway/src/provider/openai-compatible.ts) 用一个值记录已收到的结束原因，使用统一结算标志阻止后续事件，数据段和流尾共用同一处理。 [Core](../../src/core/src/runtime.ts) 验证门直接返回终态，要求再次规划时返回空结果。审批、失败和完成仍由各自的现有事件和结果表达。
+- [Shell 构建](../../src/shell/package.json) 先检查 67 个产品 JS 文件，再执行一次 TypeScript 编译。`npm run lint` 仍可独立运行。 [本地协调器](../../scripts/verify_integration.mjs) 只对已确认覆盖同等检查的构建跳过 lint，匹配不到时执行 lint。新旧真实构建夹具的正常、类型错误和 JS 语法错误结果一致，两种失败均未写出编译产物。七模块编译阶段的子命令由 8 条减为 7 条。
+- 以修改前实际编译产物为对照。22 个回环 SSE 场景、5 条 Core 验证路径和工作台草稿 IPC、错误提示结果一致。两次旧版输出一致。对照仅归一化 Core 状态迁移事件内的墙钟时刻，能检出故意修改的草稿错误文案。上下文投影 CLI 的实际 JSON 输出一致，34 项用例通过。
+- 开发机 Node 20.17.0、SQLite 3.43.1 / ABI 115 的七模块日常集合通过 277 套件、5,634 项，13 项跳过。基线扫描让出事件循环的用例和验收逐字段变异按日常集合规则排除。运行目录零新增残留。校验压缩包 SHA-256 后，macOS Electron 22.3.27 / Node 16.17.1 / ABI 110 定向通过 8 套件、297 项。`verify:tools` 五条命令通过。4 项发布闭包及源码身份夹具通过，夹具临时目录零残留。
+- 按 [ADR-0397](../DECISIONS.md#adr-0397-待复核清理项裁决与低风险清理) 续做 3 项低风险清理：删除 `BackgroundProcessManager.cleanupAll()` 别名并迁移 3 处 Runner 单测至 `dispose({ stopManaged: true })`、移除 `requestTaskContinuation` 未使用的 `requestPrompt` 参数并同步更新 2 处运行时调用与 12 处 State 单测、删除 [Office 模板](../../src/workspace/src/a9-office-template.ts) 私有死常量 `SAFE_TAG_RE` 与 `EMPTY_SHA256`，并删除 `.github/workflows/instabox-test.yml`。修改后在开发机 Node 20.17.0（SQLite 3.43.1 通过共享 `node_modules` 加载）复测：七模块 `tsc --noEmit --noUnusedLocals --noUnusedParameters` 均退出 0 且未使用声明诊断清零；`npm run verify:quick` 通过（7 模块编译与 67 个 product JS 语法检查）；定向测试全部通过且临时目录零新增残留——Runner `tests/background-process-manager.test.ts` 1 套件 58 项、State `tests/a9-task-continue.test.ts` 1 套件 28 项、Workspace `tests/unit/a9-70-office-template.test.ts` 1 套件 3 项、Shell `tests/product/a9-task-continue.test.ts` 与 `tests/product/a9-70-office-template-runtime.test.ts` 2 套件 32 项；`docs:check` 通过（440 文件、102 任务书），`verify:tools` 5 条命令通过。
+
+证据位于 `outputs/project-simplify-04b3e30e/`。实际交付 ZIP、GUI 交互、Win10 与 Win7 验收、正式门 A/B 和发布均为 `NOT_PERFORMED`。
+
+#### 待负责人复核与 ADR-0397 裁决结果
+
+| 事项 | 裁决与当前证据边界 |
+|---|---|
+| D-016 Updater | **暂保留源码与合同**（[ADR-0397](../DECISIONS.md#adr-0397-待复核清理项裁决与低风险清理)）。[实现](../../src/shell/src/updater/updater.ts)和[测试](../../src/shell/tests/updater/updater.test.ts)继续保留至 RC 前确定分发方式；若确认仅做便携 ZIP 外部部署再单立 ADR 整文件退役。 |
+| 历史搜索与 Runner 别名 | **已完成 `cleanupAll()` 清理；同步搜索保留**（[ADR-0397](../DECISIONS.md#adr-0397-待复核清理项裁决与低风险清理)）。已从[后台进程管理器](../../src/runner/src/background-process-manager.ts)删除 `cleanupAll()` 并将仓库内测试迁移至 `dispose({ stopManaged: true })`。产品继续使用[异步历史搜索](../../src/shell/product/a9-agent-runtime.js)，[同步 State 接口](../../src/state/src/a9-persistence.ts)已标注 `@internal` 保留作差分测试对照。 |
+| A8 与 Win7 兼容路径 | **Win7 兼容全留；A8 兼容暂留至 RC 收口前**（[ADR-0397](../DECISIONS.md#adr-0397-待复核清理项裁决与低风险清理)）。保留[桌面入口](../../src/shell/product/main.js) Win7 软件渲染回退、MAX_PATH 与多版本 helper 兼容；[DesktopHost](../../src/shell/product/desktop-host.js) 等 A8 兼容路径延期至 RC 支持矩阵冻结时统一退场。 |
+| 剩余 3 项 TypeScript 诊断 | **已完成清零**（[ADR-0397](../DECISIONS.md#adr-0397-待复核清理项裁决与低风险清理)）。已从 `requestTaskContinuation` 移除未使用的第 4 参数 `requestPrompt` 并同步更新运行时与 State 单测，同时删除[Office 模板](../../src/workspace/src/a9-office-template.ts)内死常量 `SAFE_TAG_RE` 与 `EMPTY_SHA256`（关闭[治理台账 G-14](../plans/ARCHITECTURE_GOVERNANCE_LEDGER.md#2-统一任务台账)）。 |
+| 手动工作流和历史产物 | **已完成工作流删除；`spikes/` 暂保留**（[ADR-0397](../DECISIONS.md#adr-0397-待复核清理项裁决与低风险清理)）。已删除 `.github/workflows/instabox-test.yml`；`spikes/` 暂保留不动，避免无收益工作树删除破坏既有证据引用或与[归档取回流程](../acceptance/EVIDENCE_ARCHIVE_RETRIEVAL.md)脱节。 |
+
 ### 跨平台 CI 目录身份与配对传输修复
 
 本批次为 `APPROVED_FOR_IMPLEMENTATION`。负责人以“按照c推进”批准方案 C，指令由协调者转达。
@@ -24,7 +235,7 @@
 必要验证为 `docs:check`、`verify:tools`、Workspace 定向回归、Electron Node 兼容门禁、`test:local` 和 `verify:release`。
 `workspace` 之外的模块因本批次字段变化失败时停止修改并报告。范围外动作等待负责人授权。
 Gemini 4 Neon（`high`）R2 独立只读复核裁定 `PASS`（`P0=0`、`P1=0`、`P2=0`，关闭 `P1-1`/`P2-1`/`P2-2`），绑定代码提交 `7954287e…` 与文档提交 `3dc48843…`（Linux x64 开发机 Node `20.17.0` 与 Electron `22.3.27` / Node `16.17.1`）。
-已按负责人方案 C 授权（“按照c推进”）快进合入本地 `main`。私有 `staging/main` 托管 CI 运行 `46855477550`（`587e7b95…`）中 Ubuntu 文档工具、`macOS`（含 Electron 22 / Node 16）均 `PASS`；Windows 第 1 轮中 `a9-checkpoint-hardening.test.ts` 与 `a9-70-office-transfer.test.ts` 均 `PASS`，仅既有 `a9-66-67-directory-identity.test.ts:342` 触发 5 秒 NTFS 超时，`--failed` 重跑（第 2 轮）后 **`PASS`**（Windows 三模块全通过）。后续 Win7 实机验证将由本地 macOS 宿主机在负责人授权新 `DEV_CHANNEL` 截止时间与 ADR 续期后开展；公开 `origin` 推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。
+已按负责人方案 C 授权（“按照c推进”）快进合入本地 `main`。私有 `staging/main` 托管 CI 运行 `46855477550`（`587e7b95…`）中 Ubuntu 文档工具、`macOS`（含 Electron 22 / Node 16）均 `PASS`；Windows 第 1 轮中 `a9-checkpoint-hardening.test.ts` 与 `a9-70-office-transfer.test.ts` 均 `PASS`，仅既有 `a9-66-67-directory-identity.test.ts:342` 触发 5 秒 NTFS 超时，`--failed` 重跑（第 2 轮）后 **`PASS`**（Windows 三模块全通过）。后续 Win7 定向验证与发布结果见 [Staging 1319c146 的执行记录](#staging-1319c146-的-win7-开发级定向验证)。
 
 | 提交 | 内容 | 开发机结果 |
 |---|---|---|
@@ -406,6 +617,10 @@ A9-74 为收件箱与提醒的主线任务号。源分支 box/a9-72-inbox-remind
 
 | 任务书 | 类型 | 状态 | Phase-Gate | Win7 验证 |
 |---|---|---|---|---|
+| [A9-83（输入框附件与全自动、系统浏览器与本地预览、权限三选一，ADR-0407、ADR-0408、ADR-0409、ADR-0410）](A9_83_COMPOSER_ATTACHMENTS_AND_FULL_AUTO.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_83_BATCH2_DEVELOPER_VERIFIED | DEV_CHANNEL |
+| [A9-82（工作台 UI/UX 融合改造，ADR-0403、ADR-0404、ADR-0405、ADR-0406）](A9_82_WORKBENCH_UIUX_FUSION.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_82_BATCH3_DEVELOPER_VERIFIED | NOT_PERFORMED |
+| [A9-81（本地知识管理与对话记忆检索，草稿，ADR-0400）](A9_81_KNOWLEDGE_MANAGEMENT_RAG.md) | PRODUCT_EXPERIENCE | DRAFT_READY_FOR_REVIEW | A9_81_DESIGN_PENDING_APPROVAL | NOT_PERFORMED |
+| [A9-80（桌面应用图标与 PE 资源品牌化，ADR-0399）](A9_80_APP_ICON_AND_PE_BRANDING.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_80_IMPLEMENTATION_AUTHORIZED | NOT_PERFORMED |
 | [A9-76（Alpha.11 正式验收与发布）](A9_76_ALPHA11_RELEASE.md) | PRODUCT_RELEASE | APPROVED_FOR_IMPLEMENTATION | NOT_PERFORMED | NOT_PERFORMED |
 | [A9-77（运行中补充本轮，ADR-0367）](A9_77_IN_TURN_STEERING.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_77_DEVELOPER_VERIFIED | NOT_PERFORMED |
 | [A9-78（纯内网办公与执行优化第 1 批）](A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_78_IMPLEMENTATION_AUTHORIZED | NOT_PERFORMED |

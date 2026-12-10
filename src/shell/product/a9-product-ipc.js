@@ -6,6 +6,7 @@
  * 不符一律结构化拒绝。Renderer 不获得 fs/child_process/凭据/任意网络。
  */
 
+const path = require('path');
 const { serializeError } = require('./desktop-host');
 // A9-72 active-conversation rule: the registry owns it; IPC identity checks reuse it.
 const { activeConversationIdOf } = require('./a9-workspace-registry');
@@ -64,6 +65,15 @@ const A9_ACTIONS = Object.freeze({
   HISTORY_SEARCH: 'a9.history.search',
   HISTORY_LOCATE: 'a9.history.locate',
   DELIVERY_GET: 'a9.delivery.get',
+  // A9-83：输入框附件（ADR-0407）；完全访问随 a9.mode.set 保存（ADR-0410）。
+  ATTACHMENT_CHOOSE: 'a9.attachment.choose',
+  ATTACHMENT_STAGE: 'a9.attachment.stage',
+  ATTACHMENT_DISCARD: 'a9.attachment.discard',
+  // A9-83 Batch 2（ADR-0409）：网址交系统浏览器；工作区 HTML 与图片的本地预览。
+  LINK_OPEN: 'a9.link.open',
+  PREVIEW_OPEN: 'a9.preview.open',
+  PREVIEW_LAYOUT: 'a9.preview.layout',
+  PREVIEW_CLOSE: 'a9.preview.close',
 });
 
 /**
@@ -84,6 +94,85 @@ function exactObject(value, keys, code, optionalKeys = []) {
   for (const key of keys) {
     if (!(key in value)) throw Object.assign(new Error(`${code}: missing field '${key}'`), { code });
   }
+}
+
+const ATTACHMENT_ID = /^[a-f0-9]{32}$/;
+
+function payloadInvalid(detail) {
+  return Object.assign(new Error(detail ? `A9_PAYLOAD_INVALID: ${detail}` : 'A9_PAYLOAD_INVALID'), { code: 'A9_PAYLOAD_INVALID' });
+}
+
+function validateAttachmentIds(ids) {
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 10 || new Set(ids).size !== ids.length
+      || ids.some(id => typeof id !== 'string' || !ATTACHMENT_ID.test(id))) {
+    throw payloadInvalid('invalid attachments');
+  }
+}
+
+function attachmentStoreOf(config) {
+  const store = typeof config.getAttachmentStore === 'function' ? config.getAttachmentStore() : null;
+  if (!store) throw Object.assign(new Error('A9_ATTACHMENT_UNAVAILABLE'), { code: 'A9_ATTACHMENT_UNAVAILABLE' });
+  return store;
+}
+
+/** 系统对话框选中的文件逐个暂存；单个失败只列入 rejected，不影响其他文件。 */
+function stageChosenFiles(store, files, workspaceId) {
+  const attachments = [];
+  const rejected = [];
+  for (const file of files) {
+    try { attachments.push(store.stagePath(file, workspaceId)); }
+    catch (error) {
+      // 只转交本模块自己的中文说明；系统错误（含本机路径）只给出代码。
+      const own = typeof error.code === 'string' && /^A9_[A-Z0-9_]{1,60}$/.test(error.code);
+      rejected.push({ name: path.basename(String(file)).slice(0, 255), code: own ? error.code : 'A9_ATTACHMENT_UNREADABLE',
+        ...(own && error.message !== error.code ? { message: error.message } : {}) });
+    }
+  }
+  return { ok: true, attachments, rejected };
+}
+
+const PREVIEW_ID = /^p[1-9][0-9]{0,8}$/;
+const MAX_PREVIEW_COORDINATE = 20000;
+
+/** 预览区矩形（主界面 CSS 像素）；null 表示移走预览视图。 */
+function validatePreviewBounds(bounds) {
+  if (bounds === null) return;
+  exactObject(bounds, ['x', 'y', 'width', 'height'], 'A9_PAYLOAD_INVALID');
+  const { x, y, width, height } = bounds;
+  if (![x, y, width, height].every(Number.isFinite) || x < 0 || y < 0 || x > MAX_PREVIEW_COORDINATE || y > MAX_PREVIEW_COORDINATE
+      || width <= 0 || height <= 0 || width > MAX_PREVIEW_COORDINATE || height > MAX_PREVIEW_COORDINATE) {
+    throw payloadInvalid('preview bounds');
+  }
+}
+
+function hostCapability(config, name, code) {
+  if (typeof config[name] !== 'function') throw Object.assign(new Error(code), { code });
+  return config[name];
+}
+
+/**
+ * ADR-0409：打开网址、摆放与关闭嵌入预览只由宿主完成，不读写工作区，也不等 Runtime 就绪。
+ * 这些请求不带作用域；带作用域视为格式错误。
+ */
+const HOST_ONLY_ACTIONS = Object.freeze([A9_ACTIONS.LINK_OPEN, A9_ACTIONS.PREVIEW_LAYOUT, A9_ACTIONS.PREVIEW_CLOSE]);
+async function handleHostOnlyAction(config, request) {
+  if (request.scope !== undefined) throw Object.assign(new Error('A9_SCOPE_INVALID'), { code: 'A9_SCOPE_INVALID' });
+  const payload = request.payload;
+  if (request.action === A9_ACTIONS.LINK_OPEN) {
+    exactObject(payload, ['url'], 'A9_PAYLOAD_INVALID');
+    if (typeof payload.url !== 'string' || !payload.url || payload.url.length > 2048) throw payloadInvalid('url');
+    return await hostCapability(config, 'openExternalLink', 'A9_LINK_UNAVAILABLE')(payload.url);
+  }
+  if (request.action === A9_ACTIONS.PREVIEW_LAYOUT) {
+    exactObject(payload, ['previewId', 'bounds'], 'A9_PAYLOAD_INVALID');
+    if (typeof payload.previewId !== 'string' || !PREVIEW_ID.test(payload.previewId)) throw payloadInvalid('preview id');
+    validatePreviewBounds(payload.bounds);
+    return hostCapability(config, 'layoutLocalPreview', 'A9_PREVIEW_UNAVAILABLE')(payload.previewId,
+      payload.bounds && { x: payload.bounds.x, y: payload.bounds.y, width: payload.bounds.width, height: payload.bounds.height });
+  }
+  exactObject(payload, ['previewId'], 'A9_PAYLOAD_INVALID');
+  if (typeof payload.previewId !== 'string' || !PREVIEW_ID.test(payload.previewId)) throw payloadInvalid('preview id');
+  return hostCapability(config, 'closeLocalPreview', 'A9_PREVIEW_UNAVAILABLE')(payload.previewId);
 }
 
 function validateToolScenario(scenario) {
@@ -125,6 +214,7 @@ function createA9ProductRequestHandler(options) {
       if (!Object.values(A9_ACTIONS).includes(request.action)) {
         throw Object.assign(new Error(`A9_ACTION_UNAVAILABLE:${request.action}`), { code: 'A9_ACTION_UNAVAILABLE' });
       }
+      if (HOST_ONLY_ACTIONS.includes(request.action)) return await handleHostOnlyAction(config, request);
       const registry = config.workspaceRegistry;
       if ([A9_ACTIONS.CONVERSATION_BROWSE, A9_ACTIONS.HISTORY_SEARCH, A9_ACTIONS.HISTORY_LOCATE, A9_ACTIONS.DELIVERY_GET, A9_ACTIONS.TURN_STEER].includes(request.action) &&
           (request.schemaVersion !== 9 || !request.scope || !registry)) {
@@ -246,7 +336,10 @@ function createA9ProductRequestHandler(options) {
       }
       const resolveRuntime = () => restrictedRuntime ? restrictedScopeRuntime(registry, request) : (registry && request.scope
         ? (inboxAction ? registry.resolveInboxScope(request.scope)
-          : request.action === A9_ACTIONS.WORKDIR_LINK ? registry.resolveWorkdirLinkScope(request.scope) : registry.resolve(request.scope))
+          : request.action === A9_ACTIONS.WORKDIR_LINK ? registry.resolveWorkdirLinkScope(request.scope)
+            // ADR-0406: only this read-only action may name a resident, non-active workspace.
+            : request.action === A9_ACTIONS.CONVERSATION_BROWSE && typeof registry.resolveBrowseScope === 'function'
+              ? registry.resolveBrowseScope(request.scope) : registry.resolve(request.scope))
         : registry ? (registry.getActive() || {}).runtime : null);
       const runtime = restrictedRuntime || (registry && request.scope ? resolveRuntime()
         : config.getA9Runtime ? await config.getA9Runtime() : registry ? resolveRuntime() : null);
@@ -370,8 +463,10 @@ function createA9ProductRequestHandler(options) {
           }
           return await runtime.queryConversation(payload);
         case A9_ACTIONS.MODE_SET: {
-          exactObject(payload, ['mode'], 'A9_PAYLOAD_INVALID');
-          return await runtime.setMode(payload.mode);
+          // ADR-0410：完全访问与权限模式同一次保存；保存顺序由 Runtime 保证。
+          exactObject(payload, ['mode'], 'A9_PAYLOAD_INVALID', ['autoApprove']);
+          if (payload.autoApprove !== undefined && typeof payload.autoApprove !== 'boolean') throw payloadInvalid('autoApprove');
+          return await runtime.setMode(payload.mode, payload.autoApprove === undefined ? undefined : { autoApprove: payload.autoApprove });
         }
         case A9_ACTIONS.PROVIDER_CONFIGURE: {
           if (Object.prototype.hasOwnProperty.call(payload, 'quickSwitch')) {
@@ -407,10 +502,50 @@ function createA9ProductRequestHandler(options) {
           }
           return await runtime.continueTask(payload);
         case A9_ACTIONS.TURN_SUBMIT: {
-          exactObject(payload, ['prompt'], 'A9_PAYLOAD_INVALID', ['toolScenario']);
+          exactObject(payload, ['prompt'], 'A9_PAYLOAD_INVALID', ['toolScenario', 'attachments']);
           validateToolScenario(payload.toolScenario);
+          if (payload.attachments !== undefined) {
+            validateAttachmentIds(payload.attachments);
+            if (typeof payload.prompt !== 'string') throw payloadInvalid('prompt');
+            if (!request.scope) throw Object.assign(new Error('A9_SCOPE_REQUIRED'), { code: 'A9_SCOPE_REQUIRED' });
+            const store = attachmentStoreOf(config);
+            const ids = payload.attachments;
+            const entries = store.take(ids, request.scope.workspaceId);
+            // 暂存只在文件已写入工作区后删除；写入前被拒时保留并告诉界面，用户可以直接重发。
+            let saved = false;
+            const response = await runtime.submitTurn(payload.prompt, {
+              ...(payload.toolScenario !== undefined ? { toolScenario: payload.toolScenario } : {}),
+              attachments: entries, onAttachmentsSaved: () => { saved = true; store.release(ids); },
+            });
+            return saved || !response || response.ok === true ? response : { ...response, attachmentsKept: true };
+          }
           return payload.toolScenario === undefined ? await runtime.submitTurn(payload.prompt)
             : await runtime.submitTurn(payload.prompt, { toolScenario: payload.toolScenario });
+        }
+        case A9_ACTIONS.ATTACHMENT_CHOOSE:
+        case A9_ACTIONS.ATTACHMENT_STAGE:
+        case A9_ACTIONS.ATTACHMENT_DISCARD: {
+          if (!request.scope) throw Object.assign(new Error('A9_SCOPE_REQUIRED'), { code: 'A9_SCOPE_REQUIRED' });
+          const store = attachmentStoreOf(config);
+          const workspaceId = request.scope.workspaceId;
+          if (request.action === A9_ACTIONS.ATTACHMENT_DISCARD) {
+            exactObject(payload, ['id'], 'A9_PAYLOAD_INVALID');
+            if (typeof payload.id !== 'string' || !ATTACHMENT_ID.test(payload.id)) throw payloadInvalid('attachment id');
+            return { ok: true, removed: store.discard(payload.id) };
+          }
+          if (request.action === A9_ACTIONS.ATTACHMENT_STAGE) {
+            exactObject(payload, ['name', 'data'], 'A9_PAYLOAD_INVALID');
+            if (typeof payload.name !== 'string' || !payload.name || payload.name.length > 255
+                || !(payload.data instanceof Uint8Array)) throw payloadInvalid('attachment content');
+            return { ok: true, attachment: store.stageBytes(payload.name, payload.data, workspaceId) };
+          }
+          exactObject(payload, [], 'A9_PAYLOAD_INVALID');
+          if (typeof config.chooseAttachmentFiles !== 'function') {
+            throw Object.assign(new Error('A9_ATTACHMENT_PICKER_UNAVAILABLE'), { code: 'A9_ATTACHMENT_PICKER_UNAVAILABLE' });
+          }
+          const files = await config.chooseAttachmentFiles();
+          if (!Array.isArray(files) || !files.length) return { ok: false, cancelled: true };
+          return stageChosenFiles(store, files, workspaceId);
         }
         case A9_ACTIONS.TURN_STEER: {
           exactObject(payload, ['turnId', 'text'], 'A9_PAYLOAD_INVALID');
@@ -446,6 +581,14 @@ function createA9ProductRequestHandler(options) {
             throw Object.assign(new Error('A9_PAYLOAD_INVALID: invalid html preview path'), { code: 'A9_PAYLOAD_INVALID' });
           }
           return await runtime.previewHtmlReport(payload);
+        }
+        case A9_ACTIONS.PREVIEW_OPEN: {
+          exactObject(payload, ['path', 'placement'], 'A9_PAYLOAD_INVALID');
+          if (typeof payload.path !== 'string' || !payload.path || payload.path.length > 4096
+              || !['panel', 'window'].includes(payload.placement)) throw payloadInvalid('local preview');
+          if (!request.scope) throw Object.assign(new Error('A9_SCOPE_REQUIRED'), { code: 'A9_SCOPE_REQUIRED' });
+          if (typeof runtime.openLocalPreview !== 'function') throw Object.assign(new Error('A9_ACTION_UNAVAILABLE'), { code: 'A9_ACTION_UNAVAILABLE' });
+          return await runtime.openLocalPreview({ path: payload.path, placement: payload.placement });
         }
         case A9_ACTIONS.OFFICE_INSTALL_SKILLS: {
           exactObject(payload, ['confirmed'], 'A9_PAYLOAD_INVALID', ['skillNames']);

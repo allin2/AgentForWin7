@@ -874,9 +874,4 @@ export class BackgroundProcessManager {
       truncated: oldest > 1, status: entry.handle.status, exitCode: entry.handle.exitCode, ownershipState: entry.handle.ownershipState,
       cleanupRequired: entry.handle.cleanupRequired === true, recoveryStatus: entry.handle.recoveryStatus };
   }
-
-  /** 兼容旧入口：停止全部。 */
-  async cleanupAll(): Promise<void> {
-    await this.dispose({ stopManaged: true });
-  }
 }

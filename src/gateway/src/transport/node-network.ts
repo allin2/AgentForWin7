@@ -4,7 +4,6 @@ import * as https from 'https';
 import * as http from 'http';
 import * as fs from 'fs';
 import * as url from 'url';
-import * as net from 'net';
 import * as tls from 'tls';
 import { Duplex } from 'stream';
 import { StringDecoder } from 'string_decoder';

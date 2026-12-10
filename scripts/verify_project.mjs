@@ -31,7 +31,7 @@ export function commandsFor(group, root = repositoryRoot) {
   const script = (name) => [process.execPath, [join(root, 'scripts', name)]];
   if (group === 'docs') return [script('check_docs.mjs')];
   if (group === 'tools') return [
-    ...['test_check_docs.mjs', 'test_module_graph.mjs', 'test_verify_integration.mjs', 'test_verify_project.mjs'].map(script),
+    ...['test_check_docs.mjs', 'test_module_graph.mjs', 'test_security_guards.mjs', 'test_verify_integration.mjs', 'test_verify_project.mjs'].map(script),
     [process.execPath, ['--test', ...releaseGuardTests.map((file) => join(root, 'scripts', file))]],
   ];
   // The existing coordinator owns build-before-test. Do not build twice.

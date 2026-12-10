@@ -117,6 +117,7 @@ export {
   TokenEstimateSource,
   TokenEstimate,
   estimateContextTokens,
+  estimateDisplayTokens,
 } from './token-estimator';
 
 export {
@@ -304,6 +305,8 @@ export {
   A9ResumeApprovalOptions,
   A9QuestionResumeDecision,
   A9VisiblePlan,
+  A9ModelUsageSample,
+  A9TurnUsageSummary,
   A9AgentLoop,
   buildA9ApprovalRequest,
   computeApprovalBindingDigest,

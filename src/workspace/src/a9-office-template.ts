@@ -25,10 +25,8 @@ export const OFFICE_TEMPLATE_LIMITS = Object.freeze({
   maxSamples: 16,
 });
 
-const SAFE_TAG_RE = /^(?:\.|[\p{L}\p{N}_]+(?:\.[\p{L}\p{N}_]+)*)$/u;
 const SAFE_FIELD_RE = /^[\p{L}\p{N}_]+(?:\.[\p{L}\p{N}_]+)*$/u;
 const FORBIDDEN_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
-const EMPTY_SHA256 = crypto.createHash('sha256').update(Buffer.alloc(0)).digest('hex');
 
 export class OfficeTemplateError extends Error {
   constructor(

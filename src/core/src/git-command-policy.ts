@@ -37,6 +37,8 @@ export interface GitCommandDecision {
   reason: string;
   /** 该 git 操作会修改工作区/提交历史（供诚实完成状态跟踪）。 */
   mutatesWorktree: boolean;
+  /** 写远端、改 remote 或无法确认只作用于本地（ADR-0408：全自动下仍须确认）。 */
+  external?: true;
 }
 
 /** 按双引号/单引号与反斜杠转义 tokenize（覆盖常见 Shell 语法，不追求完备 shell 语义）。 */
@@ -146,6 +148,7 @@ function conservativeGitDecision(command: string): GitCommandDecision {
     binding: bindingFor(command, { summary: 'unclassified compound Git execution (full command digest bound)' }),
     reason: '复合 Shell 中检测到 Git 可执行词但无法完整分类，保守要求目标绑定确认',
     mutatesWorktree: true,
+    external: true,
   };
 }
 
@@ -608,6 +611,7 @@ function classifyGitTokens(tokens: string[], originalCommand: string): GitComman
       }),
       reason: '外部 git push 写远端，始终需要绑定目标的确认',
       mutatesWorktree: false,
+      external: true,
     };
   }
 
@@ -691,6 +695,7 @@ function classifyGitTokens(tokens: string[], originalCommand: string): GitComman
         binding: bindingFor(originalCommand, { remote: lastNonFlag(args), summary: `git remote ${args.join(' ')}` }),
         reason: '修改 remote 配置需要确认',
         mutatesWorktree: false,
+        external: true,
       };
     }
     return autonomous(originalCommand, `git ${subcommand} is read-only`);
@@ -706,6 +711,7 @@ function classifyGitTokens(tokens: string[], originalCommand: string): GitComman
     binding: bindingFor(originalCommand, { summary: `git ${subcommand} ${args.join(' ')}`.slice(0, 160) }),
     reason: `git 子命令 ${subcommand} 未在策略中列为可自主执行，保守要求确认`,
     mutatesWorktree: true,
+    external: true,
   };
 }
 
@@ -769,10 +775,6 @@ function bindingFor(
     commandSha256: crypto.createHash('sha256').update(command, 'utf8').digest('hex'),
     summary: partial.summary,
   };
-}
-
-function firstNonFlag(args: string[]): string | undefined {
-  return args.find((a) => !a.startsWith('-'));
 }
 
 function lastNonFlag(args: string[]): string | undefined {

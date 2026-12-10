@@ -1,6 +1,6 @@
 import assert from 'assert/strict';
 import { spawnSync } from 'child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join, relative, sep } from 'path';
 import { fileURLToPath } from 'url';
@@ -19,9 +19,9 @@ const shellSources = {
   'tests/sqlite.test.ts': "import Database from 'better-sqlite3';",
   'tests/worker.test.ts': "const sqliteModule = require.resolve('better-sqlite3');",
 };
-function run({ quick = false, failBuild = false, failTest = false, missingDependency = false, customLint = false, nativeBroken = false, args = [],
+function run({ quick = false, failBuild = false, failTest = false, missingDependency = false, scriptOverrides = {}, nativeBroken = false, args = [],
   platform = 'linux', env = {}, execPath = '/usr/bin/node', caseInsensitiveFs = false,
-  dependencyScan = { violations: [] }, scanFixtureRoot = null, electronMissing = false,
+  dependencyScan = { violations: [] }, securityScan = { checkedFiles: 1, violations: [] }, scanFixtureRoot = null, electronMissing = false,
   packageElectronVersion = '22.3.27', probe = { status: 0, stdout: JSON.stringify(electronVersions) },
   shellDiscovery = { status: 0, stdout: JSON.stringify(Object.keys(shellSources).map((file) => '/repo/src/shell/' + file)) },
 } = {}) {
@@ -33,8 +33,14 @@ function run({ quick = false, failBuild = false, failTest = false, missingDepend
   const logs = [];
   const writtenFiles = new Set();
   let tempSequence = 0;
-  let exitCode = 0;
+  let cleanup;
   const exit = new Error('exit');
+  const mockProcess = {
+    argv: ['node', 'verify', ...(quick ? ['--quick'] : []), ...args], platform, env, execPath,
+    version: 'v22.0.0', versions: { modules: '127' }, exitCode: 0,
+    once(event, listener) { assert.equal(event, 'exit'); cleanup = listener; },
+    exit(code) { this.exitCode = code; throw exit; },
+  };
   try {
     vm.runInNewContext(source, {
       ...moduleGraph,
@@ -44,9 +50,8 @@ function run({ quick = false, failBuild = false, failTest = false, missingDepend
         scans.push(root);
         return scanFixtureRoot ? moduleGraph.scanModuleDependencies(scanFixtureRoot) : dependencyScan;
       },
-      process: { argv: ['node', 'verify', ...(quick ? ['--quick'] : []), ...args], platform, env, execPath,
-        version: 'v22.0.0', versions: { modules: '127' },
-        exit(code) { exitCode = code; throw exit; } },
+      scanSecurityGuards: () => securityScan,
+      process: mockProcess,
       console: { log(message) { logs.push(String(message)); }, error(message) { errors.push(String(message)); } },
       join: (...parts) => parts.join('/'),
       dirname: (file) => file.slice(0, file.lastIndexOf('/')),
@@ -70,12 +75,18 @@ function run({ quick = false, failBuild = false, failTest = false, missingDepend
         if (electronMissing && file.startsWith('/repo/node_modules/electron/')) return false;
         return !(missingDependency && file === '/repo/src/runner/node_modules');
       },
-      readFileSync: (file) => file === '/repo/node_modules/electron/package.json'
-        ? JSON.stringify({ version: packageElectronVersion })
-        : file.endsWith('/package.json')
-        ? JSON.stringify({ scripts: { lint: file.includes('/shell/') || customLint ? 'tsc --noEmit && check-js' : 'tsc --noEmit', build: 'build', test: 'test' } })
-        : shellSources[file.replace('/repo/src/shell/', '')]
-          ?? readFileSync(new URL(`../${file.slice('/repo/'.length)}`, import.meta.url), 'utf8'),
+      readFileSync(file) {
+        if (file === '/repo/node_modules/electron/package.json') {
+          return JSON.stringify({ version: packageElectronVersion });
+        }
+        if (file.endsWith('/package.json')) {
+          const [, , , name] = file.split('/');
+          const { scripts } = JSON.parse(readFileSync(new URL(`../src/${name}/package.json`, import.meta.url), 'utf8'));
+          return JSON.stringify({ scripts: { ...scripts, ...scriptOverrides[name] } });
+        }
+        return shellSources[file.replace('/repo/src/shell/', '')]
+          ?? readFileSync(new URL(`../${file.slice('/repo/'.length)}`, import.meta.url), 'utf8');
+      },
       spawnSync: (command, args, options) => {
         calls.push({ name: options.cwd.split('/').pop(), command, args, env: options.env, shell: options.shell });
         if (args[0] === '-p') return probe;
@@ -86,7 +97,8 @@ function run({ quick = false, failBuild = false, failTest = false, missingDepend
       },
     });
   } catch (error) { if (error !== exit) throw error; }
-  return { calls, exitCode, created, removed, errors, logs, scans };
+  finally { cleanup?.(); }
+  return { calls, exitCode: mockProcess.exitCode, created, removed, errors, logs, scans };
 }
 const full = run();
 assert.equal(full.exitCode, 0);
@@ -108,29 +120,27 @@ for (const { args } of fullTestCalls) {
   assert.ok(!cacheDir.startsWith(verifyTempDir));
 }
 const firstTest = full.calls.findIndex(({ args }) => args[0] === 'test');
-assert.equal(firstTest, 8);
+assert.equal(firstTest, names.length);
 assert.deepEqual(full.calls.slice(0, firstTest).filter(({ args }) => args[1] === 'build').map(({ name }) => name), names);
 assert.deepEqual(full.calls.slice(firstTest).map(({ name }) => name), selectedOrder);
 const quick = run({ quick: true });
 assert.equal(quick.exitCode, 0);
-assert.equal(quick.calls.length, 8);
+assert.equal(quick.calls.length, names.length);
 assert.ok(quick.calls.every(({ args }) => args[0] !== 'test'));
 for (const options of [{ failBuild: true }, { missingDependency: true }]) {
   const failed = run(options);
   assert.equal(failed.exitCode, 1);
   assert.ok(failed.calls.every(({ args }) => args[0] !== 'test'));
   assert.equal(failed.created.length, 1);
-  assert.equal(failed.removed.length, 0);
-  assert.ok(failed.errors.some((line) => line.includes(failed.created[0])));
+  assert.deepEqual(failed.removed.map(item => item.target), failed.created);
 }
 const failedTest = run({ failTest: true });
 assert.equal(failedTest.exitCode, 1);
 assert.ok(failedTest.calls.some(({ args }) => args[0] === 'test'));
 assert.equal(failedTest.created.length, 1);
-assert.equal(failedTest.removed.length, 0);
-assert.ok(failedTest.errors.some((line) => line.includes(failedTest.created[0])));
+assert.deepEqual(failedTest.removed.map(item => item.target), failedTest.created);
 console.log('PASS: build-before-test, quick mode, failed build/test and missing dependency barriers');
-console.log('PASS: TMPDIR/TMP/TEMP scoped to one run directory, deleted only on success, jest cache kept outside');
+console.log('PASS: TMPDIR/TMP/TEMP scoped to one run directory, deleted on success or failure, Jest cache kept outside');
 
 const runner = run({ args: ['--module', 'runner', '--test-file', 'tests/actual.test.ts'] });
 assert.equal(runner.exitCode, 0);
@@ -212,6 +222,8 @@ for (const [options, failure] of [
   [{ probe: { status: 0, stdout: 'not JSON' } }, 'VERIFY_ELECTRON_NODE_IDENTITY_INVALID'],
   [{ probe: { status: 0, stdout: JSON.stringify({ electron: '22.3.27' }) } }, 'VERIFY_ELECTRON_NODE_VERSION_MISMATCH'],
   [{ probe: { status: 0, stdout: JSON.stringify({ ...electronVersions, node: '20.17.0' }) } }, 'VERIFY_ELECTRON_NODE_VERSION_MISMATCH'],
+  [{ probe: { status: 0, stdout: JSON.stringify({ ...electronVersions, node: '16.20.2' }) } }, 'VERIFY_ELECTRON_NODE_VERSION_MISMATCH'],
+  [{ probe: { status: 0, stdout: JSON.stringify({ ...electronVersions, modules: '115' }) } }, 'VERIFY_ELECTRON_NODE_VERSION_MISMATCH'],
 ]) {
   const failed = run({ ...options, args: withElectron });
   assert.equal(failed.exitCode, 1);
@@ -230,9 +242,16 @@ assert.equal(discoveryOutside.exitCode, 1);
 assert.ok(discoveryOutside.errors.some(line => line.includes('VERIFY_SHELL_TEST_PATH_INVALID')));
 console.log('PASS: scoped builds, exact test paths, explicit slow exclusions, native ABI barrier and full regression retained');
 
-const custom = run({ customLint: true, args: ['--module', 'runner'] });
-assert.deepEqual(custom.calls.map(({ args }) => args[1]), ['lint', 'build', '--']);
-console.log('PASS: non-duplicate lint is preserved regardless of module directory');
+for (const scripts of [
+  { lint: 'tsc --noEmit && check-js' },
+  { build: 'build-without-typecheck' },
+  { prelint: 'check-inputs' },
+  { postlint: 'check-results' },
+]) {
+  const custom = run({ scriptOverrides: { runner: scripts }, args: ['--module', 'runner'] });
+  assert.deepEqual(custom.calls.map(({ args }) => args[1]), ['lint', 'build', '--']);
+}
+console.log('PASS: exact duplicate checks run once; custom scripts, lint hooks and unknown builds keep lint');
 
 // Windows: never spawn npm.cmd without a shell (EINVAL since CVE-2024-27980); run npm-cli.js with this Node.
 assert.deepEqual(run({ args: ['--module', 'runner'] }).calls.map(({ command, args }) => [command, args[0]]), [['npm', 'run'], ['npm', 'test']]);
@@ -300,7 +319,7 @@ let blockedCount = 0;
 let builtCount = 0;
 const fixture = mkdtempSync(join(tmpdir(), 'verify-dependency-guard-'));
 try {
-  for (const file of ['scripts/verify_integration.mjs', 'scripts/lib/module_graph.mjs', 'src/core/src/state-machine.ts',
+  for (const file of ['scripts/verify_integration.mjs', 'scripts/lib/module_graph.mjs', 'scripts/lib/security_guards.mjs', 'src/core/src/state-machine.ts',
     'src/core/src/runtime.ts', 'src/core/src/loop-control.ts', 'src/core/src/policy.ts', 'src/workspace/src/apply.ts',
     'src/runner/src/runner.ts', 'src/git-adapter/src/adapter.ts']) {
     mkdirSync(dirname(join(fixture, file)), { recursive: true });
@@ -324,6 +343,7 @@ try {
     const result = spawnSync(process.execPath, [join(fixture, 'scripts/verify_integration.mjs'), '--quick', '--module', 'runner'], {
       encoding: 'utf8', env: { ...process.env, TMPDIR: fixtureTemp, TMP: fixtureTemp, TEMP: fixtureTemp },
     });
+    assert.deepEqual(readdirSync(fixtureTemp), [], 'coordinator left a run directory behind');
     return { status: result.status, stderr: result.stderr, built: existsSync(marker) };
   };
 
@@ -516,6 +536,15 @@ try {
   assert.deepEqual(guarded.calls, []);
   writeFileSync(join(fixture, 'src/runner/tests/x.test.ts'), "// require('./../../state/dist')\nexport {};\n");
   assert.equal(run({ scanFixtureRoot: fixture, args: ['--module', 'runner'] }).exitCode, 0);
+
+  // Security guard failure also blocks before any build or test command runs.
+  const secBlocked = run({
+    args: ['--module', 'runner'],
+    securityScan: { checkedFiles: 1, violations: [{ rule: 'tls-verify', where: 'src/gateway/src/x.ts:1', detail: 'rejectUnauthorized: false' }] },
+  });
+  assert.equal(secBlocked.exitCode, 1);
+  assert.deepEqual(secBlocked.calls, []);
+  assert.ok(secBlocked.errors.some((line) => line.includes('[tls-verify] src/gateway/src/x.ts:1')));
 } finally {
   rmSync(fixture, { recursive: true, force: true });
 }

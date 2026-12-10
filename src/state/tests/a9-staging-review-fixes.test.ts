@@ -72,12 +72,37 @@ describe('staging review P2 regressions', () => {
 
     it('still rebinds healthy metadata, keeps unrelated settings and adds no backup', () => {
       manager.createConversation('s', '/ws-a');
-      manager.setConversationModeOverride('s', '/ws-a', 'read_only');
+      manager.mergeConversationMetadata('s', { keep: 'yes' });
       manager.changeWorkdir('s', '/ws-a', '/ws-b', false);
       expect(row('s').workspace_path).toBe('/ws-b');
       const stored = JSON.parse(row('s').metadata_json);
-      expect(stored).toMatchObject({ modeOverride: { version: 1, mode: 'read_only' }, workdir: { origin: 'linked' } });
+      expect(stored).toMatchObject({ keep: 'yes', workdir: { origin: 'linked' } });
       expect(stored).not.toHaveProperty('_damagedMetadataBackup');
+    });
+
+    // ADR-0411：对话自己的权限模式只适用于原工作区；改名是同一个目录，保留。
+    it.each(['full_access', 'read_only'] as const)('a rebind drops the conversation\'s own %s mode in the same transaction; a rename keeps it', (mode) => {
+      manager.createConversation('s', '/ws-a');
+      manager.mergeConversationMetadata('s', { keep: 'yes' });
+      manager.setConversationModeOverride('s', '/ws-a', mode);
+      manager.changeWorkdir('s', '/ws-a', '/ws-b', false);
+      expect(JSON.parse(row('s').metadata_json)).not.toHaveProperty('modeOverride');
+      expect(JSON.parse(row('s').metadata_json)).toMatchObject({ keep: 'yes' });
+      expect(manager.listConversations('/ws-b').find(item => item.sessionId === 's')).not.toHaveProperty('modeOverride');
+
+      manager.createConversation('r', '/ws-c');
+      manager.setConversationModeOverride('r', '/ws-c', mode);
+      manager.changeWorkdir('r', '/ws-c', '/ws-c-renamed', true);
+      expect(JSON.parse(row('r').metadata_json)).toMatchObject({ modeOverride: { version: 1, mode } });
+    });
+
+    it('a refused rebind keeps the conversation\'s own mode', () => {
+      manager.createConversation('s', '/ws-a');
+      manager.setConversationModeOverride('s', '/ws-a', 'full_access');
+      manager.db.prepare("INSERT INTO a9_workspace_locks (workspace_path, owner_id, acquired_at, heartbeat_at) VALUES ('/ws-b', 'other', 'now', 'now')").run();
+      expect(() => manager.changeWorkdir('s', '/ws-a', '/ws-b', false)).toThrow(expect.objectContaining({ code: 'A9_WORKSPACE_LOCKED' }));
+      expect(JSON.parse(row('s').metadata_json)).toMatchObject({ modeOverride: { version: 1, mode: 'full_access' } });
+      expect(row('s').workspace_path).toBe('/ws-a');
     });
 
     it('a directory rename still refuses a moved conversation with damaged metadata (fail-closed)', () => {

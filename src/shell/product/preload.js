@@ -12,7 +12,7 @@ const intentionalWaits = new Map([
   ['product:a9-request', new Set([
     'a9.provider.configure', 'a9.provider.probe', 'a9.shell.configure', 'a9.workdir.link',
     'a9.turn.submit', 'a9.task.continue', 'a9.turn.resumeApproval', 'a9.question.reply',
-    'a9.turn.stop', 'a9.workspace.close', 'a9.workdir.rename',
+    'a9.turn.stop', 'a9.workspace.close', 'a9.workdir.rename', 'a9.attachment.choose',
   ])],
   ['desktop:request', new Set(['workspace.select'])],
 ]);
@@ -84,7 +84,7 @@ function a8Request(action, sessionId, payload) {
 
 function a9Request(action, payload, scope) {
   return invokeObserved('product:a9-request', {
-    schemaVersion: scope || ['a9.workspace.list', 'a9.workspace.activate', 'a9.workspace.close', 'a9.workdir.start', 'a9.conversation.browse', 'a9.history.search', 'a9.history.locate', 'a9.delivery.get'].includes(action) || action === 'a9.snapshot.get' ? 9 : action === 'a9.queue.update' ? 8 : 7,
+    schemaVersion: scope || ['a9.workspace.list', 'a9.workspace.activate', 'a9.workspace.close', 'a9.workdir.start', 'a9.conversation.browse', 'a9.history.search', 'a9.history.locate', 'a9.delivery.get', 'a9.link.open', 'a9.preview.layout', 'a9.preview.close'].includes(action) || action === 'a9.snapshot.get' ? 9 : action === 'a9.queue.update' ? 8 : 7,
     action,
     payload: payload || {},
     ...(scope ? { scope } : {}),
@@ -123,12 +123,25 @@ function createA9Api(scope) {
     searchHistory: values => boundRequest('a9.history.search', values),
     locateHistory: values => boundRequest('a9.history.locate', values),
     getDelivery: values => boundRequest('a9.delivery.get', values),
-    setMode: (mode) => boundRequest('a9.mode.set', { mode }),
+    // ADR-0410：autoApprove 只随 full_access 传入（完全访问 / 请求审批）。省略时权限模式若变化则清除该范围的完全访问。
+    setMode: (mode, autoApprove) => boundRequest('a9.mode.set', autoApprove === undefined ? { mode } : { mode, autoApprove }),
     configureProvider: (values) => boundRequest('a9.provider.configure', values),
     probeProvider: () => boundRequest('a9.provider.probe', {}),
     previewImage: (conversationId, reference) => boundRequest('a9.image.preview', { conversationId, reference }),
     configureShell: (values) => boundRequest('a9.shell.configure', values),
-    submitTurn: (prompt, toolScenario) => boundRequest('a9.turn.submit', { prompt, ...(toolScenario !== undefined ? { toolScenario } : {}) }),
+    submitTurn: (prompt, toolScenario, attachments) => boundRequest('a9.turn.submit', {
+      prompt, ...(toolScenario !== undefined ? { toolScenario } : {}), ...(attachments !== undefined ? { attachments } : {}),
+    }),
+    // A9-83 / ADR-0407：➕ 由主进程弹系统对话框读文件；粘贴/拖入只交文件名与内容，不交本机路径。
+    chooseAttachments: () => boundRequest('a9.attachment.choose', {}),
+    stageAttachment: (name, data) => boundRequest('a9.attachment.stage', { name, data }),
+    discardAttachment: id => boundRequest('a9.attachment.discard', { id }),
+    // A9-83 Batch 2 / ADR-0409：网址交系统浏览器；工作区 HTML 与图片在信息面板本地预览。
+    // 打开网址与预览的摆放、关闭只由宿主完成，不带作用域。
+    openExternalLink: url => a9Request('a9.link.open', { url }),
+    openLocalPreview: (path, placement) => boundRequest('a9.preview.open', { path, placement }),
+    layoutLocalPreview: (previewId, bounds) => a9Request('a9.preview.layout', { previewId, bounds }),
+    closeLocalPreview: previewId => a9Request('a9.preview.close', { previewId }),
     steerTurn: (turnId, text) => boundRequest('a9.turn.steer', { turnId, text }),
     continueTask: (conversationId, taskId, interruptedTurnId, recoveryRevision) => boundRequest('a9.task.continue', {
       conversationId, taskId, interruptedTurnId, recoveryRevision,

@@ -129,6 +129,23 @@ describe('A9-05: trusted git projection on real temp repositories', () => {
     expect(projection.diffPreview).toContain('demo changed');
   });
 
+  it('projects the diff against the HEAD revision even when a file is named HEAD', async () => {
+    fs.writeFileSync(path.join(repo, 'HEAD'), 'ordinary file\n', 'utf8');
+    fs.writeFileSync(path.join(repo, 'README.md'), '# demo changed\n', 'utf8');
+    const projection = await projectTrustedGit(repo);
+    expect(projection.diffPreview).toContain('+# demo changed');
+    expect(projection.diagnostics?.some(item => item.operation === 'diff') ?? false).toBe(false);
+  });
+
+  it('caps a multibyte diff preview at 512 KiB without splitting a character', async () => {
+    fs.writeFileSync(path.join(repo, 'README.md'), '中'.repeat(180_000) + '\n', 'utf8');
+    const projection = await projectTrustedGit(repo);
+    expect(projection.diffPreview).toContain('中');
+    expect(projection.diffTruncated).toBe(true);
+    expect(Buffer.byteLength(projection.diffPreview, 'utf8')).toBeLessThanOrEqual(512 * 1024);
+    expect(projection.diffPreview).not.toContain('\uFFFD');
+  });
+
   it('reports active hooks and credential helpers as external mechanisms', async () => {
     fs.writeFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\necho hook\n');
     fs.chmodSync(path.join(repo, '.git', 'hooks', 'pre-commit'), 0o755);
@@ -295,7 +312,7 @@ describe('A9-05: trusted git projection on real temp repositories', () => {
     ]));
   });
 
-  it('reports a Git config command failure from a delegated fake Git', async () => {
+  it('reports a Git config failure and omits status and diff when filters cannot be enumerated', async () => {
     const oldPath = process.env.PATH;
     const fakeRoot = makeTempDir('a9-git-config-fake-');
     try {
@@ -310,13 +327,16 @@ describe('A9-05: trusted git projection on real temp repositories', () => {
         '',
       ].join('\n'));
       process.env.PATH = `${fakeRoot}${path.delimiter}${oldPath || ''}`;
+      fs.writeFileSync(path.join(repo, 'README.md'), '# demo changed\n', 'utf8');
 
       const projection = await projectTrustedGit(repo);
       expect(fakeCalls()).toBeGreaterThan(0);
       expect(projection.diagnostics).toEqual(expect.arrayContaining([
-        expect.objectContaining({ code: 'A9_GIT_CONFIG_UNREADABLE' }),
+        expect.objectContaining({ code: 'A9_GIT_CONFIG_UNREADABLE', operation: 'config filters' }),
       ]));
-      expect(projection.diagnostics?.some((item) => item.operation.startsWith('config'))).toBe(true);
+      expect(projection.clean).toBeUndefined();
+      expect(projection.entries).toEqual([]);
+      expect(projection.diffPreview).toBe('');
     } finally {
       process.env.PATH = oldPath;
       fs.rmSync(fakeRoot, { recursive: true, force: true });

@@ -342,7 +342,7 @@ class BoundedDiffBuilder {
   private readonly contentLimit: number;
   private readonly notice: string;
 
-  constructor(private readonly maxBytes: number) {
+  constructor(maxBytes: number) {
     this.notice = `\n[diff preview truncated at ${maxBytes} bytes; not a complete patch]\n`;
     this.contentLimit = Math.max(0, maxBytes - Buffer.byteLength(this.notice, 'utf8'));
   }

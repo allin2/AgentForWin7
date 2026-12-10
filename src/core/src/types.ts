@@ -127,6 +127,8 @@ export interface PolicyDecision {
   reason?: string;
   /** 附加条件列表 */
   conditions?: string[];
+  /** ASK 且只作用于本机（ADR-0408）：用户开启全自动时可自动批准；外部写入与系统级变更永不置位。 */
+  autoApprovable?: true;
 }
 
 /** Policy outcomes are distinct from transport/approval errors. */

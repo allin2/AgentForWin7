@@ -6,7 +6,7 @@
  * Replay semantics (ADR-0026/ADR-0029).
  */
 
-import { Event, EventType, StateError, StateErrorCode } from './types';
+import { Event, EventType } from './types';
 import { IEventStore } from './store';
 
 /** Result of a replay operation. */

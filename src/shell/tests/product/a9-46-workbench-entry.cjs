@@ -111,7 +111,7 @@ async function run() {
   win = new BrowserWindow({ ...createWindowOptions(path.join(productRoot, 'preload.js')),
     minWidth: 1, minHeight: 1 });
   win.setContentSize(1366, 768);
-  installSessionPolicy(win.webContents.session, path.join(productRoot, 'renderer'), { onRequestBlocked: url => report.blockedRequests.push(url) });
+  installSessionPolicy(win.webContents.session, { rendererRoot: path.join(productRoot, 'renderer'), onRequestBlocked: url => report.blockedRequests.push(url) });
   installWindowPolicy(win, path.join(productRoot, 'renderer'));
   win.webContents.on('preload-error', (_event, _file, error) => report.errors.push(error.message));
   win.webContents.on('console-message', (_event, level, message) => { if (level >= 3) report.errors.push(message); });

@@ -602,7 +602,7 @@ describe('A9-57 read-only browsing while the execution conversation runs', () =>
     expect(view.node('browse-facts').children[0].textContent).toContain('更早的请求');
     expect(view.node('browse-facts-older').hidden).toBe(true);
     // 单条超长文本有界截断并明示。
-    expect(view.node('browse-events').children[0].textContent).toContain('[已截断；完整内容见持久化事件与日志]');
+    expect(view.node('browse-events').children[0].textContent).toContain('[已截断；完整内容见过程记录与日志]');
     for (let page = 0; page < 4; page += 1) { await view.node('browse-events-older').fire('click'); await view.settle(); }
     const eventPayloads = view.browseCalls().filter((call) => call.args[0].kind === 'events').map((call) => call.args[0]);
     expect(eventPayloads[1]).toEqual({ conversationId: 'conv-b', kind: 'events', limit: 150, beforeEventId: 9851 });

@@ -398,3 +398,18 @@
 | ADR-0394 | Staging 1319c146 检查器抽屉就绪复验 | Accepted |
 | ADR-0395 | Staging 1319c146 启动器进程隔离复验 | Accepted |
 | ADR-0396 | Staging 1319c146 内部开发预览限定接受与同字节发布 | Accepted |
+| ADR-0397 | 待复核清理项裁决与低风险清理 | Accepted |
+| ADR-0398 | 打包复制阶段剔除运行时依赖中的非运行期 TypeScript 与 Source Map 文件 | Accepted |
+| ADR-0399 | 桌面应用图标与 PE 资源品牌化（Tier 1 + Tier 2A） | Accepted |
+| ADR-0400 | A9-81 本地知识管理与对话记忆检索基线 | Proposed |
+| ADR-0401 | 工具结果摘要、权限后果提示与检查器“改动”面板去开发者信息 | Accepted |
+| ADR-0402 | 对话列表复用空白对话、窄桌面先收起信息面板、等待进度与界面术语 | Accepted |
+| ADR-0403 | 工作台外壳减法、主栏随侧栏扩宽与悬浮输入栏（A9-82 Batch 1） | Accepted |
+| ADR-0404 | 输入栏思考强度、上下文占用环、生成速度与执行卡片（A9-82 Batch 2） | Accepted |
+| ADR-0405 | 同屏双对话分屏：焦点栏即活动对话（A9-82 Batch 3） | Accepted |
+| ADR-0406 | 分屏另一栏实时只读：browse 放宽到驻留工作区（A9-82 Batch 3 追加） | Accepted |
+| ADR-0407 | 输入框附件：➕ 从文件夹添加、粘贴与拖入（A9-83） | Accepted |
+| ADR-0408 | 全自动：标准开发下高影响操作改为自动批准并逐条留痕（A9-83） | Accepted |
+| ADR-0409 | 链接用系统浏览器打开，工作区 HTML 与图片在信息面板本地预览（A9-83 Batch 2） | Accepted |
+| ADR-0410 | 权限三选一：只读分析、请求审批、完全访问，完全访问按工作区保存（A9-83） | Accepted |
+| ADR-0411 | 重新关联的对话沿用目标工作区的权限；改名与关联前先清除旧位置的完全访问（A9-83） | Accepted |

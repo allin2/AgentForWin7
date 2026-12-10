@@ -225,7 +225,9 @@ describe('A9-57 real SQLite/runtime/scoped IPC browse without a port', () => {
           expect((await f.call('a9.conversation.browse', payload, executionScope, version)).error.code).toBe('A9_SCOPE_REQUIRED');
         }
         expect((await f.call('a9.conversation.browse', payload)).error.code).toBe('A9_SCOPE_REQUIRED');
-        expect((await f.call('a9.conversation.browse', payload, foreign)).error.code).toBe('A9_SCOPE_STALE');
+        // ADR-0406: a resident workspace scope now resolves, but its Runtime still refuses a target from another workspace.
+        expect((await f.call('a9.conversation.browse', payload, foreign)).error.code).toBe('A9_CONVERSATION_MISMATCH');
+        expect((await f.call('a9.conversation.browse', payload, { ...foreign, conversationId: b })).error.code).toBe('A9_SCOPE_STALE');
         expect((await f.call('a9.conversation.browse', payload, { ...executionScope, conversationId: b })).error.code).toBe('A9_SCOPE_STALE');
         expect((await f.call('a9.conversation.browse', payload, { workspaceId: executionScope.workspaceId })).error.code).toBe('A9_SCOPE_INVALID');
       }
@@ -234,6 +236,60 @@ describe('A9-57 real SQLite/runtime/scoped IPC browse without a port', () => {
       const denied = await f.handler({ trusted: false }, { schemaVersion: 9, action: 'a9.conversation.browse',
         scope: executionScope, payload: { conversationId: b, kind: 'facts' } });
       expect(denied.error.code).toBe('RENDERER_CAPABILITY_DENIED');
+    } finally { await f.close(); }
+  });
+
+  it('ADR-0406 browses a resident non-active workspace read-only; every other action keeps the active scope', async () => {
+    const f = fixture();
+    try {
+      const executionScope = f.scope();
+      const foreignEntry = f.registry.activate(f.otherWorkspace);
+      const foreign = f.scope();
+      f.registry.activate(f.workspace);
+      expect(f.scope()).toEqual(executionScope);
+      const before = state(f);
+      for (const kind of ['facts', 'events']) {
+        const page = await f.call('a9.conversation.browse', { conversationId: foreign.conversationId, kind }, foreign);
+        expect(page).toMatchObject({ ok: true, conversationId: foreign.conversationId });
+        // The scope must still name that workspace's active conversation.
+        expect((await f.call('a9.conversation.browse', { conversationId: foreign.conversationId, kind },
+          { ...foreign, conversationId: 'not-the-active-one' })).error.code).toBe('A9_SCOPE_STALE');
+        // A target from the active workspace cannot be read through the resident scope.
+        expect((await f.call('a9.conversation.browse', { conversationId: executionScope.conversationId, kind }, foreign)).error.code)
+          .toBe('A9_CONVERSATION_MISMATCH');
+      }
+      // Reading never activates the resident workspace or changes either execution identity.
+      expect(f.scope()).toEqual(executionScope);
+      expect(f.registry.getActive().workspaceId).toBe(executionScope.workspaceId);
+      expect(foreignEntry.runtime.getSnapshot({ conversationPage: true }).activeConversationId).toBe(foreign.conversationId);
+      expect(state(f)).toEqual(before);
+      const others: Array<[string, any]> = [
+        ['a9.snapshot.get', {}], ['a9.events.query', { conversationId: foreign.conversationId }],
+        ['a9.conversation.query', { conversationId: foreign.conversationId }], ['a9.history.search', { query: 'x', limit: 20 }],
+        ['a9.history.locate', { conversationId: foreign.conversationId, source: 'event', id: 1 }],
+        ['a9.delivery.get', { conversationId: foreign.conversationId, turnId: 'turn-1' }],
+        ['a9.turn.submit', { prompt: 'x' }], ['a9.turn.stop', {}], ['a9.draft.save', { text: 'x' }],
+        ['a9.checkpoint.list', {}], ['a9.mode.set', { mode: 'read_only' }], ['a9.conversation.create', {}],
+        ['a9.conversation.activate', { conversationId: foreign.conversationId }],
+      ];
+      for (const [action, payload] of others) {
+        const response = await f.call(action, payload, foreign);
+        expect([action, response.ok]).toEqual([action, false]);
+        expect([action, response.error.code]).toEqual([action, 'A9_SCOPE_STALE']);
+      }
+      expect(state(f)).toEqual(before);
+      // The resident directory identity is re-admitted on every read: a moved directory is stale.
+      fs.renameSync(f.otherWorkspace, `${f.otherWorkspace}-moved`);
+      try {
+        expect((await f.call('a9.conversation.browse', { conversationId: foreign.conversationId, kind: 'facts' }, foreign)).error.code)
+          .toBe('A9_SCOPE_STALE');
+      } finally { fs.renameSync(`${f.otherWorkspace}-moved`, f.otherWorkspace); }
+      expect(await f.call('a9.conversation.browse', { conversationId: foreign.conversationId, kind: 'facts' }, foreign))
+        .toMatchObject({ ok: true });
+      await f.registry.close(foreign.workspaceId);
+      expect((await f.call('a9.conversation.browse', { conversationId: foreign.conversationId, kind: 'facts' }, foreign)).error.code)
+        .toBe('A9_SCOPE_STALE');
+      expect(f.scope()).toEqual(executionScope);
     } finally { await f.close(); }
   });
 

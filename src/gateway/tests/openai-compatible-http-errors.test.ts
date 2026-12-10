@@ -1,4 +1,5 @@
 import * as http from 'http';
+import { getEventListeners } from 'events';
 import { AddressInfo, Socket } from 'net';
 import { ErrorCode, FinishReason, GatewayError, OpenAICompatibleProvider, OpenAIProviderConfig } from '../src';
 
@@ -245,7 +246,7 @@ describe('A9-49 bounded HTTP error receipt (loopback only)', () => {
     const call = send({ retryConfig: { maxRetries: 1, initialDelayMs: 1, maxDelayMs: 1, backoffMultiplier: 1 } });
     expect(await within(call.pending)).toMatchObject({ content: 'recovered 中', finishReason: FinishReason.STOP });
     expect(hits).toBe(2);
-    expect(call.remove).toHaveBeenCalledTimes(2);
+    expect(getEventListeners(call.controller.signal, 'abort')).toHaveLength(0);
     await within(Promise.all(closures));
     expect(sockets.size).toBe(0);
   });

@@ -7,6 +7,7 @@ const path = require('path');
 const {
   app,
   BrowserWindow,
+  BrowserView,
   dialog,
   shell,
   ipcMain,
@@ -30,27 +31,40 @@ const {
 // more, and an illegal late call must not be turned into a product failure.
 if (process.platform === 'win32' && !app.isReady()) app.disableHardwareAcceleration();
 const {
+  APP_USER_MODEL_ID,
+  PRODUCT_DISPLAY_NAME,
   createWindowOptions,
   isTrustedLocalUrl,
+  resolveAppIconPath,
 } = require('./policy');
-const { createDesktopRequestHandler } = require('./desktop-ipc');
-const { createA8ProductRequestHandler, ACTIONS: A8_ACTIONS } = require('./a8-product-ipc');
+if (typeof app.setName === 'function') app.setName(PRODUCT_DISPLAY_NAME);
+if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
+  app.setAppUserModelId(APP_USER_MODEL_ID);
+}
 const { createA9ProductRequestHandler, A9_ACTIONS } = require('./a9-product-ipc');
-const { createA9AgentRuntime, openA9RuntimePersistence, normalizeConversationTitle } = require('./a9-agent-runtime');
 const { createSnapshotPushNotifier } = require('./a9-snapshot-push');
 const { createA9WorkspaceRegistry } = require('./a9-workspace-registry');
 const { createA9ReminderService } = require('./a9-reminder-service');
 const { createA9NotificationCenter } = require('./a9-notification-center');
 const { loadA9PackageRuntime, resolveProductSibling } = require('./a9-package-runtime');
-const { createActiveWorkspaceStore } = require('./active-workspace-store');
 const { installSessionPolicy, installWindowPolicy } = require('./security-policy');
-const { createRestrictedHtmlPreviewManager } = require('./a9-office-preview');
-const { createDesktopHost } = require('./desktop-host');
-const { createDpapiCredentialVault } = require('./credential-vault');
-const { createProductRunner } = require('./runner-runtime');
-const { createRcComposition } = require('./rc-composition');
-const { schemaValidator } = require('../dist/ipc/schema');
 const { IPCDirection, IPCMessageType } = require('../dist/ipc/messages');
+
+let a9AgentRuntimeModule = null;
+function getA9AgentRuntimeModule() {
+  if (!a9AgentRuntimeModule) a9AgentRuntimeModule = require('./a9-agent-runtime');
+  return a9AgentRuntimeModule;
+}
+let schemaValidatorInstance = null;
+function getSchemaValidator() {
+  if (!schemaValidatorInstance) schemaValidatorInstance = require('../dist/ipc/schema').schemaValidator;
+  return schemaValidatorInstance;
+}
+let a8ProductIpcModule = null;
+function getA8ProductIpcModule() {
+  if (!a8ProductIpcModule) a8ProductIpcModule = require('./a8-product-ipc');
+  return a8ProductIpcModule;
+}
 
 const productRoot = __dirname;
 const rendererRoot = path.join(productRoot, 'renderer');
@@ -174,14 +188,20 @@ function awaitStartupInitialization() {
 }
 
 function registerDiagnosticIpc(channel, handler) {
-  const actions = new Set(Object.values(channel === 'product:a9-request' ? A9_ACTIONS || {}
-    : channel === 'product:a8-request' ? A8_ACTIONS || {} : IPCMessageType));
+  let actions = null;
+  function getActions() {
+    if (!actions) {
+      actions = new Set(Object.values(channel === 'product:a9-request' ? A9_ACTIONS || {}
+        : channel === 'product:a8-request' ? (getA8ProductIpcModule().ACTIONS || {}) : IPCMessageType));
+    }
+    return actions;
+  }
   ipcMain.handle(channel, async (event, ...args) => {
     const request = args[0];
     // Resolve only an exact known action. Unknown/untrusted strings are never
     // copied from a request into persistent diagnostics.
     const candidate = request && (channel === 'desktop:request' ? request.type : request.action);
-    const action = actions.has(candidate) ? candidate : 'unknown';
+    const action = getActions().has(candidate) ? candidate : 'unknown';
     const recordStart = validRendererSender(event) && channel !== 'product:get-diagnostics' && action !== 'unknown';
     const operation = flightRecorder.begin('ipc', { channel, action }, recordStart);
     if (recordStart) await operation.ready;
@@ -918,7 +938,12 @@ function createMainWindow() {
   const window = new BrowserWindow(createWindowOptions(preloadPath));
   window.setMenuBarVisibility(false);
   installWindowPolicy(window, rendererRoot);
+  // ADR-0409：主界面重新加载或崩溃时，嵌入的本地预览随之关闭，不留在新页面上。
+  window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace && a9LocalPreviewManager) a9LocalPreviewManager.closeEmbedded();
+  });
   window.webContents.on('render-process-gone', (_event, details) => {
+    if (a9LocalPreviewManager) a9LocalPreviewManager.closeEmbedded();
     void diagnosticsLog.record('render-process-gone', {
       reason: ['clean-exit', 'abnormal-exit', 'killed', 'crashed', 'oom', 'launch-failed', 'integrity-failure'].includes(details.reason) ? details.reason : 'unknown',
       exitCode: details.exitCode,
@@ -965,7 +990,8 @@ function createMainWindow() {
   });
   window.on('closed', () => {
     a9SnapshotPush.close();
-    a9HtmlPreviewManager.closeAll();
+    if (a9HtmlPreviewManager) a9HtmlPreviewManager.closeAll();
+    if (a9LocalPreviewManager) a9LocalPreviewManager.closeAll();
     mainWindow = null;
   });
   window.loadFile(rendererEntry).catch((error) => {
@@ -998,7 +1024,7 @@ function sendProductEvent(type, sessionId, payload) {
     timestamp: new Date().toISOString(),
     payload,
   };
-  const validation = schemaValidator.validateMessage(message);
+  const validation = getSchemaValidator().validateMessage(message);
   if (!validation.valid) {
     runtimeState.errors.push('invalid-product-event:' + validation.errors.join(';'));
     return;
@@ -1007,33 +1033,75 @@ function sendProductEvent(type, sessionId, payload) {
   mainWindow.webContents.send('desktop:event', message);
 }
 
-const handleDesktopRequest = createDesktopRequestHandler({
-  getDesktopHost: () => desktopHost,
-  isValidRendererSender: validRendererSender,
-  runtimeState,
-  buildDiagnostics,
-  sendProductEvent,
-  chooseWorkspace: async () => {
-    const result = await dialog.showOpenDialog(mainWindow, {
-      title: '选择代码工作区',
-      properties: ['openDirectory'],
+let handleDesktopRequestInstance = null;
+function handleDesktopRequest(event, ...args) {
+  if (!handleDesktopRequestInstance) {
+    const { createDesktopRequestHandler } = require('./desktop-ipc');
+    handleDesktopRequestInstance = createDesktopRequestHandler({
+      getDesktopHost: () => desktopHost,
+      isValidRendererSender: validRendererSender,
+      runtimeState,
+      buildDiagnostics,
+      sendProductEvent,
+      chooseWorkspace: async () => {
+        const result = await dialog.showOpenDialog(mainWindow, {
+          title: '选择代码工作区',
+          properties: ['openDirectory'],
+        });
+        if (result.canceled || result.filePaths.length === 0) return null;
+        return result.filePaths[0];
+      },
     });
-    if (result.canceled || result.filePaths.length === 0) return null;
-    return result.filePaths[0];
-  },
-});
+  }
+  return handleDesktopRequestInstance(event, ...args);
+}
+
+let handleA8ProductRequestInstance = null;
+function handleA8ProductRequest(event, ...args) {
+  if (!handleA8ProductRequestInstance) {
+    handleA8ProductRequestInstance = getA8ProductIpcModule().createA8ProductRequestHandler({
+      getDesktopHost: () => desktopHost,
+      isValidRendererSender: validRendererSender,
+      // A9 still reuses A8's bounded workspace-read DTOs. Deferred Review
+      // mutations are enabled only by the explicit historical smoke entry.
+      allowReviewMutations: legacyRendererRequested,
+    });
+  }
+  return handleA8ProductRequestInstance(event, ...args);
+}
 
 registerDiagnosticIpc('desktop:request', withStartupBarrier(handleDesktopRequest));
-registerDiagnosticIpc('product:a8-request', withStartupBarrier(createA8ProductRequestHandler({
-  getDesktopHost: () => desktopHost,
-  isValidRendererSender: validRendererSender,
-  // A9 still reuses A8's bounded workspace-read DTOs. Deferred Review
-  // mutations are enabled only by the explicit historical smoke entry.
-  allowReviewMutations: legacyRendererRequested,
-})));
+registerDiagnosticIpc('product:a8-request', withStartupBarrier(handleA8ProductRequest));
 
 // A9 Trusted Agent Runtime（A9-06）：Renderer 只经此窄 IPC 访问。
-const a9HtmlPreviewManager = createRestrictedHtmlPreviewManager({ BrowserWindow, session });
+let a9HtmlPreviewManager = null;
+function getA9HtmlPreviewManager() {
+  if (!a9HtmlPreviewManager) {
+    const { createRestrictedHtmlPreviewManager } = require('./a9-office-preview');
+    a9HtmlPreviewManager = createRestrictedHtmlPreviewManager({ BrowserWindow, session });
+  }
+  return a9HtmlPreviewManager;
+}
+// A9-83 Batch 2（ADR-0409）：工作区 HTML 与图片的本地预览（嵌入信息面板或独立窗口），以及系统浏览器打开网址。
+let a9LocalPreviewManager = null;
+function getA9LocalPreviewManager() {
+  if (!a9LocalPreviewManager) {
+    const { createLocalPreviewManager } = require('./a9-local-preview');
+    a9LocalPreviewManager = createLocalPreviewManager({
+      BrowserView, BrowserWindow, session,
+      getHostWindow: () => mainWindow,
+      onCleanupError: (error) => {
+        void diagnosticsLog.record('a9-local-preview-cleanup-failed', { errorCode: (error && error.code) || 'A9_PREVIEW_CLEANUP_FAILED' });
+      },
+    });
+  }
+  return a9LocalPreviewManager;
+}
+let a9ExternalLinks = null;
+function getA9ExternalLinks() {
+  if (!a9ExternalLinks) a9ExternalLinks = require('./a9-external-link').createExternalLinkOpener();
+  return a9ExternalLinks;
+}
 // C3：Runtime 状态变化经合并后推送 'a9:snapshot:updated'，Renderer 据此按需重读快照。
 const a9SnapshotPush = createSnapshotPushNotifier({
   send: (channel, payload) => {
@@ -1063,7 +1131,14 @@ const a9Notifications = createA9NotificationCenter({
   isForeground: a9WindowForeground,
   sendToRenderer: sendA9Notification,
   // Electron 22 Tray is created only while a balloon is pending and destroyed afterwards. Only Windows reaches it.
-  createTray: () => new Tray(nativeImage.createFromDataURL(A9_NOTIFICATION_TRAY_ICON)),
+  createTray: () => {
+    const iconPath = resolveAppIconPath();
+    const trayImage = iconPath ? nativeImage.createFromPath(iconPath) : null;
+    if (trayImage && typeof trayImage.isEmpty === 'function' && !trayImage.isEmpty()) {
+      return new Tray(trayImage);
+    }
+    return new Tray(nativeImage.createFromDataURL(A9_NOTIFICATION_TRAY_ICON));
+  },
   openDueList: () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
@@ -1104,9 +1179,18 @@ const a9Workspaces = createA9WorkspaceRegistry({
   onSnapshotChanged: change => a9SnapshotPush.notify(change),
   getDocumentsPath: () => app.getPath('documents'),
   getDataRoot: getA9DataRoot,
+  // ADR-0410 / ADR-0411：默认目录新建、改名与关联时，让完全访问标记跟着目录走；重新关联时清除对话自己的完全访问
+  // （与 Runtime 同一设置文件、同一键算法）。
+  autoApprove: {
+    scopeFor: workspaceRoot => getA9AgentRuntimeModule().workspaceAutoApproveScopeFor(workspaceRoot),
+    conversationScopeFor: conversationId => getA9AgentRuntimeModule().conversationAutoApproveScopeFor(conversationId),
+    enabled: scope => getA9AutoApproveStore().enabled(scope),
+    set: (scope, enabled) => getA9AutoApproveStore().set(scope, enabled),
+    diagnostic: entry => { void diagnosticsLog.record('a9-auto-approve-diagnostic', { errorCode: entry.code, reason: entry.detail }); },
+  },
   onActivate: workspacePath => { if (activeWorkspaceStore) activeWorkspaceStore.save(workspacePath); },
-  normalizeConversationTitle,
-  openPersistence: () => openA9RuntimePersistence(workspaceRuntimeOptions()),
+  normalizeConversationTitle: (value) => getA9AgentRuntimeModule().normalizeConversationTitle(value),
+  openPersistence: () => getA9AgentRuntimeModule().openA9RuntimePersistence(workspaceRuntimeOptions()),
 });
 // F1：未选择工作区时的结构化哨兵（不创建 runtime，不落 userData）。
 const A9_WORKSPACE_REQUIRED_SENTINEL = Object.freeze({
@@ -1117,6 +1201,26 @@ const A9_WORKSPACE_REQUIRED_SENTINEL = Object.freeze({
 
 function getA9DataRoot() {
   return process.env.WIN7AGENT_A9_DATAROOT || path.join(app.getPath('userData'), 'a9');
+}
+
+// A9-83：附件暂存（ADR-0407）是应用级；完全访问（ADR-0410）在同一文件里按工作区或对话分别记录。
+let a9AttachmentStore = null;
+function getA9AttachmentStore() {
+  if (a9AttachmentStore) return a9AttachmentStore;
+  const { createAttachmentStore } = require('./a9-attachments');
+  a9AttachmentStore = createAttachmentStore({ stagingRoot: path.join(getA9DataRoot(), 'attachments-staging') });
+  // 未发送的附件不跨重启保留：首次使用时清掉上次运行留下的暂存。
+  try { a9AttachmentStore.reset(); } catch (error) { void diagnosticsLog.record('a9-attachments-reset-failed', { errorCode: error.code || 'A9_ATTACHMENT_RESET_FAILED' }); }
+  return a9AttachmentStore;
+}
+let a9AutoApproveStore = null;
+function getA9AutoApproveStore() {
+  if (a9AutoApproveStore) return a9AutoApproveStore;
+  const { createAutoApproveStore } = require('./a9-auto-approve');
+  a9AutoApproveStore = createAutoApproveStore({ dataRoot: getA9DataRoot() });
+  const diagnostic = a9AutoApproveStore.diagnostic();
+  if (diagnostic) void diagnosticsLog.record('a9-auto-approve-diagnostic', { errorCode: diagnostic });
+  return a9AutoApproveStore;
 }
 
 async function getOrCreateA9Runtime() {
@@ -1142,7 +1246,12 @@ function workspaceRuntimeOptions() {
     ownerId: `main-${process.pid}`,
     shutdownStageRecorder: stage => flightRecorder.begin('shutdown-stage', { stage }),
     nativeImage,
-    openHtmlPreview: input => a9HtmlPreviewManager.open(input),
+    isAutoApproveEnabled: scope => getA9AutoApproveStore().enabled(scope),
+    setAutoApprove: (scope, enabled) => getA9AutoApproveStore().set(scope, enabled),
+    openHtmlPreview: input => getA9HtmlPreviewManager().open(input),
+    openLocalPreview: input => (input.placement === 'window'
+      ? getA9LocalPreviewManager().openWindow(input)
+      : getA9LocalPreviewManager().openEmbedded(input)),
     selectShellExecutable: async (kind) => {
       const result = await dialog.showOpenDialog(mainWindow, {
         title: `选择 ${kind} Shell 可执行文件`,
@@ -1163,7 +1272,7 @@ function workspaceRuntimeOptions() {
 }
 function createWorkspaceRuntime(desiredWorkspace, hostOptions) {
   const runtimeOptions = workspaceRuntimeOptions();
-  return createA9AgentRuntime({
+  return getA9AgentRuntimeModule().createA9AgentRuntime({
     ...runtimeOptions,
     ...hostOptions,
     workspaceRoot: desiredWorkspace,
@@ -1197,6 +1306,16 @@ registerDiagnosticIpc('product:a9-request', withStartupBarrier(createA9ProductRe
     const choice = await dialog.showOpenDialog(mainWindow, { title: '选择代码工作区', properties: ['openDirectory'] });
     return choice.canceled || !choice.filePaths.length ? null : choice.filePaths[0];
   },
+  getAttachmentStore: getA9AttachmentStore,
+  chooseAttachmentFiles: async () => {
+    const choice = await dialog.showOpenDialog(mainWindow, { title: '添加附件', properties: ['openFile', 'multiSelections'] });
+    return choice.canceled || !choice.filePaths.length ? null : choice.filePaths;
+  },
+  openExternalLink: url => getA9ExternalLinks().open(url),
+  layoutLocalPreview: (previewId, bounds) => (a9LocalPreviewManager
+    ? a9LocalPreviewManager.layoutEmbedded(previewId, bounds) : { ok: true, shown: false, stale: true }),
+  closeLocalPreview: previewId => (a9LocalPreviewManager
+    ? a9LocalPreviewManager.closeEmbedded(previewId) : { ok: true, closed: false }),
 })));
 let a9ShutdownComplete = false;
 let a9ShutdownInFlight = null;
@@ -1285,7 +1404,8 @@ function beginA9ShutdownBeforeQuit(event) {
   a9ShutdownInFlight = (async () => {
     try {
       if (!await executeA9ShutdownChoice('quit') || a9ShutdownComplete) { a9ShutdownInFlight = null; return; }
-      a9HtmlPreviewManager.closeAll();
+      if (a9HtmlPreviewManager) a9HtmlPreviewManager.closeAll();
+      if (a9LocalPreviewManager) a9LocalPreviewManager.closeAll();
       a9ShutdownComplete = true;
       app.quit();
     } catch (error) {
@@ -1443,6 +1563,7 @@ if (!hasSingleInstanceLock) {
     await flightRecorder.stage('runner-initialization', () => {
     const rcRuntimePath = path.join(__dirname, '..', 'rc-runtime.json');
     if (fs.existsSync(rcRuntimePath)) {
+      const { createRcComposition } = require('./rc-composition');
       rcComposition = createRcComposition({
         applicationRoot: path.join(__dirname, '..'),
         userDataPath: app.getPath('userData'),
@@ -1455,6 +1576,7 @@ if (!hasSingleInstanceLock) {
       };
     } else if (runnerManifestPath || runnerManifestSha256) {
       try {
+        const { createProductRunner } = require('./runner-runtime');
         productRunner = createProductRunner({
           runnerModule: requireModuleFromProduct('runner/dist'),
           manifestPath: runnerManifestPath,
@@ -1467,9 +1589,15 @@ if (!hasSingleInstanceLock) {
     }
     });
     await flightRecorder.stage('active-workspace-store', () => {
-      if (!legacyRendererRequested) activeWorkspaceStore = createActiveWorkspaceStore({ dataRoot: getA9DataRoot() });
+      if (!legacyRendererRequested) {
+        const { createActiveWorkspaceStore } = require('./active-workspace-store');
+        activeWorkspaceStore = createActiveWorkspaceStore({ dataRoot: getA9DataRoot() });
+      }
     });
-    desktopHost = await flightRecorder.stage('desktop-host', () => createDesktopHost({
+    desktopHost = await flightRecorder.stage('desktop-host', () => {
+      const { createDesktopHost } = require('./desktop-host');
+      const { createDpapiCredentialVault } = require('./credential-vault');
+      return createDesktopHost({
       allowWorkspaceSwitchWithActiveSessions: !legacyRendererRequested,
       recoveryDirectory: path.join(app.getPath('userData'), 'a2-recovery'),
       reviewDirectory: path.join(app.getPath('userData'), 'a8-reviews'),
@@ -1513,7 +1641,8 @@ if (!hasSingleInstanceLock) {
         }
         sendProductEvent(IPCMessageType.TASK_EVENT, task.sessionId, event);
       },
-    }));
+    });
+    });
     if (startupClosing) throw Object.assign(new Error('APP_SHUTTING_DOWN'), { code: 'APP_SHUTTING_DOWN' });
     await flightRecorder.stage('workspace-restore', async () => {
     if (a8ReviewSmokeReportPath || a8ReviewSmokeWorkspace) {

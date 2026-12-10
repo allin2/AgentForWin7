@@ -121,11 +121,14 @@ function seedHistory(f: any, count = 3) {
 }
 
 function state(f: any) {
+  // Complete any snapshot cache warm-up before measuring writes by the search.
+  // The persisted rows are still compared alongside the connection's write count.
+  const snapshot = f.runtime.getSnapshot({ conversationPage: true });
   const tables = f.db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all();
   return {
     tables: tables.map((row: any) => [row.name, f.db.prepare(`SELECT * FROM "${row.name.replace(/"/g, '""')}"`).all()]),
     changes: f.db.prepare('SELECT total_changes() AS n').get().n,
-    snapshot: f.runtime.getSnapshot({ conversationPage: true }),
+    snapshot,
     accounting: f.registry.accounting(),
   };
 }

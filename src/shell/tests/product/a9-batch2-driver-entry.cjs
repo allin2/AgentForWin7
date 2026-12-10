@@ -3186,11 +3186,11 @@ async function runDriver() {
 
   async function reviewUi(turnId, file) {
     await waitFor(() => exec(`(() => {
-      const row=Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-row')).find(r=>r.querySelector('.checkpoint-id')?.textContent===${JSON.stringify(turnId)});
+      const row=Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-row')).find(r=>r.dataset.turnId===${JSON.stringify(turnId)});
       const button=Array.from(row?.querySelectorAll('.checkpoint-actions button')||[]).find(b=>b.textContent==='查看改动');
       if(button&&!button.disabled){button.click();return true;}return false;})()`), 15000, 'review show changes');
     return waitFor(() => exec(`(() => {
-      const row=Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-row')).find(r=>r.querySelector('.checkpoint-id')?.textContent===${JSON.stringify(turnId)});
+      const row=Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-row')).find(r=>r.dataset.turnId===${JSON.stringify(turnId)});
       const toggle=Array.from(row?.querySelectorAll('.review-file-toggle')||[]).find(b=>b.textContent.includes(${JSON.stringify(file)}));
       if(toggle&&toggle.getAttribute('aria-expanded')!=='true')toggle.click();
       const detail=toggle?.closest('.review-file')?.querySelector('.review-file-detail');
@@ -3199,7 +3199,7 @@ async function runDriver() {
   }
   async function queueUndo(turnId, file, recall) {
     const clicked = await exec(`(() => {
-      const row=Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-row')).find(r=>r.querySelector('.checkpoint-id')?.textContent===${JSON.stringify(turnId)});
+      const row=Array.from(document.querySelectorAll('#a9-checkpoint-list .checkpoint-row')).find(r=>r.dataset.turnId===${JSON.stringify(turnId)});
       const detail=Array.from(row?.querySelectorAll('.review-file')||[]).find(r=>r.querySelector('.review-file-toggle')?.textContent.includes(${JSON.stringify(file)}))?.querySelector('.review-file-detail');
       const button=Array.from(detail?.querySelectorAll('button')||[]).find(b=>b.textContent==='撤销此文件');if(!button||button.disabled)return false;button.click();return true;})()`);
     if (!clicked) throw new Error('A9_36_UNDO_NOT_CLICKED');

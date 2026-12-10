@@ -324,6 +324,33 @@ describe('SchemaValidator', () => {
       expect(schema).toBeDefined();
       expect((schema as Record<string, unknown>)['type']).toBe('object');
     });
+
+    it('修改返回值不会污染内部校验规则', () => {
+      const fresh = new SchemaValidator();
+      const schema = fresh.getMessageSchema(IPCMessageType.WORKSPACE_SELECT) as {
+        properties: { payload: { properties: { path: { type: string } } } };
+      };
+      schema.properties.payload.properties.path.type = 'number';
+      const invalid = fresh.validateMessage(makeValidMessage({
+        type: IPCMessageType.WORKSPACE_SELECT,
+        payload: { path: 7 },
+      }));
+      expect(invalid.valid).toBe(false);
+    });
+  });
+
+  describe('惰性编译安全边界', () => {
+    it('非字符串 type 不会触发编译或写入校验器缓存', () => {
+      const fresh = new SchemaValidator();
+      const result = fresh.validateMessage({
+        ...makeValidMessage({ type: IPCMessageType.WORKSPACE_SELECT, payload: { path: '/tmp/a' } }),
+        type: [IPCMessageType.WORKSPACE_SELECT] as unknown as IPCMessageType,
+      });
+      expect(result.valid).toBe(false);
+      expect(result.errors[0]).toContain('未知消息类型');
+      expect((fresh as unknown as { validators: Map<unknown, unknown> }).validators.size).toBe(0);
+      expect((fresh as unknown as { ajv: unknown }).ajv).toBeNull();
+    });
   });
 
   // ─── 单例 ──────────────────────────────────────────────────────────────────

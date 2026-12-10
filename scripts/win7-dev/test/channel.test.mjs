@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -10,9 +11,8 @@ import { ROOT, DevChannel, configuration, parseArgs, remotePath, splitCommand, u
   checkCapacity, developmentRootLimit, secretCategories, scanAndPlace, powershellInput, zipManifest, main } from '../win7-dev.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const outRoot = path.resolve(here, '../../../outputs/win7-dev');
-fs.mkdirSync(outRoot, { recursive: true });
-const suite = fs.mkdtempSync(path.join(outRoot, 'unit-'));
+const suite = fs.mkdtempSync(path.join(fs.realpathSync.native(tmpdir()), 'win7-dev-unit-'));
+test.after(() => fs.rmSync(suite, { recursive: true, force: true }));
 let sequence = 0;
 const dir = () => { const p = path.join(suite, String(++sequence)); fs.mkdirSync(p); return p; };
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');

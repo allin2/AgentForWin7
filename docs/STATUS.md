@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新于 2026-12-03 UTC。当前产品基准为 `main`。本页记录有效基准、当前工作和已知限制。已结算历史记录见 [STATUS_LOG](STATUS_LOG.md#2026-11-17-自-status-迁入的已结算历史交付记录adr-0340)（ADR-0340）。
+更新于 2026-12-04 UTC。当前产品基准为 `main`。本页记录有效基准、当前工作和已知限制。已结算历史记录见 [STATUS_LOG](STATUS_LOG.md#2026-11-17-自-status-迁入的已结算历史交付记录adr-0340)（ADR-0340）。
 
 ## 产品与可试用结果
 
@@ -13,9 +13,19 @@
 
 ## 当前交付、进行中的工作与授权
 
+- A9-83 在物理 Win7 SP1 x64 build 7601 的普通 `agent` 控制台会话完成 `DEV_CHANNEL` 定向验证，12/12 通过。结果绑定 `9a90541c…`、ZIP `66f5f6a5…` 与 run `c8884c70…`。进程和计划任务无残留。正式门 A/B 为 `NOT_PERFORMED`。见 [A9-83 实机记录](tasks/A9_83_COMPOSER_ATTACHMENTS_AND_FULL_AUTO.md#68-win7-实机开发通道验证)。
+
+- [A9-80 桌面应用图标与 PE 资源品牌化](tasks/A9_80_APP_ICON_AND_PE_BRANDING.md)（[ADR-0399](DECISIONS.md#adr-0399-桌面应用图标与-pe-资源品牌化tier-1--tier-2a)，`APPROVED_FOR_IMPLEMENTATION`）：基于已完成 9 轮性能优化的 `main`（`c88900a6`）在本地特性分支 `feat/a9-80-app-icon-pe-branding` 完成 Tier 1（`app-icon.ico`、`renderer/app-icon.svg`、`BrowserWindow.icon`、Win32 `AppUserModelID`、`app.setName`、托盘图标）与 Tier 2A 零第三方依赖 PE32+ 修补，保留 `main.js` 懒加载、`installSessionPolicy` 与 [ADR-0398](DECISIONS.md#adr-0398-打包复制阶段剔除运行时依赖中的非运行期-typescript-与-source-map-文件) 瘦身成果不变。开发机实测：`policy.test.ts` **6/6**、`a9-workbench-contract.test.ts`、`a9-startup-window.test.ts` **18/18**、`a9-package-runtime.test.ts`、`a9-notification-center.test.ts` **16/16**、7 个发布套件 **26/26** 与 `npm run verify:tools`（5/5 命令）全部 `PASS`；真实 `157,602,304` B 上游 `electron.exe` 双次修补 `Win7CodingAgent.exe`（`157,808,128` B，SHA-256 `7d86f4b8…`）逐字节一致且 `verifyPatchedExecutable` 回读 `ok: true`（`manifestSha256: 2545f65a…`、`preservedCount: 45`）。`Win7 SP1 x64` 实机验证、正式门 A/B 与远端推送为 `NOT_PERFORMED`。
+
+- 全项目性能优化（启动时间 / 安装包体积 / 内存占用）在本地 `main` 完成 9 轮独立提交与 R1 独立审核修复（基线 `137f2c4e` → 最终代码 `491d1559`，含 [ADR-0398](DECISIONS.md#adr-0398-打包复制阶段剔除运行时依赖中的非运行期-typescript-与-source-map-文件)）。Codex `gpt-6.2-sol`（`max`）首轮审核 `FAIL`（`P0=0`、`P1=2`、`P2=4`），6 项问题均已修复并补测，原始 7 次采样、仓库 `writeDeterministicZip` 哈希与回归日志归档于 `outputs/perf-opt-137f2c4e/`。开发机基准实测：Electron `22.3.27` 主进程引导 `56.69 ms → 8.73 ms`（-84.6%）、活堆 `5.58 MiB → 2.72 MiB`（-51.3%）；Node `20.17.0` 冷运行时总耗时 `86.14 ms → 38.69 ms`（-55.1%）、活堆 `14.00 MiB → 7.03 MiB`（-49.8%）、加载模块 `506 → 75`（-85.2%）；`resources/app` 未压缩体积 `52,511,660 B → 27,633,951 B`（-47.4%，文件数 `4,464 → 3,250`）、`writeDeterministicZip` `13,678,389 B → 8,147,290 B`（-40.4%）。`491d1559` 开发机 `npm run test:local`（7 模块、277 套件、5,638 `PASS` / 13 跳过）、`npm run verify:tools`（5/5）与 4 套发布打包测试（15/15 `PASS`）均通过。二轮独立复审（R2）、Win10 验收机、Win7 SP1 实机、GUI 首帧、远端推送与正式门 A/B 为 `NOT_PERFORMED`。 [优化明细与提交清单](tasks/README.md#全项目性能优化启动时间--安装包体积--内存占用2026-12-04)
+
+- 全项目体检以 `04b3e30e…` 为基线完成开发机定向修复。索引缓存容量、写锁实例身份及正式候选前置事项待复核。 [本轮修复与待裁决清单](tasks/README.md#全项目体检与确定性修复2026-12-03)
+
+- 全项目删减基于 `04b3e30e…` 及前一轮本地补丁完成开发机验证。移除无调用代码和重复状态，Shell 日常构建执行一次 TypeScript 检查。七模块日常回归 5,634 项 `PASS`，Electron Node 定向 297 项 `PASS`。随后按 [ADR-0397](DECISIONS.md#adr-0397-待复核清理项裁决与低风险清理) 清理 `cleanupAll()`、3 项剩余 TS 未使用诊断与 `.github/workflows/instabox-test.yml`：7 模块未使用符号检查均 0 诊断，`verify:quick` 通过，Runner（58 项）、State（28 项）、Workspace（3 项）与 Shell（2 套件 32 项）定向测试均 `PASS`。本轮 Win7 实机和正式门 A/B 为 `NOT_PERFORMED`。 [删减与待复核清单](tasks/README.md#全项目删减与简化2026-12-03)
+
 - Staging `1319c146…` 的 Win7 定向复验 `37035a3f…` 已达 `DEV_CHANNEL_COMPLETE`，绑定留存 ZIP `f738a6e6…` 与驱动 `df587159…`。普通用户实机完成 DOCX 写入与撤销、配对转移、拒绝单边撤销、重启后配对撤销及字节恢复。两段共 21 项检查通过，SQLite 三轮归属一致且锁为零。后飞行和目标状态通过。负责人已按 [ADR-0396](DECISIONS.md#adr-0396-staging-1319c146-内部开发预览限定接受与同字节发布) 限定接受并发布同字节内部开发预览 `v0.3.0-a9.78.dev.3-1319c146`（Release ID `467387946`，4 个附件草稿及公开回下载核验通过），正式门 A/B 为 `NOT_PERFORMED`。 [执行与回执记录](tasks/README.md#staging-1319c146-的-win7-开发级定向验证)
 
-- 跨平台 CI 目录身份与配对传输修复已完成开发机实施，六项验证均为 `PASS`。执行代理在本地分支 `fix/ci-workspace-win-macos-identity-transfer`（基线 `9d4802a3…`）提交代码 `5f6a5dc9…`。托管 CI 复验、独立复核、合入 `main`、远端推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。 [验证计数](#跨平台-ci-目录身份与配对传输修复)
+- 跨平台 CI 目录身份与配对传输修复已合入 `main`。开发机 R2 独立审核 `PASS`，绑定代码 `7954287e…`。私有托管 CI `#46855477550` 的三平台作业 `PASS`，绑定 `587e7b95…`。本页所列 `1319c146…` 预览包包含该修复，完成 Win7 配对传输、撤销与重启恢复的 `DEV_CHANNEL` 定向验证。 [验证计数](#跨平台-ci-目录身份与配对传输修复)
 
 - checkpoint 轮后快照不可变命名修复已完成开发机实施与四轮复核收口，R4 独立只读复核（Gemini 4 Neon，`high`，绑定代码 `27d28028…` 与文档 `26b990bb…`）结论为 `PASS`（`P0=0`、`P1=0`、`P2=0`）。该分支 `fix/checkpoint-new-blob-immutability`（基线 `83d77853…`）已按负责人指令快进合入本地 `main`。远端推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。 [验证计数与复核状态](#checkpoint-轮后快照不可变命名修复)
 
@@ -99,7 +109,7 @@ Gemini 4 Neon（`high`）R2 独立只读复核裁定 **`PASS`**（`P0=0`、`P1=0
 私有托管 CI 运行 `46853533216`（绑定 `1058a855…`）结果：Ubuntu `Docs and tool checks` `PASS`；macOS `Daily tests` 与 `Daily tests on Electron 22 (Node 16)` 均 `PASS`；Windows `runner` 与 `git-adapter`（`106/106`）`PASS`，`workspace` `42/43` 套件 `PASS`（`a9-checkpoint-hardening.test.ts` 与既有 11 项配对传输失败用例均已 `PASS`），仅新增回归 `a9-70-office-transfer.test.ts:579` 因 Azure `windows-2022` NTFS 高位 `ino` 下 IEEE-754 float64 `ino + 1 === ino` 失败。
 测试-only 修复提交为 `7ad02a20…`（仅改 `a9-70-office-transfer.test.ts:579-580`，产品源码相对 `7954287e…` 未变更）；Linux x64 开发机 Node `20.17.0` 与 Electron `22.3.27` / Node `16.17.1` 下 `a9-70-office-transfer.test.ts` 定向复测均为 `52 PASS / 1 跳过 / 0 FAIL`。
 私有托管 CI 运行 `46855477550`（绑定 `587e7b95…`）结果：Ubuntu `Docs and tool checks` `PASS`（440 文件、102 任务书、`verify:tools` 5 条命令）；macOS `Daily tests`（Workspace 43/43 套件、`789 PASS / 1 跳过`）与 `Daily tests on Electron 22 (Node 16)`（6 模块、Workspace 43/43 套件 `789 PASS / 1 跳过`，54 项因 SQLite ABI 记为 `NOT_PERFORMED`）均 `PASS`；Windows 第 1 轮中本批次修复目标 `a9-checkpoint-hardening.test.ts` 与 `a9-70-office-transfer.test.ts` 均 `PASS`，仅既有 `a9-66-67-directory-identity.test.ts:342` 触发偶发 5 秒 NTFS 超时，`--failed` 重跑（第 2 轮）后 **`PASS`**（`runner` 13/13 套件 `325 PASS / 1 跳过`、`workspace` 43/43 套件 `787 PASS / 3 跳过`、`git-adapter` 6/6 套件 `106 PASS`）。
-Win7 实机验证将由本地 macOS 宿主机在负责人授权新 `DEV_CHANNEL` 截止时间与 ADR 续期后开展；公开 `origin` 推送、Win10 验收机、Win7 实机与正式门 A/B 均为 `NOT_PERFORMED`。
+后续 `1319c146…` 预览按 ADR-0396 完成 Win7 定向 `DEV_CHANNEL` 验证并公开发布。该包的 Win10 验收机验证及正式门 A/B 为 `NOT_PERFORMED`。见 [实机与发布记录](tasks/README.md#staging-1319c146-的-win7-开发级定向验证)。
 [本批次授权](tasks/README.md#跨平台-ci-目录身份与配对传输修复)
 
 ### 刷盘顺序、保留计量与 Electron 门禁

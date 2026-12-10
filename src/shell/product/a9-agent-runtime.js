@@ -28,6 +28,7 @@ const {
   MODEL_INVOCATION_FAILED_PREFIX, describeModelFailure, presentModelFailureText,
 } = require('./a9-runtime-model-failure');
 const { createOfficeWorkerPorts } = require('./a9-runtime-office');
+const { composeAttachmentPrompt, materializeAttachments, removeMaterializedAttachments } = require('./a9-attachments');
 const { validateProviderBaseUrl, redactUrlUserinfo, percentEquivalentRegex } = require('./a9-runtime-redaction');
 const {
   PROVIDER_CONTEXT_MAX_ROUNDS, buildPersistedTextContext, buildPersistedTextContextFromSummary,
@@ -44,17 +45,27 @@ function requireModule(relativeName) {
 }
 
 function loadModules() {
-  return {
-    core: requireModule('core/dist'),
-    gateway: requireModule('gateway/dist'),
-    state: requireModule('state/dist'),
-    workspace: requireModule('workspace/dist'),
-    runner: requireModule('runner/dist'),
-    gitAdapter: requireModule('git-adapter/dist'),
-  };
+  const cache = {};
+  const lazy = (key, relativeName) => ({
+    enumerable: true,
+    get() {
+      if (!Object.prototype.hasOwnProperty.call(cache, key)) {
+        cache[key] = requireModule(relativeName);
+      }
+      return cache[key];
+    },
+  });
+  return Object.defineProperties({}, {
+    core: lazy('core', 'core/dist'),
+    gateway: lazy('gateway', 'gateway/dist'),
+    state: lazy('state', 'state/dist'),
+    workspace: lazy('workspace', 'workspace/dist'),
+    runner: lazy('runner', 'runner/dist'),
+    gitAdapter: lazy('gitAdapter', 'git-adapter/dist'),
+  });
 }
 
-function openA9RuntimePersistence(config, modules = config.modules || loadModules()) {
+function openA9RuntimePersistence(config, modules) {
   const dataRoot = config.dataRoot;
   // ----- 持久化（真实 SQLite；openDatabase 由宿主注入或使用 better-sqlite3） -----
   const openDatabase = config.openDatabase || ((databasePath, opts) => {
@@ -88,29 +99,44 @@ function openA9RuntimePersistence(config, modules = config.modules || loadModule
   };
   // A9-52: one host opens/recoveries the database once. Creating another
   // workspace must never run restart recovery over a live sibling task.
-  return modules.state.A9PersistenceManager.open(persistenceOptions);
+  const persistenceModule = (modules && modules.state)
+    ? modules.state
+    : (config.modules ? config.modules.state : requireModule('state/dist/a9-persistence.js'));
+  return persistenceModule.A9PersistenceManager.open(persistenceOptions);
 
 }
 
 function createA9AgentRuntime(options) {
   const config = options || {};
   const modules = config.modules || loadModules();
-  const officeWorkflowModule = require('./a9-office-workflow');
-  const officeAuthority = officeWorkflowModule.createOfficeApprovalAuthority();
+  let officeWorkflowModuleCache = null;
+  let officeAuthorityCache = null;
+  function getOfficeWorkflowModule() {
+    if (!officeWorkflowModuleCache) officeWorkflowModuleCache = require('./a9-office-workflow'); // eslint-disable-line global-require
+    return officeWorkflowModuleCache;
+  }
+  function getOfficeAuthority() {
+    if (!officeAuthorityCache) officeAuthorityCache = getOfficeWorkflowModule().createOfficeApprovalAuthority();
+    return officeAuthorityCache;
+  }
+  const officeApprovalPort = {
+    consume: (approvalId, binding) => getOfficeAuthority().port.consume(approvalId, binding),
+  };
   const workspaceRoot = config.workspaceRoot;
   const dataRoot = config.dataRoot;
   const ownerId = config.ownerId || `window-${process.pid}`;
   if (!workspaceRoot || !dataRoot) throw new Error('A9_RUNTIME_CONFIG_INVALID');
 
   const persistenceOutcome = config.openPersistence
-    ? config.openPersistence(config, values => openA9RuntimePersistence(values, modules))
-    : openA9RuntimePersistence(config, modules);
+    ? config.openPersistence(config, values => openA9RuntimePersistence(values, values && values.modules !== undefined ? values.modules : config.modules))
+    : openA9RuntimePersistence(config, config.modules);
   if (persistenceOutcome.status === 'electron_sqlite_unavailable') return createSqliteUnavailableRuntime(persistenceOutcome.reason);
   if (persistenceOutcome.status !== 'ready') {
     return createDiagnosticsRuntime(persistenceOutcome);
   }
   const persistence = persistenceOutcome.manager;
-  const { A9_TURN_STEERING_LIMIT, A9_TASK_STEERING_LIMIT } = modules.state;
+  const a9StateModule = config.modules ? modules.state : requireModule('state/dist/a9-persistence.js');
+  const { A9_TURN_STEERING_LIMIT, A9_TASK_STEERING_LIMIT } = a9StateModule;
 
   let managedProcessesCache = null;
   // Persistent managed facts that State's activity criterion still counts as unsettled,
@@ -220,9 +246,12 @@ function createA9AgentRuntime(options) {
   // C1：Office 外围端口的惰性生命周期见 a9-runtime-office.js。
   const officePorts = createOfficeWorkerPorts({ config, workspaceRoot });
   function createWorkspaceService(options) {
-    return new modules.workspace.A9WorkspaceService(workspaceRoot, {
+    const WorkspaceServiceClass = config.modules
+      ? modules.workspace.A9WorkspaceService
+      : requireModule('workspace/dist/a9-workspace-service.js').A9WorkspaceService;
+    return new WorkspaceServiceClass(workspaceRoot, {
       ...options,
-      officeBatchApproval: officeAuthority.port,
+      officeBatchApproval: officeApprovalPort,
       ...officePorts.workspaceOptions(),
     });
   }
@@ -242,7 +271,10 @@ function createA9AgentRuntime(options) {
   }
 
   // ----- 工作区模式（R1：键绑定 canonical 路径的 SHA-256，fail-closed） -----
-  const canonicalWorkspace = modules.core.canonicalizeWorkspacePath(workspaceRoot);
+  // Startup only needs WorkspaceModeSettingsStore / canonicalizeWorkspacePath;
+  // load the small standalone submodule unless tests injected config.modules.
+  const modeSettingsModule = config.modules ? modules.core : requireModule('core/dist/a9-mode-settings.js');
+  const canonicalWorkspace = modeSettingsModule.canonicalizeWorkspacePath(workspaceRoot);
   const shellWorkspaceKey = crypto.createHash('sha256').update(canonicalWorkspace, 'utf8').digest('hex');
   const shellConfigPath = path.join(dataRoot, 'a9-shell-config.v1.json');
   // v3 及更早版本按工作区派生 Session；v4 将它确定性迁移为“历史对话”。
@@ -255,9 +287,9 @@ function createA9AgentRuntime(options) {
   );
   let a9SessionId = initialConversation.sessionId;
   if (config.initialWorkdir) persistence.saveSession(a9SessionId, canonicalWorkspace, { workdir: config.initialWorkdir });
-  const modeStore = new modules.core.WorkspaceModeSettingsStore(
-    modules.core.WorkspaceModeSettingsStore.settingsFilePathFor(dataRoot, workspaceRoot),
-    { legacyPath: modules.core.WorkspaceModeSettingsStore.legacyBasenameFilePathFor(dataRoot, workspaceRoot) },
+  const modeStore = new modeSettingsModule.WorkspaceModeSettingsStore(
+    modeSettingsModule.WorkspaceModeSettingsStore.settingsFilePathFor(dataRoot, workspaceRoot),
+    { legacyPath: modeSettingsModule.WorkspaceModeSettingsStore.legacyBasenameFilePathFor(dataRoot, workspaceRoot) },
   );
   // F3：modeStore.load 只调用一次，并保留完整状态（含 needs_selection reason）。
   // 只有“配置文件确实不存在（missing）”时才允许 SQLite 恢复；JSON 损坏、
@@ -326,7 +358,16 @@ function createA9AgentRuntime(options) {
   let officeService = null;
   const packagedOffice = config.runnerHelperPath && (config.runnerPlatform || process.platform) === 'win32' ? config.packagedOffice : undefined;
   const officeModule = require('./a9-office-service');
-  const previewModule = require('./a9-office-preview');
+  let previewModuleCache = null;
+  let localPreviewModuleCache = null;
+  function getLocalPreviewModule() {
+    if (!localPreviewModuleCache) localPreviewModuleCache = require('./a9-local-preview'); // eslint-disable-line global-require
+    return localPreviewModuleCache;
+  }
+  function getPreviewModule() {
+    if (!previewModuleCache) previewModuleCache = require('./a9-office-preview'); // eslint-disable-line global-require
+    return previewModuleCache;
+  }
   function getOfficeService() {
     if (!officeService) officeService = officeModule.createOfficeService({
       workspaceRoot, workspace: modules.workspace, workspaceService: sharedWorkspaceService,
@@ -462,6 +503,9 @@ function createA9AgentRuntime(options) {
       timeline: [],
       pendingModelChunks: new Map(),
       liveModelPreview: null,
+      // A9-82 / ADR-0404：显示用用量与生成速度，只在内存中，不落库、不进日志。
+      modelUsage: null,
+      liveGeneration: null,
       providerContextGeneration: generation,
       queueScheduled: false,
       queueEpoch: 0,
@@ -1212,6 +1256,27 @@ function createA9AgentRuntime(options) {
         encodeURIComponent(secret).length, encodeURIComponent(base64).length);
     }
     return longest;
+  }
+
+  /**
+   * A9-82 / ADR-0404：流式期间的显示用估算 Token 计数。首个回调（含工具参数增量的空回调）
+   * 起计时；只保存数字。Core 估算函数缺失（测试替身）时不统计，界面不显示速度。
+   */
+  function trackLiveGeneration(session, event) {
+    const live = session.liveGeneration;
+    if (!live || live.turnId !== event.turnId) return;
+    const estimate = modules.core && modules.core.estimateDisplayTokens;
+    if (typeof estimate !== 'function') return;
+    const now = Date.now();
+    if (live.firstChunkAt === null) live.firstChunkAt = now;
+    live.updatedAt = now;
+    const content = event.data && typeof event.data.content === 'string' ? event.data.content : '';
+    if (!content) return;
+    // A code point can straddle two chunks. Count it once and defer rounding
+    // ASCII until the snapshot so transport chunk sizes cannot inflate speed.
+    const joinsSurrogate = session.liveGenerationHighSurrogate && /^[\udc00-\udfff]/.test(content);
+    live.estimatedTokens += estimate(content, false) - (joinsSurrogate ? 1 : 0);
+    session.liveGenerationHighSurrogate = /[\ud800-\udbff]$/.test(content);
   }
 
   function markLivePreviewBoundary(session, turnId) {
@@ -2209,7 +2274,7 @@ function createA9AgentRuntime(options) {
     if (checkpointRecoveryFatal) throw Object.assign(new Error('A9_CHECKPOINT_RECONCILIATION_FAILED'), { code: 'A9_CHECKPOINT_RECONCILIATION_FAILED' });
     if (managedAuditFailure || session.auditFailureBlock) throw Object.assign(new Error('A9_AUDIT_PERSISTENCE_FAILED'), { code: 'A9_AUDIT_PERSISTENCE_FAILED' });
     if (effectiveModeOf(session) !== 'full_access') {
-      throw Object.assign(new Error('此操作需要 Full Access 权限。'), { code: 'A9_MODE_READ_ONLY' });
+      throw Object.assign(new Error('此操作需要请求审批或完全访问；请点顶部「权限」切换后重试。'), { code: 'A9_MODE_READ_ONLY' });
     }
     if (sessionTurnInFlight(session) || session.queueScheduled || session.managedStopPromise) {
       throw Object.assign(new Error('请等待当前对话的任务或清理结束。'), { code: 'A9_CONVERSATION_BUSY' });
@@ -2245,7 +2310,7 @@ function createA9AgentRuntime(options) {
       throw Object.assign(new Error('A9_CONVERSATION_MODE_INVALID: 对话模式必须是 full_access 或 read_only'), { code: 'A9_CONVERSATION_MODE_INVALID' });
     }
     if (modeOverride === 'full_access' && (holder || transferBusy)) {
-      throw Object.assign(new Error('A9_WRITE_SLOT_BUSY: 当前目录写槽位正被占用，无法新建 Full Access 对话。'), { code: 'A9_WRITE_SLOT_BUSY' });
+      throw Object.assign(new Error('A9_WRITE_SLOT_BUSY: 当前目录写槽位正被占用，无法新建可写对话。'), { code: 'A9_WRITE_SLOT_BUSY' });
     }
     if (modeOverride === undefined && (holder || transferBusy)) {
       modeOverride = 'read_only';
@@ -2371,7 +2436,7 @@ function createA9AgentRuntime(options) {
     }
     const mode = effectiveModeOf(session);
     if (mode === undefined) {
-      const err = new Error('A9_MODE_SELECTION_REQUIRED: 首次打开工作区必须显式选择 Full Access / Review / Read Only');
+      const err = new Error('A9_MODE_SELECTION_REQUIRED: 首次打开工作区必须先选择权限（只读分析、请求审批或完全访问）');
       err.code = 'A9_MODE_SELECTION_REQUIRED';
       throw err;
     }
@@ -2454,8 +2519,8 @@ function createA9AgentRuntime(options) {
             ? session.steering.text : undefined
         ),
         workspaceService,
-        ...(typeof workspaceService.prepareOrganize === 'function' ? { officeWorkflow: officeWorkflowModule.createOfficeWorkflow({
-          service: workspaceService, authority: officeAuthority,
+        ...(typeof workspaceService.prepareOrganize === 'function' ? { officeWorkflow: getOfficeWorkflowModule().createOfficeWorkflow({
+          service: workspaceService, authority: getOfficeAuthority(),
           identity: turnId => ({ workspaceId: shellWorkspaceKey, conversationId: sessionId, turnId }),
           containsSensitiveData: containsSensitiveProjectInstructionData, assertAvailable,
           workspaceModule: modules.workspace, transferWorkspaces: config.transferWorkspaces?.(sessionId),
@@ -2543,6 +2608,8 @@ function createA9AgentRuntime(options) {
           },
         },
         permissionMode: mode,
+        // ADR-0410 完全访问：每次需要确认时按当前作用范围读取，切换随时生效；只在 full_access 下起作用。
+        autoApprove: () => mode === 'full_access' && autoApproveOf(session),
         resolveQuestionIdentity: () => ({
           workspace: canonicalWorkspace,
           conversationId: sessionId,
@@ -2553,6 +2620,8 @@ function createA9AgentRuntime(options) {
         ...(providerConfig?.contextWindowTokens ? { contextWindowTokens: providerConfig.contextWindowTokens } : {}),
         thinkingEnabled: providerConfig?.thinkingEnabled,
         reasoningEffort: providerConfig?.reasoningEffort,
+        // A9-82 / ADR-0404：最新一次模型请求的数字用量；随下一次事件推送到界面。
+        onModelUsage: (sample) => { session.modelUsage = { ...sample, at: Date.now() }; },
         redactText: redactSecrets,
         loadProjectInstructions: () => modules.core.loadProjectInstructions(workspaceRoot, {
           containsSensitiveData: containsSensitiveProjectInstructionData,
@@ -2571,10 +2640,19 @@ function createA9AgentRuntime(options) {
         onAuditEvent: (event) => {
           if (managedAuditFailure) throw new Error('A9_MANAGED_AUDIT_BLOCKED');
           if (event.type === 'tool_start' && !['update_plan', 'ask_user'].includes(event.data.toolName)) ensureWorkdir(true, sessionId);
+          if (event.type === 'model_thinking') {
+            session.liveGenerationHighSurrogate = false;
+            session.liveGeneration = { turnId: event.turnId, step: Number(event.data && event.data.step) || 0,
+              firstChunkAt: null, updatedAt: null, estimatedTokens: 0 };
+          } else if (!['model_chunk', 'turn_started', 'turn_steering_applied'].includes(event.type)) {
+            // 模型这一步已返回（说明、工具、审批、终态等）：不再处于生成中。
+            session.liveGeneration = null;
+          }
           if (event.type === 'model_chunk') {
             if (!session.liveModelPreview || session.liveModelPreview.turnId !== event.turnId) markLivePreviewBoundary(session, event.turnId);
             const previous = session.pendingModelChunks.get(event.turnId) || { content: '', timestamp: event.timestamp };
             previous.content += event.data && typeof event.data.content === 'string' ? event.data.content : '';
+            trackLiveGeneration(session, event);
             previous.timestamp = event.timestamp;
             session.pendingModelChunks.set(event.turnId, previous);
             const now = Date.now();
@@ -3546,7 +3624,7 @@ function createA9AgentRuntime(options) {
       const continuationTurnId = `turn-continue-${crypto.randomBytes(16).toString('hex')}`;
       let continuation;
       try {
-        continuation = persistence.requestTaskContinuation(canonicalWorkspace, input, continuationTurnId, requestPrompt);
+        continuation = persistence.requestTaskContinuation(canonicalWorkspace, input, continuationTurnId);
       } catch (error) {
         if (/^A9_(?:CONTINUE|TURN)_/.test(String(error.code || ''))) throw error;
         session.auditFailureBlock = { turnId: continuationTurnId, outcome: 'failed', finalMessage: '继续事务必需审计失败，禁止后续派发。',
@@ -3669,6 +3747,37 @@ function createA9AgentRuntime(options) {
     return { ok: true };
   }
 
+  /**
+   * A9-83 / ADR-0407：发送时把暂存附件写进 `<工作区>/附件/<日期>/`，并把清单接在请求正文后。
+   * 先做与 beginTurnOperation 相同的同步检查，避免文件写入后发送又被拒；只读分析模式不写工作区。
+   */
+  function saveTurnAttachments(session, rawPrompt, entries, maxPromptChars) {
+    if (effectiveModeOf(session) !== 'full_access') {
+      throw Object.assign(new Error('只读分析模式不能发送附件：附件要保存到工作区。请改为请求审批或完全访问后重试。'), { code: 'A9_ATTACHMENT_READ_ONLY' });
+    }
+    assertProviderBoundaryUsable(session);
+    if (providerConfigurationInFlight || config.isProviderConfiguring?.()) {
+      throw Object.assign(new Error('A9_PROVIDER_RECONFIGURE_BUSY: 正在验证 Provider 配置'), { code: 'A9_PROVIDER_RECONFIGURE_BUSY' });
+    }
+    assertWriteSlotAvailable(session.sessionId);
+    let saved;
+    try {
+      ensureWorkdir(true, session.sessionId); // 默认目录对话：目录可能尚未创建
+      saved = materializeAttachments(workspaceRoot, entries);
+    }
+    catch (error) {
+      if (typeof error.code === 'string' && error.code.startsWith('A9_')) throw error;
+      throw Object.assign(new Error(`附件没能保存到工作区（${error.code || 'unknown'}）。`), { code: 'A9_ATTACHMENT_SAVE_FAILED' });
+    }
+    const requestPrompt = composeAttachmentPrompt(rawPrompt, saved);
+    if (requestPrompt.length > maxPromptChars) {
+      removeMaterializedAttachments(workspaceRoot, saved);
+      throw Object.assign(new Error(`A9_PROMPT_TOO_LONG: 输入加上附件清单超过当前上限（${maxPromptChars} 字符），请精简或调高设置后重试`), { code: 'A9_PROMPT_TOO_LONG' });
+    }
+    // 模型直接看图只取前两张 PNG/JPEG（与 read_image 同一条读图通道）；其余附件由 Agent 按需读取。
+    return { requestPrompt, images: saved.filter(item => item.modelImage).map(item => item.path).slice(0, 2) };
+  }
+
   async function submitTurn(session, prompt, options = {}) {
     const { sessionId } = session;
     // 对账完成前 submitTurn 等待（有限：对账有界完成）；shutdown 由 assertOperationScope 优先拦截。
@@ -3699,6 +3808,14 @@ function createA9AgentRuntime(options) {
       err.code = 'A9_PROMPT_TOO_LONG';
       return { ok: false, error: presentError(err) };
     }
+    let requestPrompt = rawPrompt;
+    let attachmentImages = [];
+    if (Array.isArray(options.attachments) && options.attachments.length) {
+      try { ({ requestPrompt, images: attachmentImages } = saveTurnAttachments(session, rawPrompt, options.attachments, maxPromptChars)); }
+      catch (error) { return { ok: false, error: presentError(error) }; }
+      // 文件已在工作区：暂存可以删除。之后发送失败时，请求正文里的清单仍指向这些文件。
+      if (options.onAttachmentsSaved) options.onAttachmentsSaved();
+    }
     let createdTaskId = null;
     let ownedController = null;
     try {
@@ -3707,7 +3824,6 @@ function createA9AgentRuntime(options) {
       setAgentStatus(session, 'running');
       // F5：Turn 开始前创建并持久化 active task。
       createdTaskId = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const requestPrompt = rawPrompt;
       const persistedRequestPrompt = redactSecrets(requestPrompt);
       // A9-71 FR-01：执行事实绑定请求自己的会话，不读可变的全局前台身份。
       persistence.upsertTask(createdTaskId, sessionId, 'active');
@@ -3723,7 +3839,8 @@ function createA9AgentRuntime(options) {
       if (session.providerContext.isRestorePending()) await awaitProviderContextForEntry(session);
       const activeLoop = ensureRuntime(session);
       if (options.onAccepted) options.onAccepted({ ok: true, accepted: true });
-      const result = await activeLoop.runTurn(requestPrompt, { signal: ownedController.signal, toolScenario: options.toolScenario });
+      const result = await activeLoop.runTurn(requestPrompt, { signal: ownedController.signal, toolScenario: options.toolScenario,
+        ...(attachmentImages.length ? { images: attachmentImages } : {}) });
       const auditFailure = turnAuditFailure(session, result);
       if (auditFailure) return presentAuditFailure(session, auditFailure);
       // turn_started 已写入 active turn/run；这里补齐句柄（幂等）。
@@ -4088,7 +4205,7 @@ function createA9AgentRuntime(options) {
         const continuation = persistence.requestTaskContinuation(canonicalWorkspace, {
           conversationId: sessionId, taskId: original.taskId,
           interruptedTurnId: original.turnId, recoveryRevision: fact.recoveryRevision,
-        }, continuationTurnId, requestPrompt);
+        }, continuationTurnId);
         lifecycle = {
           sessionId, taskId: original.taskId, turnId: continuation.turnId,
           runId: `run-${continuation.turnId}`, requestPrompt: fact.originalGoal,
@@ -4212,7 +4329,36 @@ function createA9AgentRuntime(options) {
         .some(item => item.state === 'active' && item.sessionId !== session.sessionId);
   }
 
-  function setMode(mode) {
+  /**
+   * ADR-0410：完全访问与权限模式在同一作用范围保存——工作区级权限按工作区，对话级权限（ADR-0324）按对话。
+   * 标记只存在 A9 数据目录（config.setAutoApprove），不写入工作区。
+   */
+  function workspaceAutoApproveScope() {
+    return `workspace:${shellWorkspaceKey}`;
+  }
+  function conversationAutoApproveScope(session) {
+    return conversationAutoApproveScopeFor(session.sessionId);
+  }
+  function autoApproveScopeOf(session, conversations) {
+    return usesConversationMode(session, conversations) ? conversationAutoApproveScope(session) : workspaceAutoApproveScope();
+  }
+  function autoApproveOf(session, conversations) {
+    return effectiveModeOf(session) === 'full_access'
+      && config.isAutoApproveEnabled?.(autoApproveScopeOf(session, conversations)) === true;
+  }
+  /** 写入完全访问标记；失败时说明权限模式实际停在哪里。 */
+  function saveAutoApprove(scope, enabled, failureMessage) {
+    if (typeof config.setAutoApprove !== 'function') {
+      if (!enabled) return;
+      throw Object.assign(new Error('A9_AUTO_APPROVE_UNAVAILABLE: 完全访问设置不可用。'), { code: 'A9_AUTO_APPROVE_UNAVAILABLE' });
+    }
+    try { config.setAutoApprove(scope, enabled); }
+    catch (error) {
+      throw Object.assign(new Error(`A9_AUTO_APPROVE_SAVE_FAILED: ${failureMessage}（${error.code || 'unknown'}）`), { code: 'A9_AUTO_APPROVE_SAVE_FAILED' });
+    }
+  }
+
+  function setMode(mode, options = {}) {
     assertAvailable();
     if (config.isTransferReserved?.()) throw Object.assign(new Error('文件配对转移正在占用此工作区，请等待完成或在源工作区停止。'), { code: 'A9_TRANSFER_BUSY' });
     if (mode !== 'full_access' && mode !== 'review' && mode !== 'read_only') {
@@ -4221,8 +4367,23 @@ function createA9AgentRuntime(options) {
       err.code = 'A9_MODE_INVALID';
       throw err;
     }
+    const autoApprove = options ? options.autoApprove : undefined;
+    if (autoApprove !== undefined && typeof autoApprove !== 'boolean') {
+      throw Object.assign(new Error('A9_PAYLOAD_INVALID: autoApprove 必须是布尔值'), { code: 'A9_PAYLOAD_INVALID' });
+    }
+    if (autoApprove === true && mode !== 'full_access') {
+      throw Object.assign(new Error('A9_MODE_INVALID: 完全访问只能与 full_access 一起保存'), { code: 'A9_MODE_INVALID' });
+    }
     const currentSession = activeSession();
-    if (effectiveModeOf(currentSession) === mode) return { ok: true, mode, unchanged: true };
+    if (effectiveModeOf(currentSession) === mode) {
+      // 只在请求审批与完全访问之间切换：不改权限模式，不重建对话循环，也不受进行中 Turn 的限制；下一次需要确认时生效。
+      if (mode === 'full_access' && autoApprove !== undefined && autoApproveOf(currentSession) !== autoApprove) {
+        saveAutoApprove(autoApproveScopeOf(currentSession), autoApprove,
+          autoApprove ? '完全访问没有开启，权限仍为请求审批' : '完全访问没有关闭，权限未改');
+        return { ok: true, mode, autoApprove: autoApproveOf(currentSession) };
+      }
+      return { ok: true, mode, autoApprove: autoApproveOf(currentSession), unchanged: true };
+    }
     // Legacy callers can still save Review as a workdir setting. Conversation
     // overrides accept the two executable modes only.
     const override = usesConversationMode(currentSession) && (mode !== 'review' || currentSession.modeOverride !== null);
@@ -4239,16 +4400,30 @@ function createA9AgentRuntime(options) {
       throw Object.assign(new Error('A9_MODE_CHANGE_BLOCKED_MANAGED_PROCESS: 仍有活动或清理未确认的后台进程，不能切换权限模式'),
         { code: 'A9_MODE_CHANGE_BLOCKED_MANAGED_PROCESS' });
     }
-    if (override) {
-      if (mode === 'full_access') assertWriteSlotAvailable(currentSession.sessionId);
-      persistence.setConversationModeOverride(currentSession.sessionId, canonicalWorkspace, mode);
-      currentSession.modeOverride = mode;
-      currentSession.record = { ...currentSession.record, modeOverride: mode };
-    } else {
-      // The mode file is authoritative. Publish the new mode only after its atomic save.
-      modeStore.save(workspaceRoot, mode);
-      workspacePermissionMode = mode;
-      modeDiagnostics = null;
+    const autoScope = override ? conversationAutoApproveScope(currentSession) : workspaceAutoApproveScope();
+    const wantAuto = mode === 'full_access' && autoApprove === true;
+    // 会失败的前置检查放在清除之前：被挡住时什么都不改。
+    if (override && mode === 'full_access') assertWriteSlotAvailable(currentSession.sessionId);
+    const hadAuto = autoApproveOf(currentSession);
+    // 先收紧：改为只读分析或请求审批时先清除完全访问，再保存权限模式。
+    if (!wantAuto) saveAutoApprove(autoScope, false, '完全访问没有关闭，权限未改');
+    try {
+      if (override) {
+        persistence.setConversationModeOverride(currentSession.sessionId, canonicalWorkspace, mode);
+        currentSession.modeOverride = mode;
+        currentSession.record = { ...currentSession.record, modeOverride: mode };
+      } else {
+        // The mode file is authoritative. Publish the new mode only after its atomic save.
+        modeStore.save(workspaceRoot, mode);
+        workspacePermissionMode = mode;
+        modeDiagnostics = null;
+      }
+    } catch (error) {
+      if (!hadAuto || wantAuto) throw error;
+      // 完全访问已经清除、权限模式没写成：实际已回落到请求审批，报错必须说明这一点。
+      const target = mode === 'read_only' ? '只读分析' : mode === 'review' ? '审阅模式' : '请求审批';
+      throw Object.assign(new Error(`A9_MODE_SAVE_FAILED: 权限没有改为${target}；完全访问已关闭，现在是请求审批（${error && error.code || 'unknown'}）`),
+        { code: 'A9_MODE_SAVE_FAILED' });
     }
     for (const session of affected) {
       pauseQueue(null, session);
@@ -4259,7 +4434,9 @@ function createA9AgentRuntime(options) {
       persistence.setWorkspaceMode(canonicalWorkspace, mode);
       persistence.recordToolEvent(currentSession.sessionId, null, 'mode.set', { mode, workspace: canonicalWorkspace });
     }
-    return { ok: true, mode: effectiveModeOf(currentSession) };
+    // 放宽放在最后：权限模式保存成功后才开启完全访问。
+    if (wantAuto) saveAutoApprove(autoScope, true, '权限已改为请求审批，完全访问没有开启');
+    return { ok: true, mode: effectiveModeOf(currentSession), autoApprove: autoApproveOf(currentSession) };
   }
 
   /** A9-72: reminder state plus the identity of what currently needs the user (for once-only notices). */
@@ -4313,7 +4490,7 @@ function createA9AgentRuntime(options) {
       activeConversationId: a9SessionId,
       conversations: conversationSummaries(conversations, holderId),
       conversationControls: { canActivate: !managedReason, canSwitch: !blockReason, reason: blockReason,
-        maxActive: modules.state.A9_MAX_ACTIVE_CONVERSATIONS || 16 },
+        maxActive: a9StateModule.A9_MAX_ACTIVE_CONVERSATIONS || 16 },
       ...(holder ? { writeSlot: { conversationId: holderId, title: holderConversation?.title ?? null, reason: holder.reason } } : {}),
     };
   }
@@ -4395,6 +4572,7 @@ function createA9AgentRuntime(options) {
       mode: mode ?? 'needs_selection',
       modeScope: usesConversationMode(session, rawConversationsWithInbox) ? 'conversation' : 'workspace',
       modeRecommended: 'full_access',
+      autoApprove: autoApproveOf(session, rawConversationsWithInbox),
       ...(holder ? { writeSlot: { conversationId: holderId,
         title: holderConversation?.title ?? null, reason: holder.reason } } : {}),
       ...(modeDiagnostics ? { modeDiagnostics } : {}),
@@ -4450,7 +4628,7 @@ function createA9AgentRuntime(options) {
         canActivate: !managedReason,
         canSwitch: !blockReason,
         reason: blockReason,
-        maxActive: modules.state.A9_MAX_ACTIVE_CONVERSATIONS || 16,
+        maxActive: a9StateModule.A9_MAX_ACTIVE_CONVERSATIONS || 16,
       },
       contextWindow: { ...session.providerContext.stats(), budgetChars: providerConfig?.contextBudgetChars ?? DEFAULT_CONTEXT_BUDGET_CHARS },
       draft: readDraft(a9SessionId),
@@ -4477,6 +4655,9 @@ function createA9AgentRuntime(options) {
       ...(pendingQuestion && !session.activeController ? { pendingQuestion } : {}),
       timeline: session.timeline.slice(-100),
       liveModelPreview: computeLiveModelPreview(session),
+      modelUsage: session.modelUsage ? { ...session.modelUsage } : null,
+      liveGeneration: session.activeController && session.liveGeneration
+        ? { ...session.liveGeneration, estimatedTokens: Math.ceil(session.liveGeneration.estimatedTokens) } : null,
       checkpoints: checkpointPage.checkpoints.map(item => ({ ...item })),
       checkpointsTotal: checkpointPage.total,
       conversation: conversationPage ? conversationPage.facts : persistence.listConversationFacts(a9SessionId),
@@ -4555,13 +4736,13 @@ function createA9AgentRuntime(options) {
     if (!input || !['facts', 'events'].includes(input.kind)) {
       throw Object.assign(new Error('A9_PAYLOAD_INVALID'), { code: 'A9_PAYLOAD_INVALID' });
     }
-    const conversation = persistence.listConversations(canonicalWorkspace)
-      .find(item => item.sessionId === input.conversationId);
-    if (!conversation) {
+    const conversationId = input.conversationId;
+    const conversationTitle = typeof conversationId === 'string'
+      ? persistence.findConversationTitle(canonicalWorkspace, conversationId) : undefined;
+    if (conversationTitle === undefined) {
       throw Object.assign(new Error('A9_CONVERSATION_MISMATCH'), { code: 'A9_CONVERSATION_MISMATCH' });
     }
-    const conversationId = conversation.sessionId;
-    const title = redactSecrets(conversation.title);
+    const title = redactSecrets(conversationTitle);
     const limit = input.limit === undefined ? (input.kind === 'facts' ? 30 : 300) : input.limit;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > (input.kind === 'facts' ? 100 : 300)) {
       throw Object.assign(new Error('A9_PAYLOAD_INVALID'), { code: 'A9_PAYLOAD_INVALID' });
@@ -5091,7 +5272,10 @@ function createA9AgentRuntime(options) {
           onAccepted: resolve, toolScenario: options.toolScenario,
         })), admissionSession).then(resolve);
       });
-      return finishQueueOperation(trackAsyncStateOperation(() => submitTurn(admissionSession, prompt, { toolScenario: options.toolScenario })), admissionSession);
+      return finishQueueOperation(trackAsyncStateOperation(() => submitTurn(admissionSession, prompt, {
+        toolScenario: options.toolScenario,
+        ...(options.attachments ? { attachments: options.attachments, onAttachmentsSaved: options.onAttachmentsSaved } : {}),
+      })), admissionSession);
     },
     updateQueue,
     steerTurn: (conversationId, input) => trackStateOperation(() => steerTurn(conversationId, input)),
@@ -5117,6 +5301,7 @@ function createA9AgentRuntime(options) {
     }),
     previewHtmlReport: input => trackAsyncStateOperation(async () => {
       assertOperationScope(a9SessionId);
+      const previewModule = getPreviewModule();
       const target = previewModule.validatePreviewHtmlTarget(workspaceRoot, input && input.path);
       if (typeof config.openHtmlPreview === 'function') {
         return config.openHtmlPreview({ workspaceRoot, relativePath: target.relative });
@@ -5130,6 +5315,20 @@ function createA9AgentRuntime(options) {
         csp: previewModule.PREVIEW_CSP,
         windowOpened: false,
       };
+    }),
+    // A9-83 Batch 2（ADR-0409）：只读预览工作区内的 HTML 与图片；路径规则与文件查看器相同，再由预览模块逐级校验。
+    openLocalPreview: input => trackAsyncStateOperation(async () => {
+      assertOperationScope(a9SessionId);
+      const requested = String(input && input.path || '');
+      if (!requested || isUnsafeWorkspaceRelativePath(requested)) {
+        throw Object.assign(new Error('A9_PREVIEW_PATH_INVALID: 只能预览当前工作区内的相对路径'), { code: 'A9_PREVIEW_PATH_INVALID' });
+      }
+      validateWorkdirPath(requested);
+      const target = getLocalPreviewModule().validateLocalPreviewTarget(workspaceRoot, requested);
+      if (typeof config.openLocalPreview !== 'function') {
+        throw Object.assign(new Error('A9_PREVIEW_UNAVAILABLE: 本地预览不可用'), { code: 'A9_PREVIEW_UNAVAILABLE' });
+      }
+      return config.openLocalPreview({ workspaceRoot, relativePath: target.relative, placement: input.placement === 'window' ? 'window' : 'panel' });
     }),
     installOfficeSkills: input => trackAsyncStateOperation(() => withWorkspaceMutation(activeSession(), '正在安装内置办公技能', async () => {
       if (!input || input.confirmed !== true) {
@@ -5147,7 +5346,7 @@ function createA9AgentRuntime(options) {
       const binding = await service.prepareInstallOfficeSkills(plan.planId, idObj);
       assertOperationScope(sessionId);
       const approvalId = `ui-skills-apr-${crypto.randomBytes(8).toString('hex')}`;
-      const result = await officeAuthority.run({ approvalId, bindingSha256: binding.bindingSha256 }, () =>
+      const result = await getOfficeAuthority().run({ approvalId, bindingSha256: binding.bindingSha256 }, () =>
         service.executeInstallOfficeSkills({ planId: plan.planId, identity: idObj, approvalId }));
       if ((result.installed || []).some(item => item.status === 'succeeded')) {
         const finalStatus = result.status === 'completed' ? 'completed' : 'failed';
@@ -5256,4 +5455,22 @@ function createConversationId() {
   return `a9c-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
 }
 
-module.exports = { createA9AgentRuntime, describeModelFailure, presentModelFailureText, openA9RuntimePersistence, buildPersistedTextContext, buildPersistedTextContextFromSummary, normalizeConversationTitle: (...args) => requireModule('state/dist').normalizeConversationTitle(...args), A9_PROTOCOL_VERSION, redactUrlUserinfo };
+/**
+ * ADR-0410：工作区级完全访问的作用范围键，与 Runtime 内部 `workspace:${shellWorkspaceKey}` 同一算法。
+ * 宿主在没有 Runtime 时（新建默认目录对话前、目录改名或关联后）用它清除或迁移标记。
+ */
+function workspaceAutoApproveScopeFor(workspaceRoot) {
+  const canonical = requireModule('core/dist/a9-mode-settings.js').canonicalizeWorkspacePath(workspaceRoot);
+  if (!canonical) throw Object.assign(new Error('A9_WORKSPACE_INVALID: 工作区路径无效'), { code: 'A9_WORKSPACE_INVALID' });
+  return `workspace:${crypto.createHash('sha256').update(canonical, 'utf8').digest('hex')}`;
+}
+
+/** ADR-0410 / ADR-0411：对话级完全访问的作用范围键。宿主重新关联对话前用它清除对话自己的完全访问。 */
+function conversationAutoApproveScopeFor(conversationId) {
+  if (typeof conversationId !== 'string' || !conversationId) {
+    throw Object.assign(new Error('A9_CONVERSATION_INVALID: 对话标识无效'), { code: 'A9_CONVERSATION_INVALID' });
+  }
+  return `conversation:${crypto.createHash('sha256').update(conversationId, 'utf8').digest('hex')}`;
+}
+
+module.exports = { createA9AgentRuntime, workspaceAutoApproveScopeFor, conversationAutoApproveScopeFor, describeModelFailure, presentModelFailureText, openA9RuntimePersistence, buildPersistedTextContext, buildPersistedTextContextFromSummary, normalizeConversationTitle: (...args) => requireModule('state/dist').normalizeConversationTitle(...args), A9_PROTOCOL_VERSION, redactUrlUserinfo };

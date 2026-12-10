@@ -1,7 +1,17 @@
 'use strict';
 
+const fs = require('fs');
 const path = require('path');
 const { fileURLToPath } = require('url');
+
+const APP_USER_MODEL_ID = 'com.win7codingagent.desktop';
+const PRODUCT_DISPLAY_NAME = 'Win7 Coding Agent';
+const APP_ICON_RELATIVE_PATH = path.join('assets', 'app-icon.ico');
+
+function resolveAppIconPath(productRoot = __dirname) {
+  const candidate = path.join(productRoot, APP_ICON_RELATIVE_PATH);
+  return fs.existsSync(candidate) ? candidate : null;
+}
 
 const PRODUCT_WEB_PREFERENCES = Object.freeze({
   nodeIntegration: false,
@@ -12,13 +22,17 @@ const PRODUCT_WEB_PREFERENCES = Object.freeze({
   spellcheck: false,
 });
 
-function createWindowOptions(preloadPath) {
+function createWindowOptions(preloadPath, options = {}) {
+  const iconPath = Object.prototype.hasOwnProperty.call(options, 'icon')
+    ? options.icon
+    : resolveAppIconPath();
   return {
     width: 1120,
     height: 760,
     minWidth: 860,
     minHeight: 620,
     show: false,
+    ...(iconPath ? { icon: iconPath } : {}),
     backgroundColor: '#10151d',
     autoHideMenuBar: true,
     webPreferences: Object.assign({}, PRODUCT_WEB_PREFERENCES, {
@@ -45,8 +59,11 @@ function isTrustedLocalUrl(targetUrl, rendererRoot) {
 }
 
 module.exports = {
+  APP_USER_MODEL_ID,
+  PRODUCT_DISPLAY_NAME,
   PRODUCT_WEB_PREFERENCES,
   createWindowOptions,
   isPathInside,
   isTrustedLocalUrl,
+  resolveAppIconPath,
 };

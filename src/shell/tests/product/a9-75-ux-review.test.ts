@@ -410,7 +410,7 @@ describe('A9-75 workbench interactions', () => {
     await view.ready();
     expect(view.node('a9-provider-key-state').textContent).toBe('密钥：已在本机加密保存');
     expect(view.node('a9-provider-probe-state').textContent).toBe('tool_calling');
-    expect(view.node('a9-provider-probe-hint').textContent).toContain('探测通过');
+    expect(view.node('a9-provider-probe-hint').textContent).toContain('连接正常');
 
     view.current = snapshot({ provider: { configured: true, model: 'm', baseUrl: 'https://example.invalid',
       probe: { classification: 'chat_only' }, apiKey: { remembered: false, source: 'memory', available: true } } });
@@ -418,7 +418,178 @@ describe('A9-75 workbench interactions', () => {
     expect(view.node('a9-provider-key-state').textContent).toBe('密钥：仅本次运行有效（未保存）');
     expect(view.node('a9-provider-probe-state').textContent).toBe('chat_only');
     expect(view.node('a9-provider-chip').textContent).toBe('模型不可用：不支持工具调用');
-    expect(view.node('a9-provider-probe-hint').textContent).toContain('不支持原生工具调用');
+    expect(view.node('a9-provider-probe-hint').textContent).toContain('不支持工具调用');
+    expect(view.node('a9-provider-probe-hint').textContent).not.toMatch(/tool_calls|探测|原生/);
+  });
+
+  it('UX2 replaces task examples with a three-step model setup guide until the connection test passes', async () => {
+    const unconfigured = { configured: false, apiKey: { remembered: false, available: false } };
+    const view = workbench(snapshot({ provider: unconfigured }));
+    await view.ready();
+    const state = (id: string) => view.node(id).dataset.state;
+    expect(view.node('a9-setup-guide').hidden).toBe(false);
+    expect(view.node('a9-empty-state').dataset.setup).toBe('model');
+    expect([state('a9-setup-step-model'), state('a9-setup-step-probe'), state('a9-setup-step-start')]).toEqual(['current', 'pending', 'pending']);
+    expect(view.node('a9-setup-open-settings').hidden).toBe(false);
+    expect(view.node('a9-setup-probe-actions').hidden).toBe(true);
+    expect(view.node('a9-setup-start-detail').textContent).toContain('权限与你本人使用这台电脑相同');
+    expect(view.node('session-status').textContent).toContain('还没有连接模型。按上方步骤');
+    expect(view.node('run-task').disabled).toBe(true);
+    // 第 1 步直接打开设置并把焦点放到服务地址。
+    await view.node('a9-setup-open-settings').fire('click');
+    expect(view.node('settings-drawer').hidden).toBe(false);
+    expect(view.document.activeElement).toBe(view.node('a9-provider-url'));
+
+    // 已填写、连接失败：第 2 步标红并给出原因和“重新测试”。
+    view.current = snapshot({ provider: { ...snapshot().provider, probe: { classification: 'unavailable',
+      guidance: { title: '服务地址无法访问', advice: '检查网络或代理设置' } } } });
+    await view.ui.refreshSnapshot();
+    expect([state('a9-setup-step-model'), state('a9-setup-step-probe')]).toEqual(['done', 'failed']);
+    expect(view.node('a9-setup-model-detail').textContent).toBe('已填写：fixture');
+    expect(view.node('a9-setup-open-settings').hidden).toBe(true);
+    expect(view.node('a9-setup-probe-detail').textContent).toBe('连接失败：服务地址无法访问。检查网络或代理设置');
+    expect(view.node('a9-setup-probe').textContent).toBe('重新测试');
+
+    // 只能对话的模型：换模型是主操作。
+    view.current = snapshot({ provider: { ...snapshot().provider, probe: { classification: 'chat_only' } } });
+    await view.ui.refreshSnapshot();
+    expect(view.node('a9-setup-probe-detail').textContent).toContain('不支持工具调用');
+    expect(view.node('a9-setup-edit').className).toBe('primary');
+
+    // 重新测试通过后引导消失，任务示例恢复。
+    view.handlers.probeProvider = async () => {
+      view.current = snapshot();
+      return { ok: true, probe: { hasToolCalling: true } };
+    };
+    await view.node('a9-setup-probe').fire('click');
+    await view.settle();
+    expect(view.calls.some((call) => call.method === 'probeProvider')).toBe(true);
+    expect(view.node('a9-setup-guide').hidden).toBe(true);
+    expect(view.node('a9-empty-state').dataset.setup).toBe('');
+  });
+
+  it('UX2 shows a blank conversation from the top and follows the latest again once the first turn appears', async () => {
+    const unconfigured = { configured: false, apiKey: { remembered: false, available: false } };
+    const fact = { taskId: 'task-1', turnId: 'turn-1', requestPrompt: '整理目录', outcome: 'completed', finalMessage: '已整理',
+      createdAt: '2026-11-09T09:00:00.000Z', updatedAt: '2026-11-09T09:01:00.000Z' };
+    const view = workbench(snapshot({ conversation: [fact] }));
+    await view.ready();
+    const conversation = view.node('conversation');
+    expect(view.node('a9-empty-state').hidden).toBe(true);
+    expect(conversation.scrollTop).toBe(conversation.scrollHeight);
+
+    // 换到没有内容、也没有模型的对话：引导从顶部显示，而不是沿用“跟随最新”滚到底部。
+    view.current = snapshot({ provider: unconfigured });
+    await view.ui.refreshSnapshot();
+    expect(view.node('a9-empty-state').hidden).toBe(false);
+    expect(view.node('a9-setup-guide').hidden).toBe(false);
+    expect(conversation.scrollTop).toBe(0);
+    // 用户往下翻看第 3 步后，后台刷新不抢滚动位置。
+    conversation.scrollTop = 200;
+    await conversation.fire('scroll');
+    await view.ui.refreshSnapshot();
+    expect(conversation.scrollTop).toBe(200);
+
+    // 第一轮内容出现后恢复跟随最新。
+    view.current = snapshot({ conversation: [fact] });
+    await view.ui.refreshSnapshot();
+    expect(view.node('a9-empty-state').hidden).toBe(true);
+    expect(conversation.scrollTop).toBe(conversation.scrollHeight);
+  });
+
+  it('UX5 "新建对话" in the picker switches to the blank conversation already in that workspace', async () => {
+    const blank = { sessionId: 'conv-c', state: 'active', title: '新对话', titleSource: 'auto', activity: 'idle', updatedAt: '2026-11-09T10:00:00Z' };
+    const view = workbench(snapshot({ conversations: [...snapshot().conversations, blank] }));
+    await view.ready();
+    await view.node('conversation-new').fire('click');
+    expect(view.node('conversation-new-dialog').open).toBe(true);
+    const option = view.node('conversation-workspace-list').children
+      .map((li: any) => li.children[0]).find((item: any) => item && item.dataset && item.dataset.value === WS);
+    await option.fire('click');
+    await view.settle();
+    // 切换前照常保存当前草稿；不调用任何新建对话的接口。
+    expect(view.writes().filter((call) => call.method !== 'saveDraft').map((call) => [call.method, call.args[0]]))
+      .toEqual([['activateConversation', 'conv-c']]);
+    expect(view.node('conversation-new-dialog').open).toBe(false);
+    expect(view.toasts().map((toast: any) => toast.textContent).join('')).toContain('已切换到现有的空白对话');
+    expect(view.document.activeElement).toBe(view.node('task-prompt'));
+  });
+
+  it('UX8 the main view no longer shows internal terms', () => {
+    const script = fs.readFileSync(path.join(rendererRoot, 'a9-workbench.js'), 'utf8');
+    const renderers = fs.readFileSync(path.join(rendererRoot, 'a9-card-renderers.js'), 'utf8');
+    expect(html).not.toContain('检查器');
+    expect(html).toContain('aria-label="信息面板"');
+    for (const phrase of ['读取事实并执行工具', '中断事实', '核查当前事实', '事实已保留', '交付事实', '持久化交付', '审计摘要',
+      'Agent 正在', 'A9 Runtime 状态', 'Runtime 初始化受限', '缺少可恢复基线', '正在执行工具：']) {
+      expect([phrase, script.includes(phrase)]).toEqual([phrase, false]);
+    }
+    expect(renderers).not.toMatch(/Agent 已自动停下|Agent 以相同参数|持久化事件/);
+  });
+
+  it('UX7 the live status names the current step and adds the turn total and finished operations', () => {
+    const script = fs.readFileSync(path.join(rendererRoot, 'a9-workbench.js'), 'utf8');
+    const slice = (from: string, to: string) => script.slice(script.indexOf(from), script.indexOf(to));
+    const nodes = new Map<string, any>();
+    const el = (id: string) => {
+      if (!nodes.has(id)) nodes.set(id, { hidden: true, textContent: '', classList: { toggle() {}, remove() {} } });
+      return nodes.get(id);
+    };
+    let now = 100_000;
+    const state: any = { running: true, turnStartAt: 100_000 - 75_000, lastEventAt: 100_000 - 12_000, streamFollow: true,
+      activeTurnId: null, turnEvents: new Map(), pendingToolLabel: null, pendingToolAt: 0, liveModelPreview: null };
+    const box: any = { state, el, text: (id: string, value: string) => { el(id).textContent = value; }, tickRunningItems() {},
+      Date: { now: () => now, parse: Date.parse } };
+    vm.runInNewContext(`${slice('  function formatElapsed(', '  function runtimeDiagnostic(')}
+      ${slice('  /** UX7：当前轮的事件', '  function scrollToLatest(')};this.tick = tickLiveStatus;`, box);
+    const label = () => el('live-label').textContent;
+    const elapsed = () => el('live-elapsed').textContent;
+
+    // 提交后、模型还没确认新一轮：只说在等模型，并给出本轮总用时。
+    box.tick();
+    expect([label(), elapsed()]).toEqual(['等待模型响应…', '已等待 12 秒 · 本轮 1 分 15 秒']);
+
+    // 已执行 2 个操作（不含只带外部改动、没有工具名的结束事件），正在跑第 3 个。
+    const end = (id: number, toolName?: string) => ({ eventId: id, type: 'tool_end', data: toolName ? { toolName } : {} });
+    state.activeTurnId = 'turn-1';
+    state.turnEvents.set('turn-1', { events: [{ eventId: 1, type: 'turn_started', data: {} }, end(2, 'read'), end(3, 'shell'), end(4)] });
+    state.pendingToolLabel = '运行命令 npm test';
+    state.pendingToolAt = now - 5_000;
+    box.tick();
+    expect([label(), elapsed()]).toEqual(['正在执行：运行命令 npm test', '已运行 5 秒 · 本轮 1 分 15 秒 · 已执行 2 个操作']);
+
+    state.pendingToolLabel = null;
+    box.tick();
+    expect([label(), elapsed()]).toEqual(['模型正在考虑下一步…', '已等待 12 秒 · 本轮 1 分 15 秒 · 已执行 2 个操作']);
+
+    state.liveModelPreview = { text: '好的' };
+    now += 1_000;
+    box.tick();
+    expect([label(), elapsed()]).toEqual(['模型正在输出…', '本轮已运行 1 分 16 秒 · 已执行 2 个操作']);
+    expect(label()).not.toMatch(/工具：/);
+
+    // 轮次开始事件早于本地计时（例如审批后继续）：本轮用时从轮次开始算，当前操作不会比本轮更长。
+    state.liveModelPreview = null;
+    state.turnStartAt = now - 3_000;
+    state.turnEvents.get('turn-1').events[0].timestamp = new Date(now - 90_000).toISOString();
+    state.pendingToolLabel = '运行命令 npm test';
+    state.pendingToolAt = now - 9_000;
+    box.tick();
+    expect(elapsed()).toBe('已运行 9 秒 · 本轮 1 分 30 秒 · 已执行 2 个操作');
+    delete state.turnEvents.get('turn-1').events[0].timestamp;
+    box.tick();
+    expect(elapsed()).toBe('已运行 9 秒 · 本轮 9 秒 · 已执行 2 个操作');
+  });
+
+  it('UX2 explains a first "直接开始" without a model instead of a directory error', () => {
+    const script = fs.readFileSync(path.join(rendererRoot, 'a9-workbench.js'), 'utf8');
+    const source = script.slice(script.indexOf('  function workdirError('), script.indexOf('  function renderWorkdir('));
+    const box: any = {};
+    vm.runInNewContext(`${source};this.workdirError = workdirError;`, box);
+    expect(box.workdirError({ ok: false, error: { code: 'A9_PROVIDER_UNCONFIGURED' } }))
+      .toBe('还没有连接模型。你的消息已保留在输入框，按引导连接模型后再发送。');
+    expect(box.workdirError({ ok: false, error: { code: 'A9_PROVIDER_UNVERIFIED' } })).toContain('你的消息已保留');
+    expect(box.workdirError({ ok: false, error: { code: 'A9_PROVIDER_UNCONFIGURED' } })).not.toContain('目录操作失败');
   });
 
   it('the probe button says what it is doing and a rejected probe is reported, not swallowed', async () => {
@@ -480,7 +651,7 @@ describe('A9-75 workbench interactions', () => {
     view.current = snapshot({ mode: 'read_only', builtinOfficeSkills: skills([false]) });
     await view.ui.refreshSnapshot();
     expect(view.node('a9-office-skills-bar').hidden).toBe(true);
-    expect(view.node('a9-settings-skills-status').textContent).toBe('需要标准开发模式才能写入工作区技能目录。');
+    expect(view.node('a9-settings-skills-status').textContent).toBe('需要请求审批或完全访问才能写入工作区技能目录。');
     view.current = snapshot({ builtinOfficeSkills: [] });
     await view.ui.refreshSnapshot();
     expect(view.node('a9-settings-install-skills').disabled).toBe(true);

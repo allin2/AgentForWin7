@@ -5,8 +5,18 @@ const path = require('path');
 const crypto = require('crypto');
 const { TextDecoder } = require('util');
 const { Worker } = require('worker_threads');
-const parseMime = require('../office-lite/node_modules/emailjs-mime-parser').default;
-const codec = require('../office-lite/node_modules/emailjs-mime-codec');
+let cachedParseMime = null;
+let cachedCodec = null;
+
+function getParseMime() {
+  if (!cachedParseMime) cachedParseMime = require('../office-lite/node_modules/emailjs-mime-parser').default;
+  return cachedParseMime;
+}
+
+function getCodec() {
+  if (!cachedCodec) cachedCodec = require('../office-lite/node_modules/emailjs-mime-codec');
+  return cachedCodec;
+}
 
 const MAX_EML_BYTES = 16 * 1024 * 1024;
 const MAX_BODY_CHARS = 64 * 1024;
@@ -155,6 +165,7 @@ function decodePartFromRaw(node) {
   const rawCt = headers.get('content-type') || '';
   const rawCte = (headers.get('content-transfer-encoding') || '7bit').split(';')[0].trim().toLowerCase();
   const rawCd = headers.get('content-disposition') || '';
+  const codec = getCodec();
   const parsedCt = rawCt ? codec.parseHeaderValue(rawCt) : { value: 'text/plain', params: {} };
   const parsedCd = rawCd ? codec.parseHeaderValue(rawCd) : { value: '', params: {} };
   const contentType = String(parsedCt.value || 'text/plain').toLowerCase().trim();
@@ -213,7 +224,7 @@ function parseEmlBuffer(buffer, relativePath) {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > MAX_EML_BYTES) {
     throw fail('A9_OFFICE_MAIL_BYTE_LIMIT');
   }
-  const tree = parseMime(buffer.toString('latin1'));
+  const tree = getParseMime()(buffer.toString('latin1'));
   const rootHeaders = extractRawHeaders(tree.raw || '').headers;
   const subjectRaw = rootHeaders.get('subject') || (tree.headers.subject && tree.headers.subject[0] && tree.headers.subject[0].initial) || '';
   const subject = decodeRfc2047Strict(subjectRaw);

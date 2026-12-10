@@ -320,7 +320,6 @@
     return response;
   }
 
-  let runningTurnId = null;
   async function submitPrompt() {
     const prompt = (el('a9-prompt') || {}).value || '';
     if (!prompt) return null;
@@ -329,7 +328,6 @@
     const response = await a9.submitTurn(prompt);
     if (stopButton) stopButton.hidden = true;
     if (response && response.ok === true) {
-      runningTurnId = response.result.turnId;
       text('a9-turn-outcome', `${response.result.outcome} / ${response.result.verification || 'not_applicable'}`);
       const output = el('a9-shell-output');
       if (output) output.textContent = response.result.finalMessage || '';

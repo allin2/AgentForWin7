@@ -52,7 +52,7 @@ describe('A9-02: BackgroundProcessManager', () => {
   });
 
   afterEach(async () => {
-    await manager.cleanupAll();
+    await manager.dispose({ stopManaged: true });
   });
 
   it('starts background process, polls output, and stops gracefully', async () => {
@@ -96,7 +96,7 @@ describe('A9-02: BackgroundProcessManager', () => {
       )).rejects.toMatchObject({ code: 'A9_BACKGROUND_STATE_PERSIST_FAILED', cleanupConfirmed: true });
       expect(failing.getActiveCount()).toBe(0);
     } finally {
-      await failing.cleanupAll();
+      await failing.dispose({ stopManaged: true });
     }
   });
 
@@ -230,7 +230,7 @@ describe('A9-02: BackgroundProcessManager', () => {
       expect(second.stdout).toContain('fresh-out');
       expect(second.stderr).toContain('fresh-err');
     } finally {
-      await manager.cleanupAll();
+      await manager.dispose({ stopManaged: true });
       fs.rmSync(root, { recursive: true, force: true });
     }
   }, 20_000);

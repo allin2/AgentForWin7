@@ -113,6 +113,8 @@ export interface TruncationInfo {
 export interface ModelResponse {
   /** Whether token usage was supplied by the upstream, rather than defaulted. */
   usageReported?: boolean;
+  /** Whether the stream supplied all three valid usage counts. */
+  usageComplete?: boolean;
   id: string;
   requestId: string;
   content: string;

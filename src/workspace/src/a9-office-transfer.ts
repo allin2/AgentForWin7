@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { CheckpointManager } from './checkpoint-manager';
-import { captureAnchor, assertAnchor, DirectoryAnchor, IoGuard, samePath } from './directory-identity';
+import { captureAnchor, DirectoryAnchor, IoGuard, samePath } from './directory-identity';
 
 export interface TransferIdentity { conversationId: string; turnId: string }
 export interface TransferEndpoint { workspaceId: string; relativePath: string; turnId: string }

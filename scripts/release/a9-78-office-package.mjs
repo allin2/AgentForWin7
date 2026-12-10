@@ -2,11 +2,13 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { verifyPatchedExecutable } from './pe-resource-patcher.mjs';
 import { assertHash, loadJson, sha256Bytes, sha256File } from './release-contract.mjs';
 
 export const officeDeveloperLockId = 'A9-78-DEVELOPER-INPUTS-D013-OFFICE';
 export const officePdfDeveloperLockId = 'A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF';
 export const officePdfR2DeveloperLockId = 'A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF-R2';
+export const a980IconDeveloperLockId = 'A9-80-DEVELOPER-INPUTS-D013-OFFICE-PDF-R2';
 const lockBase = 'release/win7-product-v3';
 const officeInputLock = `${lockBase}/a9-78-office-input-lock.json`;
 const pdfSourceLock = `${lockBase}/a9-78-pdfium-source-lock.json`;
@@ -15,6 +17,7 @@ const developmentLocks = new Map([
   [officeDeveloperLockId, 'a9-78-dev-input-lock.json'],
   [officePdfDeveloperLockId, 'a9-78-pdf-dev-input-lock.json'],
   [officePdfR2DeveloperLockId, 'a9-78-pdf-r2-dev-input-lock.json'],
+  [a980IconDeveloperLockId, 'a9-80-dev-input-lock.json'],
 ]);
 const excelScript = 'office-runtime/python/a9_excel_reconcile.py';
 const manifestName = 'a9-office-inputs-manifest.json';
@@ -169,17 +172,73 @@ export function verifyOfficeZipBindings(lock, manifest, read) {
   const embeddedLock = developmentLock(lock);
   const lockBytes = read(embeddedLock);
   if (!isDeepStrictEqual(JSON.parse(lockBytes.toString('utf8')), lock)) throw new Error('A9_78_OFFICE_ZIP_DEVELOPER_LOCK_MISMATCH');
+  const payload = new Map(manifest.files.map((file) => [file.path, file]));
+  const upstreamEntry = lock.inputs.electron_zip.required_entry;
+  const upstreamSha = lock.inputs.electron_zip.required_entry_sha256;
+  let electronBinaryPath = upstreamEntry;
+  let electronBinarySha = upstreamSha;
+  const brandingPins = [];
+  if (lock.branding) {
+    const lockedExe = lock.branding.executable;
+    const lockedExeSha = lock.branding.executable_sha256;
+    const lockedManifestSha = lock.branding.manifest_sha256;
+    if (!manifest.branding ||
+        manifest.branding.executable !== lockedExe ||
+        manifest.branding.upstream_electron_exe_sha256 !== upstreamSha ||
+        !digestPattern.test(lockedExeSha || '') ||
+        !digestPattern.test(lockedManifestSha || '') ||
+        manifest.branding.executable_sha256 !== lockedExeSha ||
+        manifest.branding.manifest_sha256 !== lockedManifestSha ||
+        lockedExeSha === upstreamSha ||
+        manifest.branding.icon_ico_sha256 !== lock.branding.icon_asset_sha256 ||
+        manifest.branding.icon_svg_sha256 !== lock.branding.renderer_icon_asset_sha256) {
+      throw new Error('A9_78_OFFICE_ZIP_BINDING_INVALID');
+    }
+    if (lockedExe.toLowerCase() !== upstreamEntry.toLowerCase() &&
+        manifest.files.some((file) => file.path.toLowerCase() === upstreamEntry.toLowerCase())) {
+      throw new Error(`A9_78_OFFICE_ZIP_UNEXPECTED_FILE:${upstreamEntry}`);
+    }
+    electronBinaryPath = lockedExe;
+    electronBinarySha = lockedExeSha;
+    const icoRel = 'resources/app/product/assets/app-icon.ico';
+    const svgRel = 'resources/app/product/renderer/app-icon.svg';
+    brandingPins.push([icoRel, lock.branding.icon_asset_sha256], [svgRel, lock.branding.renderer_icon_asset_sha256]);
+    const packagedIcoBytes = read(icoRel);
+    const packagedSvgBytes = read(svgRel);
+    assertHash('A9_80_ZIP_ICON_ICO', sha256Bytes(packagedIcoBytes), lock.branding.icon_asset_sha256);
+    assertHash('A9_80_ZIP_ICON_SVG', sha256Bytes(packagedSvgBytes), lock.branding.renderer_icon_asset_sha256);
+    const packagedExeBytes = read(lockedExe);
+    assertHash('A9_80_ZIP_BRANDED_EXE', sha256Bytes(packagedExeBytes), lockedExeSha);
+    if (sha256Bytes(packagedExeBytes) === upstreamSha) {
+      throw new Error('A9_80_ZIP_UNPATCHED_ELECTRON_EXE');
+    }
+    verifyPatchedExecutable(packagedExeBytes, {
+      icoBytes: packagedIcoBytes,
+      manifestSha256: lockedManifestSha,
+      versionInfo: {
+        productName: lock.branding.product_name,
+        fileDescription: lock.branding.product_name,
+        companyName: 'Win7 Coding Agent',
+        internalName: path.basename(lockedExe, '.exe'),
+        originalFilename: lockedExe,
+        fileVersion: lock.version,
+        productVersion: lock.version,
+      },
+    });
+  } else if (manifest.branding !== undefined) {
+    throw new Error('A9_78_OFFICE_ZIP_BINDING_INVALID');
+  }
   const pins = [
     [embeddedLock, manifest.development_inputs?.native_input_lock_sha256],
     [path.basename(officeInputLock), office.input_lock_sha256],
-    [lock.inputs.electron_zip.required_entry, lock.inputs.electron_zip.required_entry_sha256],
+    [electronBinaryPath, electronBinarySha],
+    ...brandingPins,
     [officeRoot + manifestName, office.manifest_sha256],
     [`resources/app/${excelScript}`, office.excel_script_sha256],
     ['resources/native/runner/spike02_helper.exe', lock.inputs.runner_return_zip.required_entry_sha256],
     ['resources/native/storage/' + lock.inputs.storage_return_zip.required_entry.replace('output/runtime/', ''),
       lock.inputs.storage_return_zip.required_entry_sha256],
   ];
-  const payload = new Map(manifest.files.map((file) => [file.path, file]));
   assertHash('A9_78_OFFICE_ZIP_DEVELOPER_LOCK', sha256Bytes(lockBytes), manifest.development_inputs?.native_input_lock_sha256);
   for (const [relative, hash] of pins) {
     if (payload.get(relative)?.sha256 !== hash) throw new Error(`A9_78_OFFICE_ZIP_PIN_MISMATCH:${relative}`);

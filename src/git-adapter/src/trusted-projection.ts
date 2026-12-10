@@ -11,6 +11,7 @@
 import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
+import { StringDecoder } from 'string_decoder';
 
 export interface TrustedGitExternalMechanism {
   kind: 'hooks' | 'hooks_path_override' | 'filter' | 'textconv' | 'credential_helper' | 'pager' | 'fsmonitor' | 'ssh_command';
@@ -368,7 +369,7 @@ export async function projectTrustedGit(workDir: string): Promise<TrustedGitProj
   if (!noCommit) addCommandDiagnostic(diagnostics, headResult, 'rev-parse HEAD');
   projection.head = headResult.code === 0 ? headResult.stdout.trim() : undefined;
 
-  if (unneutralizableFilters.length === 0) {
+  if (configQuerySucceeded(filterConfig) && unneutralizableFilters.length === 0) {
     const statusResult = await execGit(workDir, ['status', '--porcelain=v1', '-z', '-b'], { disabledFilters });
     addCommandDiagnostic(diagnostics, statusResult, 'status');
     if (statusResult.code === 0) {
@@ -384,18 +385,19 @@ export async function projectTrustedGit(workDir: string): Promise<TrustedGitProj
     }
 
     const diffResult = await execGit(workDir, [
-      'diff', '--no-ext-diff', '--no-textconv', 'HEAD', '--stat', '--patch', `--unified=3`,
+      'diff', '--no-ext-diff', '--no-textconv', '--stat', '--patch', '--unified=3', 'HEAD', '--',
     ], { disabledFilters });
     if (!noCommit || diffResult.failure !== 'exit_nonzero') addCommandDiagnostic(diagnostics, diffResult, 'diff');
     if (diffResult.code === 0) {
-      if (diffResult.stdout.length > MAX_DIFF_BYTES) {
-        projection.diffPreview = diffResult.stdout.slice(0, MAX_DIFF_BYTES);
+      if (Buffer.byteLength(diffResult.stdout, 'utf8') > MAX_DIFF_BYTES) {
+        const prefix = Buffer.from(diffResult.stdout, 'utf8').subarray(0, MAX_DIFF_BYTES);
+        projection.diffPreview = new StringDecoder('utf8').write(prefix);
         projection.diffTruncated = true;
       } else {
         projection.diffPreview = diffResult.stdout;
       }
     }
-  } else {
+  } else if (unneutralizableFilters.length > 0) {
     projection.clean = false;
   }
 
@@ -422,12 +424,15 @@ function addCommandDiagnostic(diagnostics: TrustedGitDiagnostic[], result: GitCo
   if (result.failure) diagnostics.push(commandDiagnostic(result, operation));
 }
 
+function configQuerySucceeded(result: GitCommandResult): boolean {
+  // Git config exits 1 without a diagnostic when the query finds no match.
+  return result.code === 0 || (result.failure === 'exit_nonzero' && result.code === 1 && !result.stderr.trim());
+}
+
 function addConfigDiagnostic(diagnostics: TrustedGitDiagnostic[], result: GitCommandResult, operation: string): void {
-  if (!result.failure) return;
+  if (configQuerySucceeded(result)) return;
   if (result.failure === 'exit_nonzero') {
-    if (result.stderr.trim()) {
-      diagnostics.push({ code: 'A9_GIT_CONFIG_UNREADABLE', operation, detail: 'Git 配置不可读。' });
-    }
+    diagnostics.push({ code: 'A9_GIT_CONFIG_UNREADABLE', operation, detail: 'Git 配置不可读。' });
     return;
   }
   diagnostics.push(commandDiagnostic(result, operation));

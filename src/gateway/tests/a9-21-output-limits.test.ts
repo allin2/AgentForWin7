@@ -291,6 +291,27 @@ describe('A9-21 M2 G-4: tool call limits', () => {
 });
 
 describe('A9-21 M2 G-5: SSE pending line buffer limit', () => {
+  it.each([0, 2 * MIB])('rejects an oversized line ending in a newline with chunk split at %i', split => {
+    const line = Buffer.from('x'.repeat(2 * MIB - 1) + '中\n', 'utf8');
+    const parser = new SseParser();
+    parser.feed(line.subarray(0, split));
+    expect(() => parser.feed(line.subarray(split))).toThrow(/pending line exceeds/i);
+  });
+
+  it('accepts a line at the byte limit and starts counting the next line from zero', () => {
+    const parser = new SseParser();
+    const line = ':' + 'x'.repeat(2 * MIB - 4) + '中';
+    expect(parser.feed(Buffer.from(line + '\ndata: [DONE]\n', 'utf8')))
+      .toEqual([{ kind: 'ignore' }, { kind: 'done' }]);
+  });
+
+  it('counts a surrogate pair split across string chunks as four UTF-8 bytes', () => {
+    const parser = new SseParser();
+    const prefix = ':' + 'x'.repeat(2 * MIB - 5);
+    expect(parser.feed(prefix + '\ud83d')).toEqual([]);
+    expect(parser.feed('\ude00\n')).toEqual([{ kind: 'ignore' }]);
+  });
+
   it('7. single line without newline over 2 MiB fails structured; long-line fragments stay linear', () => {
     const parser = new SseParser();
     const fragment = 'x'.repeat(64 * 1024);

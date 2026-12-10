@@ -6,7 +6,6 @@ import {
   ModelRequest,
   ModelResponse,
   FinishReason,
-  StreamEvent,
   encode,
   decode,
 } from '../types';
@@ -25,13 +24,10 @@ import {
 } from '../transport';
 import {
   TLSConfig,
-  validateTLSConfig,
-  defaultTLSConfig,
   CredentialStore,
   InMemoryCredentialStore,
   sanitizeForLog,
   sanitizeForAudit,
-  redactApiKey,
 } from '../security';
 import { resolveProviderTlsConfig } from './network-policy';
 

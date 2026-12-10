@@ -661,7 +661,6 @@ export function projectContext(options) {
   const { terms, list: termList } = buildTerms({ topics, moduleName, implicit });
 
   const candidates = [...taskUnits];
-  const sliceInfo = [];
   const docs = {
     agents: join(root, 'AGENTS.md'),
     win7: join(root, 'docs', 'WIN7_CONSTRAINTS.md'),

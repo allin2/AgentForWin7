@@ -529,8 +529,29 @@ describe('A9 getSnapshot hot-path cache, invalidation, and managed process sync'
     expect(snap.conversations.find((c: any) => c.sessionId === s2)?.hasDraft).toBe(true);
     expect(snap.conversations.find((c: any) => c.sessionId === s1)?.hasDraft).toBe(false);
 
-    // Ensure openA9RuntimePersistence helper still loads cleanly
+    // Ensure openA9RuntimePersistence helper still loads cleanly and honors explicit modules arg
     expect(typeof openA9RuntimePersistence).toBe('function');
+    let injectedCalls = 0;
+    const injectedDir = path.join(dataRoot, 'explicit-modules-check');
+    const injectedOutcome = openA9RuntimePersistence(
+      { dataRoot: injectedDir },
+      {
+        state: {
+          A9PersistenceManager: {
+            open: (opts: any) => {
+              injectedCalls += 1;
+              return { status: 'ready', manager: { injected: true, databasePath: opts.databasePath } };
+            },
+          },
+        },
+      },
+    );
+    expect(injectedCalls).toBe(1);
+    expect(injectedOutcome).toEqual({
+      status: 'ready',
+      manager: { injected: true, databasePath: path.join(injectedDir, 'a9-state.db') },
+    });
+    expect(fs.existsSync(path.join(injectedDir, 'a9-state.db'))).toBe(false);
   });
 
   test('active/recovered BackgroundProcessManager handles use batch ownership lookup and never bump total_changes when unchanged', async () => {

@@ -29,9 +29,11 @@ test('copies the real locked Office closure and executes its packaged Worker wit
     remotePath(`cand/0000000000000000/expanded/Win7CodingAgent-0.3.0-alpha.2-win7-x64/resources/app/office-lite/${item.path}`);
   }
   for (const item of manifest.omitted) {
-    assert.match(item.reason, /TypeScript/);
+    assert.match(item.reason, /TypeScript|source map/);
+    assert.equal(/\.(?:[cm]?js|json)$/i.test(item.path), false);
     assert.equal(fs.existsSync(path.join(stage, 'office-lite', item.path)), false);
   }
+  assert.ok(manifest.omitted.some(item => /\.js\.map$/i.test(item.path)));
   const requireFromStage = createRequire(path.join(stage, 'office-lite/package.json'));
   for (const name of ['docx', 'exceljs', '@xmldom/xmldom', 'jszip', 'yazl', 'docxtemplater', 'pizzip', 'pptxgenjs', 'emailjs-mime-parser']) assert.ok(requireFromStage(name));
   assert.equal(rows.every(row => row.optionalModule === 'office-lite'), true);
@@ -86,19 +88,28 @@ test('rejects modified dependency bytes even when the declared version still mat
 
 test('rejects missing files, missing license, symlinks and unconfirmed docx exclusions', () => {
   const sha = value => crypto.createHash('sha256').update(value).digest('hex');
-  for (const scenario of ['missing', 'license', 'symlink', 'docx', 'omitted-tamper']) {
+  for (const scenario of ['missing', 'license', 'symlink', 'root-symlink', 'docx', 'omitted-tamper']) {
     const root = tempRoot('a9-office-negative-');
     const source = path.join(root, 'src/shell/office-lite');
     const name = ['docx', 'omitted-tamper'].includes(scenario) ? 'docx' : 'demo';
     const relative = `node_modules/${name}`;
     const directory = path.join(source, relative);
-    fs.mkdirSync(directory, { recursive: true });
     const pkg = JSON.stringify({ name, version: name === 'docx' ? '8.0.0' : '1.0.0',
       ...(name === 'docx' ? { main: scenario === 'docx' ? 'other.js' : 'build/index.js' } : {}), ...(scenario === 'license' ? {} : { license: 'MIT' }) });
+    if (scenario === 'root-symlink') {
+      const external = path.join(root, 'external-demo');
+      fs.mkdirSync(external, { recursive: true });
+      fs.writeFileSync(path.join(external, 'package.json'), pkg);
+      fs.writeFileSync(path.join(external, 'index.js'), 'ok');
+      fs.mkdirSync(path.join(source, 'node_modules'), { recursive: true });
+      fs.symlinkSync(external, directory);
+    } else {
+      fs.mkdirSync(directory, { recursive: true });
+      fs.writeFileSync(path.join(directory, 'package.json'), pkg);
+      if (scenario === 'symlink') fs.symlinkSync('package.json', path.join(directory, 'index.js'));
+      else if (scenario !== 'missing') fs.writeFileSync(path.join(directory, 'index.js'), 'ok');
+    }
     fs.writeFileSync(path.join(source, 'package.json'), '{}');
-    fs.writeFileSync(path.join(directory, 'package.json'), pkg);
-    if (scenario === 'symlink') fs.symlinkSync('package.json', path.join(directory, 'index.js'));
-    else if (scenario !== 'missing') fs.writeFileSync(path.join(directory, 'index.js'), 'ok');
     if (scenario === 'omitted-tamper') {
       fs.mkdirSync(path.join(directory, 'src'));
       fs.writeFileSync(path.join(directory, 'src/deep.ts'), 'changed');
@@ -114,7 +125,8 @@ test('rejects missing files, missing license, symlinks and unconfirmed docx excl
     }] }));
     const stage = tempRoot('a9-office-negative-stage-');
     const error = { missing: /OFFICE_DEPENDENCY_FILE_MISSING/, license: /OFFICE_DEPENDENCY_LICENSE_MISSING/,
-      symlink: /OFFICE_DEPENDENCY_SYMLINK/, docx: /OFFICE_DOCX_EXCLUSION_UNCONFIRMED/,
+      symlink: /OFFICE_DEPENDENCY_SYMLINK/, 'root-symlink': /OFFICE_DEPENDENCY_SYMLINK/,
+      docx: /OFFICE_DOCX_EXCLUSION_UNCONFIRMED/,
       'omitted-tamper': /OFFICE_DEPENDENCY_HASH_MISMATCH/ }[scenario];
     assert.throws(() => copyOfficeLiteRuntime(root, stage, copyDirectory), error);
   }
