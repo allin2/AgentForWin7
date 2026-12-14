@@ -470,6 +470,9 @@ function checkAlwaysConfirmOperation(toolCall: ToolCall): { needsConfirm: boolea
   if (toolCall.toolName === 'run_python') {
     return { needsConfirm: true, reason: 'Python 脚本以当前用户权限运行，需要确认完整脚本和工作目录', autoApprovable: true };
   }
+  if (toolCall.toolName === 'knowledge_memory_save' || toolCall.toolName === 'knowledge_memory_supersede') {
+    return { needsConfirm: true, reason: '知识库记忆写入须确认准确内容、目标文件与替代关系；旧批准不能重用' };
+  }
   if (isOfficeWrite(toolCall.toolName)) {
     return { needsConfirm: true, reason: '办公批量操作须确认准确清单、输入版本与目标；旧批准不能重用' };
   }
@@ -551,6 +554,19 @@ function validateArgs(
     return { valid: false, reason: 'terminal.exec.argv 必须是字符串数组' };
   }
   return { valid: true };
+}
+
+/** Only this narrow write form can be converted to a host-owned knowledge plan. */
+export function isWikiWrite(toolName: string, args: Record<string, unknown>): boolean {
+  return toolName === 'write' && typeof args.path === 'string' &&
+    /^\.knowledge[\\/]wiki[\\/][^\\/:\x00-\x1f*?"<>|]+\.md$/i.test(args.path);
+}
+
+function touchesKnowledge(toolName: string, args: Record<string, unknown>): boolean {
+  if (!['write', 'edit', 'copy', 'move', 'delete', 'fs.writeFile', 'fs.mkdir', 'fs.rename', 'fs.delete',
+    'workspace.create', 'workspace.delete', 'workspace.str_replace'].includes(toolName)) return false;
+  const paths = toolName === 'copy' ? [args.destination] : [args.path, args.source, args.destination, args.from, args.to];
+  return paths.some(value => typeof value === 'string' && /(?:^|[\\/])\.knowledge[. ]*(?:[\\/:]|$)/i.test(value));
 }
 
 function sensitivePathReason(toolName: string, args: Record<string, unknown>): string | undefined {
@@ -642,6 +658,12 @@ export class PolicyEngine {
     const sensitivePath = sensitivePathReason(toolCall.toolName, toolCall.args);
     if (sensitivePath) {
       return decision(PolicyVerdict.DENY, toolCall.approvalLevel, 'POLICY_SENSITIVE_PATH_DENIED', sensitivePath);
+    }
+    if (touchesKnowledge(toolCall.toolName, toolCall.args)) {
+      if (toolCall.approvalLevel === ApprovalLevel.FULL_ACCESS && isWikiWrite(toolCall.toolName, toolCall.args)) {
+        return decision(PolicyVerdict.ASK, toolCall.approvalLevel, 'POLICY_KNOWLEDGE_WIKI_APPROVAL', '写入知识卡须确认完整正文、目标路径与文件版本');
+      }
+      return decision(PolicyVerdict.DENY, toolCall.approvalLevel, 'POLICY_KNOWLEDGE_PROTECTED', '知识库资产受保护。请使用记忆专用工具或提交知识卡完整正文审批。');
     }
     if (toolCall.toolName === 'terminal.exec' && toolCall.approvalLevel !== ApprovalLevel.FULL_ACCESS) {
       return decision(PolicyVerdict.DENY, toolCall.approvalLevel, 'POLICY_COMMAND_PROFILE_REQUIRED', '通用 terminal.exec 尚无经批准的命令配置文件；执行请求按 fail-closed 拒绝');

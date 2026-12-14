@@ -39,15 +39,15 @@ function createProviderContextState(port) {
   const newAbort = () => ({ stale: false, get aborted() { return this.stale || port.isShutdownRequested(); } });
   let abort = newAbort();
   let inFlight = null;
-  let restoredContext = deferredContext();
+  let stats = deferredContext().stats;
   let carryOverHistory = null;
 
   function scopeUnchanged(scopeEpoch, sessionId) {
     return scopeEpoch === epoch && sessionId === port.currentSessionId();
   }
   function commit(context) {
-    restoredContext = context;
-    carryOverHistory = context.messages;
+    stats = context.stats;
+    carryOverHistory = context.sources ?? context.messages;
     restorePending = false;
   }
   function phase() {
@@ -70,13 +70,18 @@ function createProviderContextState(port) {
     restorePending = true;
     if (resetContext) {
       carryOverHistory = null;
-      restoredContext = deferredContext();
+      stats = deferredContext().stats;
     }
   }
   /** Legacy synchronous path (non-paged getSnapshot, schemaVersion<7). */
   function ensureRestoredSync() {
-    if (!restorePending) return;
-    commit(port.restoreSync(port.currentSessionId()));
+    // Stop/close still needs read-only snapshots of locks and managed jobs.
+    // A snapshot must not start a second scan or commit late history.
+    if (!restorePending || port.isShutdownRequested() || inFlight) return;
+    const sessionId = port.currentSessionId();
+    const scopeEpoch = epoch;
+    const context = port.restoreSync(sessionId);
+    if (scopeUnchanged(scopeEpoch, sessionId) && !port.isShutdownRequested()) commit(context);
   }
   /** Shared, scope-bound initialization promise; failure/cancel leaves the cache untouched so a later call retries. */
   function ensureRestoredAsync() {
@@ -107,10 +112,10 @@ function createProviderContextState(port) {
     const scopeEpoch = epoch;
     try {
       const context = await port.restoreAsync(sessionId, abort);
-      if (scopeUnchanged(scopeEpoch, sessionId)) restoredContext = context;
+      if (scopeUnchanged(scopeEpoch, sessionId) && !port.isShutdownRequested()) stats = context.stats;
     } catch (error) {
       if (!scopeUnchanged(scopeEpoch, sessionId)) return;
-      restoredContext = deferredContext(`历史上下文统计暂未刷新（${error && error.code ? error.code : 'A9_CONTEXT_STATS_REFRESH_FAILED'}）。`);
+      stats = deferredContext(`历史上下文统计暂未刷新（${error && error.code ? error.code : 'A9_CONTEXT_STATS_REFRESH_FAILED'}）。`).stats;
     }
   }
 
@@ -129,9 +134,9 @@ function createProviderContextState(port) {
     ensureRestoredAsync,
     refreshStatsAsync,
     /** Statistics shown in the snapshot's contextWindow. */
-    stats: () => restoredContext.stats,
+    stats: () => stats,
     /** Replaces the displayed statistics with a deferred note (statistics refresh follows). */
-    showDeferredStats(note) { restoredContext = deferredContext(note); },
+    showDeferredStats(note) { stats = deferredContext(note).stats; },
     carryOverHistory: () => carryOverHistory,
     setCarryOverHistory(history) { carryOverHistory = history; },
     /** Hands a non-empty carry-over history to a new loop exactly once. */

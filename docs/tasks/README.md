@@ -7,14 +7,89 @@
 历史合同保留原状态与未关闭义务；不构成当前实施授权，也不改判原候选。
 任务书路径保持稳定，不通过移动文件表达生命周期。
 
+### 方向 A PR 4a 写后确定性核验（2026-12-13）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人批准基于私有 staging/main `bcf2b349` 在 `feat/harness-pr4a-verify-base` 实施 [ADR-0421](../DECISIONS.md#adr-0421-a9-写后核验事实与命令证据分类)。
+
+- Workspace 核对最终编码字节、目录和文件身份。Shell 只为 Office Lite 副本和对账写入透传核验事实。Core 增加独立命令分类。保留原批准、checkpoint 和撤销语义，不改主循环、Gateway、权限或运行时。
+- 开发机先复现缺口，覆盖替换、篡改、审批与恢复，再跑 Core、Workspace、Shell 日常集合及文档、工具、PR 预检。仅推送私有 staging 开发分支并建 PR。越权、审批绕过或恢复完整性失败即停下游。同类失败两轮先定位。主循环接入、真实模型、实机及正式门 A/B 在范围外。
+
+### 方向 A PR 3 工具观察与无进展循环（2026-12-12）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人批准从干净的私有 staging/main `bcf2b349` 在 `allin2/bot-harness-pr3-obs-loop` 实施 [ADR-0420](../DECISIONS.md#adr-0420-a9-结构化工具观察与无进展循环熔断)。
+
+- Core 分离原始结果、审计和有限模型观察，按规范参数与结果识别重复及交替循环，补齐停机回执。保留历史选择、批准、验证和预算边界，不动 Gateway、宿主实现、依赖或打包输入锁。
+- 开发机以真实循环和计数端口先复现尾部丢失、漏停、误停和回执缺口，再编译依赖并回归 Core、Shell、文档、工具与 PR 计划。仅向私有 staging 新分支提交、推送与建 PR。权限、完整性或审计失败即停下游，同类失败两轮先定位。真实模型、实机与正式门 A/B 不在范围内。
+
+### 工作项 31 历史接续出站回归（2026-12-12）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人 e634 批准在 `allin2/bot-history-wire` 从私有 `staging/main` 的 `fbcc5197f0e99ea496f36b8e10ab3980cbd3fc4f` 增量验证 [ADR-0417](../DECISIONS.md#adr-0417-a9-长对话与重启接续按最近连续原话选择)，限一轮修复和独立复审。
+
+- 交付两组常驻实发回归，覆盖活跃下一包和 SQLite 关库重开首包。仅当冻结反例在当前主干违反合同，才修正相关 Core 预算和 Shell 恢复选择。保留 PR #12 及其证据。
+- 先冻结语料和断言，再用生产 Core 与 Gateway 的回环 HTTP 对比旧提交、当前主干和交付提交。执行开发机 Node 20 与 Electron 22 原生检查、文档、工具和 PR 预检。
+- 身份、作用域、完整性或必需审计失败时停止下游。同类失败两轮先定位。交付只提交和普通推送至本任务的私有 staging 分支。真实外部模型、打包、实机和正式门 A/B 为 `NOT_PERFORMED`。
+
+### 工作项 31 PR #19 实发夹具独审返修（2026-12-12）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人在 e682 批准仅修改测试和本索引，复验并独立复审一次。由 `allin2/bot-history-wire` 的 `8cb6196f25b8e1549168ddb3c78f59b9eb4cc474` 普通合流私有主干 `dcf1f465690cc03b8fd02c2c78c04a73e7d1b9d6`。
+
+- 按独审 `ctx_8290d600606d` 修正 Shell 实发夹具。等待 Runtime 结束后关闭夹具打开的旧 SQLite 连接，再用新连接打开原数据库并检查首包、完整 HTTP 请求及持久化事实。
+- 保留冻结输入、预算、路由与历史断言。开发机以同一关闭判据保留旧红新绿证据，并复跑 Node 20、Electron 22 关联原生套件、日常集合、文档、工具和 PR 预检。
+- 人工处理仅限测试文件和本索引。影响产品、身份、完整性、凭据或必需审计时停止下游。本轮只向私有 staging 的原 topic 普通推送。
+
+### 方向 A PR 1 长对话与重启接续（2026-12-12）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人批准从干净的私有 staging/main `d96263a2` 在 `allin2/bot-harness-pr1-history` 实施 [ADR-0417](../DECISIONS.md#adr-0417-a9-长对话与重启接续按最近连续原话选择)。
+
+- Core 统一选择与计价、固定前缀顺序，State 保留顺序屏障，Shell 交接同代际文本来源。保留旧 PR #12，不改 Gateway、权限、依赖、原生或打包输入锁。
+- 开发机从旧例、SQLite 重开与 HTTP 回环开始，重跑 Core、State、Shell 和文档、工具、PR 预检。仅向私有 staging 新分支提交、推送与建 PR。越权、跨代际泄露、审计或完整性失败即停下游，同类失败两轮先定位。真实模型、实机和正式门 A/B 不在范围内。
+
+### 方向 A PR 2 Gateway 推理流完整性（2026-12-12）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人批准从私有 staging/main `d96263a2` 在 `feat/harness-pr2-gateway` 实施 [ADR-0418](../DECISIONS.md#adr-0418-a9-gateway-推理流拒绝假完成工具槽-id-一致与-http-200-错误帧拦截)，与方向 A PR 1（ADR-0417）并行且无源码文件交集。
+
+- Gateway 拒绝 `stop` 空答与只有推理的答复，拦截 HTTP 200 错误帧，固定工具槽 id，显式启用时才剥离开头的字面 `<think>`，已交付输出后不透明重试。Shell 只补中文故障指引。不改 Core、State、`transport`、依赖、原生模块或打包输入锁，不新增界面开关。
+- 开发机先在 `d96263a2` 用回环 HTTP 与真实 Core 复现红例，再跑逐字节切分矩阵、Gateway 全量、Shell 受影响套件以及文档、工具、PR 预检。仅向私有 staging 新分支提交、推送与建 PR。真实模型、实机和正式门 A/B 不在范围内。
+- PR #16 独立复审第 1、2 轮修订记入 [ADR-0419](../DECISIONS.md#adr-0419-a9-gateway-推理流复审加固错误帧固定文本null-占位兼容与-think-前缀边界)：错误帧固定文本并全路径脱敏，`null` 占位按缺失兼容旧版 SGLang 与 LMDeploy，`<think>` 前缀空白与同帧工具边界收紧。ADR-0418 正文保持原状。
+
+### A9-81 本地知识管理与对话记忆检索阶段 1（2026-12-11）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人于 2026-12-11 正式批准任务书进入实现阶段，先交付阶段 1（档位 1 MVP）。决策见 [ADR-0416](../DECISIONS.md#adr-0416-a9-81-阶段-1本地知识库内核知识工具知识管理场景与内置-skill)，设计基线 ADR-0400 正文保持原状。实际分支 `feat/a9-81-phase1`，基线 staging `f4a8542f…`。
+
+- 范围：
+  - 索引 Schema v2，上限 256 MiB，按 BM25 与单双字检索。
+  - 增量同步与孤儿清理。
+  - Word 标题路径、Excel 表头语义、`.xls` 接入。
+  - `.knowledge/` 记忆落盘与 active/superseded 状态。
+  - 5 个知识工具、`knowledge` 场景、3 个内置 Skill，接入现有审批卡片。
+- 行为边界：不新增依赖，不改打包输入锁与设置抽屉，不接网络连接器与 Embedding 推理；阶段 2 检查器标签页另行批准。
+- 验证：云端 Linux 开发机证据见[任务书 §9](A9_81_KNOWLEDGE_MANAGEMENT_RAG.md#9-阶段-1-实施记录2026-12-11)。Win10 验收机、Win7 实机与正式门 A/B 为 `NOT_PERFORMED`。停止条件见任务书 §7。
+
+### PR #9 模型设置审查修复（2026-12-11）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人授权在 `bot-settings-ux-unscoped-provider` 修复 ADR-0414 的四项阻塞与三项建议。起点为私有 staging 分支的干净提交 `f3fbc242`。
+
+- 全局宿主与工作区 Runtime 校验凭据和端点归属，丢弃旧配置的测连回执。先验证自定义 CA 再保存，恢复时允许用户打开工作区修正失效的 CA。
+- 设置抽屉定位出错字段，提示先保存修改。活动工作区先校验作用域，手动测连一次产生回执与分类。沿用现有 Gateway、DPAPI、TLS 校验、权限与审计边界。
+- 开发机先用回环服务、真实 IPC 和设置抽屉复现反例，再执行 Shell 日常集合、Gateway 网络与探测测试、文档及差异检查。Win7 实机与正式门 A/B 为 `NOT_PERFORMED`。
+- 身份、凭据隔离、TLS、作用域或必需检查失败时停止交付。只快进推送私有 staging 的本 PR 分支。
+
+### 新建对话与最近关闭（2026-12-10）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人确认方案 A，从私有 staging 基线 `ee68c94826fe75820d2137affe493c26167f4be3` 在 `allin2/picker-recent-closed` 交付。
+
+- 新建对话弹窗固定两个入口，过滤默认目录，限制未搜索时的历史列表，并按实际选项绑定快捷键。两种左栏视图通过「最近关闭」恢复原对话，覆盖零工作区状态。
+- 行为边界为既有工作区目录的只读投影、Renderer 及回归测试。沿用工作区激活、目录校验和草稿保护。请求 schema、持久化格式及 ADR-0410/0411 权限语义保持。
+- 开发机验证包括基线反例、Shell 全量单测、Electron Node 兼容检查、文档和差异检查。Win7 实机为 `NOT_PERFORMED`。基线、身份、完整性或必需验证失败时停止交付。提交和 PR 仅走私有 staging。
+
 ### A9-83 输入框附件与全自动（2026-12-08）
 
 状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人于 2026-12-08 要求增加附件（“类似于➕从文件夹添加附件”，并可在对话框粘贴），指出“当前没有办法全自动，类似于完全访问模式或者 turbo 模式”，并指示“有问题按照推荐执行”。决策见 [ADR-0407](../DECISIONS.md#adr-0407-输入框附件-从文件夹添加粘贴与拖入a9-83)、[ADR-0408](../DECISIONS.md#adr-0408-全自动标准开发下高影响操作改为自动批准并逐条留痕a9-83) 、[ADR-0409](../DECISIONS.md#adr-0409-链接用系统浏览器打开工作区-html-与图片在信息面板本地预览a9-83-batch-2) 与 [ADR-0410](../DECISIONS.md#adr-0410-权限三选一只读分析请求审批完全访问完全访问按工作区保存a9-83)，实际分支 `feat/a9-83-attachments-full-auto`。
 
 - 开发机验证覆盖 Batch 1 附件与全自动、Batch 2 系统浏览器和本地预览，以及权限三选一。两轮审查修复覆盖重新关联与授权清除顺序，见 [ADR-0411](../DECISIONS.md#adr-0411-重新关联的对话沿用目标工作区的权限改名与关联前先清除旧位置的完全访问a9-83)。L2 聚焦收口绑定 `9a90541c…`，见[任务书 §6.7](A9_83_COMPOSER_ATTACHMENTS_AND_FULL_AUTO.md#67-l2-聚焦收口2026-12-09)。
-- 物理 Win7 SP1 x64 `DEV_CHANNEL` 定向验证 12/12 通过，绑定源码 `9a90541c…`、ZIP `66f5f6a5…` 与 run `c8884c70…`。正式门 A/B 为 `NOT_PERFORMED`。见[任务书 §6.8](A9_83_COMPOSER_ATTACHMENTS_AND_FULL_AUTO.md#68-win7-实机开发通道验证)。
+- 物理 Win7 SP1 x64 r4 的 `DEV_CHANNEL` 定向检查 12/12 `PASS`，绑定构建源码 `ee68c948…`、ZIP `63902435…` 与 run `aafe7ecb…`。负责人限定接受同字节为内部开发预览 `v0.3.0-a9.80.dev.1-c276e5f4`。正式门 A/B 为 `NOT_PERFORMED`。 [任务书 §6.8](A9_83_COMPOSER_ATTACHMENTS_AND_FULL_AUTO.md#r4-开发构建与公开发布) · [ADR-0412](../DECISIONS.md#adr-0412-a9-83-内部开发预览限定接受与同字节发布)
 - 行为边界、必要验证与停止条件：见任务书 §3–§5。
-- 发布包卫生修复 `APPROVED_FOR_IMPLEMENTATION`。负责人批准在私有 staging 的 `6123856f…` 上使用 `allin2/bot-a9-83-pkg-hygiene` 修复合同副本脱敏、网关占位和已核对版本的上游测试目录。裁剪仅覆盖逐项核对的测试与基准文件，保留锁文件、许可证、BusyBox 对应源码及运行入口。开发机检查包括旧基线反例、发布包测试、受影响 Shell 测试和具备锁定输入时的临时试包校验；完整性或合规校验失败时停止下游。授权交付为私有 staging PR，Win7 实机定向验证待新包。
+- 发布包卫生修复覆盖合同副本脱敏、网关占位，以及逐项核对的上游测试与基准文件裁剪。修复保留锁文件、许可证、BusyBox 对应源码及运行入口。`ee68c948…` 构建的完整性、卫生检查和 Win7 实机结果见 [ADR-0412](../DECISIONS.md#adr-0412-a9-83-内部开发预览限定接受与同字节发布)。
 
 ### A9-82 工作台 UI/UX 融合改造（2026-12-07）
 
@@ -620,7 +695,7 @@ A9-74 为收件箱与提醒的主线任务号。源分支 box/a9-72-inbox-remind
 |---|---|---|---|---|
 | [A9-83（输入框附件与全自动、系统浏览器与本地预览、权限三选一，ADR-0407、ADR-0408、ADR-0409、ADR-0410）](A9_83_COMPOSER_ATTACHMENTS_AND_FULL_AUTO.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_83_BATCH2_DEVELOPER_VERIFIED | DEV_CHANNEL |
 | [A9-82（工作台 UI/UX 融合改造，ADR-0403、ADR-0404、ADR-0405、ADR-0406）](A9_82_WORKBENCH_UIUX_FUSION.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_82_BATCH3_DEVELOPER_VERIFIED | NOT_PERFORMED |
-| [A9-81（本地知识管理与对话记忆检索，草稿，ADR-0400）](A9_81_KNOWLEDGE_MANAGEMENT_RAG.md) | PRODUCT_EXPERIENCE | DRAFT_READY_FOR_REVIEW | A9_81_DESIGN_PENDING_APPROVAL | NOT_PERFORMED |
+| [A9-81（本地知识管理与对话记忆检索，阶段 1 已实施，ADR-0400、ADR-0416）](A9_81_KNOWLEDGE_MANAGEMENT_RAG.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_81_PHASE1_CLOUD_LINUX_VERIFIED | NOT_PERFORMED |
 | [A9-80（桌面应用图标与 PE 资源品牌化，ADR-0399）](A9_80_APP_ICON_AND_PE_BRANDING.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_80_IMPLEMENTATION_AUTHORIZED | NOT_PERFORMED |
 | [A9-76（Alpha.11 正式验收与发布）](A9_76_ALPHA11_RELEASE.md) | PRODUCT_RELEASE | APPROVED_FOR_IMPLEMENTATION | NOT_PERFORMED | NOT_PERFORMED |
 | [A9-77（运行中补充本轮，ADR-0367）](A9_77_IN_TURN_STEERING.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_77_DEVELOPER_VERIFIED | NOT_PERFORMED |
@@ -813,3 +888,12 @@ WIN7-45正式25用例/43断言PASS，执行、回收及独审已结束；KL-12�
 > 状态仍为 `FIX_BEFORE_ALPHA`。
 
 MVP-20260802-14 已由项目负责人按 ADR-0055 以 `OWNER_ACCEPTED_FOR_MVP` 收口，并完成真实 Electron 产品入口的启动、Renderer 诊断和正常退出实测；延期项不改变各正式任务状态，也不解除 Phase 1/2、SPIKE_02/04 或 E7 的正式 Gate。
+
+## 当前工作与待批准任务补充
+
+### 方向 A PR 4b 主循环写后核验（2026-12-13 UTC）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人批准基于私有 staging/main `c2529856` 干净基线，在 `allin2/bot-harness-pr4b-loop-verify` 实施 [ADR-0422](../DECISIONS.md#adr-0422-a9-主循环按变更目标判定验证结果)。
+
+- Core 按目标变更与命令证据结算，保留 Office 核验边界和已发布失败事实，阻断后续调用并闭合回执。拒绝空答假完成，对齐权限提示。不改变权限、运行时、Gateway、State 或 checkpoint。
+- 开发机先复现再验证真实循环和 Shell 混合链路，覆盖旧分类无法识别的假验证。Node 20.17.0 构建七模块，运行 Core、Workspace、Shell 全量日常测试及文档、工具、PR 预检。审计或完整性失败停止下游。同类失败两轮先定位。仅提交并推送本分支、开私有 PR，不合并、不发布、不执行正式门 A/B。

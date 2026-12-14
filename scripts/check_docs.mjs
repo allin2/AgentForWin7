@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { adrSections, parseDecisions, changedAccepted } from "./lib/adr_sections.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -237,92 +238,20 @@ for (const name of taskMetadata.keys()) {
 }
 
 const decisions = fs.readFileSync(path.join(root, "docs", "DECISIONS.md"), "utf8");
-const adrIds = [...decisions.matchAll(/^##\s+ADR-(\d{4})\b/gm)].map((match) => match[1]);
-const duplicateAdrIds = adrIds.filter((id, index) => adrIds.indexOf(id) !== index);
-for (const id of new Set(duplicateAdrIds)) {
-  failures.push({ kind: "adr", file: "docs/DECISIONS.md", reason: `duplicate ADR-${id}` });
-}
-
-function adrSections(source) {
-  const headings = [...source.matchAll(/^##\s+ADR-(\d{4})\b.*$/gm)];
-  const sections = new Map();
-  for (let index = 0; index < headings.length; index += 1) {
-    const start = headings[index].index;
-    const end = headings[index + 1]?.index ?? source.length;
-    sections.set(headings[index][1], source.slice(start, end).trimEnd());
-  }
-  return sections;
-}
-
-function adrImmutableBody(section) {
-  return section.replace(/^-\s+(?:状态|Status)\s*[:：].*$/mi, "").trimEnd();
-}
-
-// DOCS_06: existing ADRs use both Chinese and English status labels.
-function adrStatus(section) {
-  const raw = section.match(/^-\s+(?:状态|Status)\s*[:：]\s*(.+)$/mi)?.[1];
-  if (!raw) return undefined;
-  return raw.split(/[（(]/, 1)[0].trim();
-}
-
-const currentAdrSections = adrSections(decisions);
-for (const [id, section] of currentAdrSections) {
-  if (!/^(?:Accepted|Proposed|Superseded)\b/.test(adrStatus(section) ?? "")) {
-    failures.push({ kind: "adr-metadata", file: "docs/DECISIONS.md", reason: `ADR-${id} has no recognized status` });
-  }
-}
-
 const adrIndexFile = path.join(root, "docs", "DECISIONS_INDEX.md");
-if (!fs.existsSync(adrIndexFile)) {
-  failures.push({ kind: "adr-index", file: "docs/DECISIONS_INDEX.md", reason: "ADR index is missing" });
-} else {
-  const adrIndex = new Map();
-  const source = fs.readFileSync(adrIndexFile, "utf8");
-  for (const match of source.matchAll(/^\|\s*ADR-(\d{4})\s*\|([^|\n]*)\|([^|\n]*)\|\s*$/gm)) {
-    const id = match[1];
-    if (adrIndex.has(id)) {
-      failures.push({ kind: "adr-index", file: "docs/DECISIONS_INDEX.md", reason: `duplicate ADR-${id} index row` });
-    }
-    adrIndex.set(id, { title: match[2].trim(), status: match[3].trim() });
-  }
-  for (const [id, section] of currentAdrSections) {
-    const indexed = adrIndex.get(id);
-    if (!indexed) {
-      failures.push({ kind: "adr-index", file: "docs/DECISIONS_INDEX.md", reason: `ADR-${id} is missing from index` });
-      continue;
-    }
-    const title = section.match(/^##\s+ADR-\d{4}\s+(.+)$/m)?.[1].trim();
-    if (indexed.title !== title) {
-      failures.push({ kind: "adr-index", file: "docs/DECISIONS_INDEX.md", reason: `ADR-${id} index title differs from body` });
-    }
-    if (indexed.status !== adrStatus(section)) {
-      failures.push({ kind: "adr-index", file: "docs/DECISIONS_INDEX.md", reason: `ADR-${id} index status differs from body` });
-    }
-  }
-  for (const id of adrIndex.keys()) {
-    if (!currentAdrSections.has(id)) {
-      failures.push({ kind: "adr-index", file: "docs/DECISIONS_INDEX.md", reason: `ADR-${id} index row has no body` });
-    }
-  }
-}
+const { sections: currentAdrSections, failures: adrFailures } = parseDecisions(decisions,
+  fs.existsSync(adrIndexFile) ? fs.readFileSync(adrIndexFile, "utf8") : null);
+failures.push(...adrFailures);
 
 try {
   const headDecisions = execFileSync("git", ["show", "HEAD:docs/DECISIONS.md"], {
+    maxBuffer: 16 * 1024 * 1024,
     cwd: root,
     encoding: "utf8",
   });
   const headSections = adrSections(headDecisions);
-  const currentSections = currentAdrSections;
-  for (const [id, headSection] of headSections) {
-    if (!/^Accepted\b/.test(adrStatus(headSection) ?? "")) continue;
-    const currentSection = currentSections.get(id);
-    if (!currentSection || adrImmutableBody(currentSection) !== adrImmutableBody(headSection)) {
-      failures.push({
-        kind: "adr-immutability",
-        file: "docs/DECISIONS.md",
-        reason: `Accepted ADR-${id} body differs from HEAD`,
-      });
-    }
+  for (const id of changedAccepted(headSections, currentAdrSections)) {
+    failures.push({ kind: "adr-immutability", file: "docs/DECISIONS.md", reason: `Accepted ADR-${id} body differs from HEAD` });
   }
 } catch (error) {
   failures.push({

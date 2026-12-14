@@ -7,12 +7,14 @@
 
 // Types & error class
 export * from './a9-office-files';
+export { IoGuard, captureAnchor, captureNearestAnchor, samePath } from './directory-identity';
 export * from './a9-office-batch';
 export * from './a9-office-archive';
 export * from './a9-office-template';
 export * from './a9-office-report';
 export * from './a9-office-mail';
 export * from './a9-office-skills';
+export * from './a9-knowledge-memory';
 export * from './a9-office-transfer';
 export {
   Encoding,
@@ -134,6 +136,7 @@ export {
   A9ListResult,
   A9ReadResult,
   A9SearchResult,
+  WorkspaceArtifactCheck,
   A9WriteResult,
   A9EditResult,
   A9DeleteResult,

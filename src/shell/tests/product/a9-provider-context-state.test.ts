@@ -147,3 +147,33 @@ describe('A9 Provider context restore lifecycle', () => {
     expect(source).not.toMatch(/\bproviderContextRestorePending\b|\bpendingConversationHistory\b|\brestoredContext\b|\bproviderContextEpoch\b|\binvalidateProviderContextScope\b/);
   });
 });
+
+test('hands original sources off once and startFresh cancels any unconsumed handoff', async () => {
+  const h = harness();
+  const loaded = { ...context('preview'), sources: [{ role: 'user', content: 'original' }] };
+  const first = h.state.ensureRestoredAsync();
+  h.scans[0].gate.resolve(loaded);
+  await first;
+  expect(h.state.takeCarryOverHistory()).toBe(loaded.sources);
+  expect(h.state.takeCarryOverHistory()).toBeNull();
+  h.state.requireRestore();
+  const pending = h.state.ensureRestoredAsync();
+  h.state.startFresh();
+  h.scans[1].gate.resolve(loaded);
+  await expect(pending).rejects.toMatchObject({ code: 'A9_SCOPE_STALE' });
+  expect(h.state.takeCarryOverHistory()).toBeNull();
+  expect(h.state.stats().deferred).toBe(true);
+});
+
+test('a legacy snapshot during async restore or shutdown never starts or commits a second scan', async () => {
+  const h = harness();
+  const scan = h.state.ensureRestoredAsync();
+  h.state.ensureRestoredSync();
+  expect(h.restoreSync).not.toHaveBeenCalled();
+  h.env.shutdown = true;
+  h.scans[0].gate.resolve(context('late'));
+  await expect(scan).rejects.toMatchObject({ code: 'A9_SCOPE_STALE' });
+  h.state.ensureRestoredSync();
+  expect(h.restoreSync).not.toHaveBeenCalled();
+  expect(h.state.takeCarryOverHistory()).toBeNull();
+});

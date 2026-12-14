@@ -1,3 +1,4 @@
+import { HistoryRound, historyRounds, paired, providerMessage } from './a9-history';
 import type { A9LoopMessage } from './a9-agent-loop';
 import { estimateConservativeTokens } from './token-estimator';
 
@@ -37,6 +38,194 @@ export function estimateToolSchemaTokens(tools: ReadonlyArray<unknown>): number 
   return tools.length === 0 ? 0 : estimateConservativeTokens(JSON.stringify(tools));
 }
 
+// Match the OpenAI-compatible wire format without changing the model port's
+// shorthand schemas. The Shell loopback test compares against the HTTP body.
+function wireParameters(parameters: Record<string, unknown>): Record<string, unknown> {
+  if (parameters.type !== undefined) return parameters;
+  const { properties } = parameters;
+  const schema = { ...parameters, type: 'object' };
+  if (!properties || typeof properties !== 'object' || Array.isArray(properties)) return schema;
+  return { ...schema, properties: Object.fromEntries(Object.entries(properties).map(([name, property]) => {
+    if (!property || typeof property !== 'object' || Array.isArray(property) || property.type !== 'string[]') {
+      return [name, property];
+    }
+    const { maxLength, items: _items, ...rest } = property;
+    return [name, { ...rest, type: 'array', items: { type: 'string', ...(maxLength !== undefined ? { maxLength } : {}) } }];
+  })) };
+}
+
+export function estimateOpenAIToolSchemaTokens(tools: ReadonlyArray<{
+  name: string; description: string; parameters: Record<string, unknown>;
+}>): number {
+  return estimateToolSchemaTokens(tools.map(({ name, description, parameters }) => ({
+    type: 'function', function: { name, description, parameters: wireParameters(parameters) },
+  })));
+}
+
+interface HistoryLimits {
+  chars: number;
+  tokens?: number;
+  restoredChars?: number;
+  redactText?: (value: string) => string;
+}
+
+function measure(messages: A9LoopMessage[]) {
+  let chars = 0, tokens = 0;
+  for (const message of messages) {
+    chars += estimateMessage(message);
+    tokens += estimateMessageTokens(message);
+  }
+  return { chars, tokens };
+}
+
+// Within a single JSON message ASCII rounds up once. Keep quarters until the
+// final comparison, including commas, decimal indices and the shared header.
+function quarters(text: string): number {
+  const ascii = text.replace(/[^\x00-\x7f]/g, '').length;
+  return 4 * estimateConservativeTokens(text) - (4 - ascii % 4) % 4;
+}
+
+function quote(text: string): string {
+  return JSON.stringify(text).replace(/[<>&\[\]\u007f-\u009f\u2028\u2029]/g,
+    ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
+const header = (n: number) => '[历史接续：' + n + '轮未完整。轮序/起点/用户原话，后者优先，授权看本轮]\n';
+
+interface Row {
+  round: HistoryRound;
+  start: number;
+  atoms: string[];
+  chars: number;
+  units: number;
+}
+
+/** One plan for live requests, restored facts and the snapshot estimate. */
+export function planHistory(rounds: HistoryRound[], limits: HistoryLimits) {
+  const tokenLimit = limits.tokens ?? Infinity;
+  const restoredLimit = limits.restoredChars ?? 32_000;
+  const total = rounds[rounds.length - 1]?.ordinal ?? 0;
+  let chars = 0, tokens = 0, restored = 0;
+  let wholeStart = rounds.length;
+  const rows: Row[] = []; // newest first
+  let rowChars = 0, rowUnits = 0, restoredRows = 0;
+  const range = (round: HistoryRound, start: number) => ({
+    turnId: round.turnId, ordinal: round.ordinal, start, end: round.applied.length,
+  });
+  function finish() {
+    const whole = rounds.slice(wholeStart);
+    const omittedRounds = total - whole.length;
+    const messages: A9LoopMessage[] = [];
+    const sourceRanges = [];
+    if (rows.length) {
+      const lines = rows.reverse().map(({ round, start, atoms }) => {
+        sourceRanges.push(range(round, start));
+        return '[' + round.ordinal + ',' + start + ',' + atoms.reverse().join(',') + ']';
+      });
+      messages.push({ role: 'assistant', content: header(omittedRounds) + '[' + lines.join(',') + ']' });
+    }
+    for (const round of whole) {
+      sourceRanges.push(range(round, 0));
+      for (const message of round.whole!) messages.push(providerMessage(message));
+    }
+    const costs = measure(messages);
+    return { messages, sourceRanges, includedRounds: whole.length, omittedRounds, costs };
+  }
+
+  // A gap marks the oldest usable row, never a license to jump across it.
+  let lower = rounds.length;
+  while (lower > 0) {
+    const r = rounds[--lower];
+    // An unanswered turn excludes itself as well as everything before it.
+    if (!r.answer?.trim()) { lower++; break; }
+    if (r.gapBefore || (lower && rounds[lower - 1].ordinal !== r.ordinal - 1)) break;
+  }
+  function representable(text: string) {
+    return Boolean(text.trim()) && !text.includes('***redacted***')
+      && (!limits.redactText || limits.redactText(text) === text);
+  }
+  function eligible(r: HistoryRound) {
+    return r.whole?.length && paired(r.whole) && representable(r.request) && r.applied.every(representable);
+  }
+  for (let i = rounds.length - 1; i >= lower; i--) {
+    const r = rounds[i];
+    if (!eligible(r)) break;
+    const cost = measure(r.whole!);
+    chars += cost.chars;
+    tokens += cost.tokens;
+    if (r.restored) restored += cost.chars;
+    if (chars > limits.chars || tokens > tokenLimit || restored > restoredLimit) break;
+    wholeStart = i;
+  }
+  if (wholeStart === lower) return finish();
+
+  wholeStart = rounds.length;
+  chars = tokens = restored = 0;
+  function fits(count: number) {
+    if (!rowChars) return chars <= limits.chars && tokens <= tokenLimit && restored <= restoredLimit;
+    const label = header(total - count);
+    // Each row includes one comma. Replace the last comma with two brackets.
+    const shared = label.length + 1;
+    return chars + rowChars + shared <= limits.chars
+      && tokens + MESSAGE_OVERHEAD_TOKENS + Math.ceil((rowUnits + quarters(label) + 1) / 4) <= tokenLimit
+      && restored + (restoredRows ? restoredRows + shared : 0) <= restoredLimit;
+  }
+
+  // Atoms are indivisible. Only the oldest selected row may start inside
+  // steering. No answer length or similarity score participates in this pass.
+  suffix: for (let i = rounds.length - 1; i >= lower; i--) {
+    const round = rounds[i];
+    const row: Row = { round, start: 0, atoms: [], chars: 0, units: 0 };
+    rows.push(row);
+    for (let start = round.applied.length; start >= 0; start--) {
+      const text = start ? round.applied[start - 1] : round.request;
+      if (text.length > limits.chars || !representable(text)) {
+        if (!row.atoms.length) rows.pop();
+        break suffix;
+      }
+      const atom = quote(text);
+      const extra = row.atoms.length ? 1 + String(start).length - String(row.start).length
+        : String(round.ordinal).length + String(start).length + 5;
+      const dc = atom.length + extra, du = quarters(atom) + extra;
+      rowChars += dc;
+      rowUnits += du;
+      if (round.restored) restoredRows += dc;
+      if (!fits(0)) {
+        rowChars -= dc;
+        rowUnits -= du;
+        if (round.restored) restoredRows -= dc;
+        if (!row.atoms.length) rows.pop();
+        break suffix;
+      }
+      row.chars += dc;
+      row.units += du;
+      row.atoms.push(atom);
+      row.start = start;
+    }
+  }
+
+  // Replace a consecutive tail only. The set of cited user atoms is fixed.
+  let upgraded = 0;
+  for (const row of rows) {
+    const r = row.round;
+    if (row.start || !eligible(r)) break;
+    const cost = measure(r.whole!);
+    chars += cost.chars;
+    tokens += cost.tokens;
+    rowChars -= row.chars;
+    rowUnits -= row.units;
+    if (r.restored) {
+      restored += cost.chars;
+      restoredRows -= row.chars;
+    }
+    if (!fits(upgraded + 1)) break;
+    upgraded++;
+    wholeStart--;
+  }
+  rows.splice(0, upgraded);
+  return finish();
+}
+
 function groupRounds(messages: A9LoopMessage[]): A9LoopMessage[][] {
   const rounds: A9LoopMessage[][] = [];
   for (const message of messages) {
@@ -51,10 +240,13 @@ export function assembleWithinBudget(
   options: {
     budgetChars: number;
     fixedPrefixCount: number;
+    foldedFacts?: WeakMap<A9LoopMessage, string>;
     /** 消息可用的 Token 预算；缺省时只按字符预算裁剪（兼容旧调用）。 */
     budgetTokens?: number;
     /** 随请求发送、但不属于 messages 的工具定义 Token 数，从 budgetTokens 中预留。 */
     toolSchemaTokens?: number;
+    mergeSystemPrefixForBudget?: boolean;
+    redactText?: (text: string) => string;
   },
 ): { messages: A9LoopMessage[]; stats: ContextBudgetStats; budgetExceeded: boolean } {
   const tokenBudgetEnabled = options.budgetTokens !== undefined;
@@ -64,44 +256,41 @@ export function assembleWithinBudget(
   const prefix = messages.slice(0, options.fixedPrefixCount);
   const rounds = groupRounds(messages.slice(options.fixedPrefixCount));
   const current = rounds.pop() || [];
-  const size = (items: A9LoopMessage[]) => items.reduce((sum, message) => sum + estimateMessage(message), 0);
-  const tokenSize = (items: A9LoopMessage[]) => tokenBudgetEnabled
-    ? items.reduce((sum, message) => sum + estimateMessageTokens(message), 0) : 0;
-  let estimatedChars = size(prefix) + size(current);
-  let estimatedTokens = tokenSize(prefix) + tokenSize(current);
-  const selectedCurrent = current.slice();
-  let elidedToolResults = 0;
+  const merged = prefix.map(m => m.content).filter(Boolean).join('\n\n');
+  const projected: A9LoopMessage[] = options.mergeSystemPrefixForBudget
+    ? merged ? [{ role: 'system', content: merged }] : [] : prefix;
+  let { chars: estimatedChars, tokens: estimatedTokens } = measure([...projected, ...current]);
   const overBudget = () => estimatedChars > options.budgetChars || estimatedTokens > messageTokenBudget;
-  if (overBudget()) {
-    const toolIndices = current.map((message, index) => message.role === 'tool' ? index : -1).filter((index) => index >= 0);
-    for (const index of toolIndices.slice(0, -1)) {
-      if (!overBudget()) break;
-      const original = selectedCurrent[index];
-      const placeholder = `[较早的工具输出已省略：${original.content.length} 字符，完整输出见工具日志]`;
-      if (placeholder.length >= original.content.length) continue;
-      const replacement = { ...original, content: placeholder };
-      selectedCurrent[index] = replacement;
-      estimatedChars -= original.content.length - placeholder.length;
-      if (tokenBudgetEnabled) estimatedTokens -= estimateMessageTokens(original) - estimateMessageTokens(replacement);
-      elidedToolResults += 1;
+  let lastTool = current.length - 1;
+  while (lastTool >= 0 && current[lastTool].role !== 'tool') lastTool--;
+  const elided = new Set<number>();
+  for (const minimal of [false, true]) {
+    for (let i = 0; i < lastTool && overBudget(); i++) {
+      const original = current[i];
+      if (original.role !== 'tool') continue;
+      const content = minimal ? '...' : options.foldedFacts?.get(original);
+      if (!content) continue;
+      const replacement = { ...original, content };
+      const dc = original.content.length - replacement.content.length;
+      const dt = estimateMessageTokens(original) - estimateMessageTokens(replacement);
+      if (dc < 0 || dt < 0 || !((dc && estimatedChars > options.budgetChars) || (dt && estimatedTokens > messageTokenBudget))) continue;
+      current[i] = replacement;
+      estimatedChars -= dc;
+      estimatedTokens -= dt;
+      elided.add(i);
     }
   }
-  const selected: A9LoopMessage[][] = [];
-  let omittedRounds = 0;
-  for (let index = rounds.length - 1; index >= 0; index -= 1) {
-    const round = rounds[index];
-    const roundSize = size(round);
-    const roundTokens = tokenSize(round);
-    if (estimatedChars + roundSize > options.budgetChars || estimatedTokens + roundTokens > messageTokenBudget) {
-      omittedRounds = index + 1;
-      break;
-    }
-    selected.unshift(round);
-    estimatedChars += roundSize;
-    estimatedTokens += roundTokens;
-  }
+  const elidedToolResults = elided.size;
+  const plan = planHistory(historyRounds(rounds), {
+    chars: options.budgetChars - estimatedChars, tokens: messageTokenBudget - estimatedTokens,
+    redactText: options.redactText,
+  });
+  // Independently charge the actual final projection before dispatch.
+  const final = measure([...projected, ...plan.messages, ...current]);
+  estimatedChars = final.chars;
+  estimatedTokens = final.tokens;
   return {
-    messages: [...prefix, ...selected.flat(), ...selectedCurrent],
+    messages: [...prefix.map(providerMessage), ...plan.messages, ...current.map(providerMessage)],
     budgetExceeded: overBudget(),
     stats: {
       budgetChars: options.budgetChars,
@@ -109,8 +298,8 @@ export function assembleWithinBudget(
       ...(tokenBudgetEnabled ? {
         budgetTokens: options.budgetTokens!, estimatedTokens, toolSchemaTokens,
       } : {}),
-      includedRounds: selected.length + (current.length > 0 ? 1 : 0),
-      omittedRounds,
+      includedRounds: plan.includedRounds + (current.length ? 1 : 0),
+      omittedRounds: plan.omittedRounds,
       elidedToolResults,
     },
   };

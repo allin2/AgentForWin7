@@ -505,7 +505,7 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus
 .inspector-header .icon-button { width: 34px; height: 34px; color: var(--muted); }
 .inspector-close { display: inline-grid; }
 #a9-surface { display: flex; flex: 1; min-height: 0; flex-direction: column; }
-.inspector-tabs { flex: 0 0 auto; display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--line); }
+.inspector-tabs { flex: 0 0 auto; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border-bottom: 1px solid var(--line); }
 .inspector-tabs button { position: relative; min-height: 44px; padding: 0 5px; border: 0; border-right: 1px solid var(--line); background: transparent; color: var(--muted); font-size: 12px; }
 .inspector-tabs button:last-child { border-right: 0; }
 .inspector-tabs button[aria-selected="true"] { background: var(--raised); color: var(--accent-strong); }
@@ -804,6 +804,8 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus
 .conversation-list .conversation-group-toggle span:first-child::before { content: "▸"; display: inline-block; width: 12px; transition: transform .15s; }
 .conversation-list .conversation-group-toggle[aria-expanded="true"] span:first-child::before { transform: rotate(90deg); }
 .conversation-list .conversation-group-toggle:hover { color: var(--text); }
+.recent-closed-name { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.conversation-list button.recent-closed-workspace { min-height: 32px; align-items: center; }
 .conversation-empty-note { display: block !important; padding: 4px 9px; color: var(--muted); font-size: 11px; }
 /* A9-54：剩余天数、行悬停操作（键盘聚焦行内时同样显示）与行内拒绝原因。 */
 .conversation-flags.countdown { color: var(--muted); }
@@ -1438,3 +1440,118 @@ dialog[open]::backdrop { animation: a9-fade-in .16s ease-out; }
 .local-preview-host { flex: 1 1 auto; min-height: 160px; overflow: hidden; border: 1px solid var(--line); border-radius: 2px; background: var(--raised); }
 .local-preview-status { margin: 0; padding: 16px; color: var(--muted); font-size: var(--fs-label); }
 .section-title #viewer-preview { flex: 0 0 auto; min-height: 28px; padding: 0 10px; white-space: nowrap; }
+
+/* ------------------------------------------------- ADR-0414 settings drawer: three tabs
+   模型连接 / 工作区与技能 / 外观与环境。只用 Chromium 108 已支持的 grid、flex gap 与 CSS 变量；
+   颜色全部取主题变量，浅色与暗色主题共用同一套规则。 */
+.settings-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 14px; border-bottom: 1px solid var(--line); }
+.settings-tabs button { position: relative; min-height: 42px; padding: 0 6px; border: 0; border-radius: var(--r-sm) var(--r-sm) 0 0; background: transparent; color: var(--muted); font-size: var(--fs-body-sm); font-weight: 600; white-space: nowrap; }
+.settings-tabs button:hover { background: var(--surface-hover); color: var(--text); }
+.settings-tabs button[aria-selected="true"] { background: var(--raised); color: var(--accent-strong); }
+.settings-tabs button[aria-selected="true"]::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
+.settings-tabs button:focus-visible { outline-offset: -2px; }
+.settings-tabpanel { padding-top: 4px; }
+.settings-tabpanel[hidden] { display: none; }
+.settings-tabpanel:focus-visible { outline-offset: 4px; }
+.settings-tabpanel > .settings-note:first-child { margin-top: 14px; }
+.settings-block { margin-top: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.settings-block h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin: 0 0 4px; color: var(--text); font-size: var(--fs-body); }
+.settings-block h3 small { color: var(--muted); font-size: var(--fs-caption); font-weight: 400; }
+.settings-block > label { display: block; margin: 14px 0 6px; color: var(--text-secondary); font-size: var(--fs-body-sm); font-weight: 600; }
+.settings-core .settings-status { margin: 10px 0 4px; }
+.settings-core .drawer-actions { margin-top: 16px; }
+.settings-disclosure .settings-disclosure { margin-top: 16px; background: var(--panel); }
+.settings-workspace-state { margin: 8px 0 0; padding: 9px 11px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--raised); color: var(--text-secondary); font-size: var(--fs-body-sm); line-height: var(--lh-body); overflow-wrap: anywhere; }
+.settings-workspace-state[data-state="none"], .settings-workspace-state[data-state="restricted"] { border-color: var(--amber-line); background: var(--amberbg); color: var(--amber-detail); }
+.settings-inline-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.settings-inline-actions button { min-height: 36px; padding: 0 12px; border-radius: var(--r-sm); font-size: var(--fs-label); }
+.settings-inline-actions button[hidden] { display: none; }
+.settings-requires-workspace { color: var(--amber-detail); }
+.settings-tabpanel .office-skills-section:last-child { border-bottom: 0; }
+.settings-panel select:disabled, .settings-panel textarea:disabled, .settings-panel input:disabled { background: var(--disabled-bg); color: var(--muted); cursor: not-allowed; }
+
+/* ------------------------------------------------- A9-81 phase 2: inspector knowledge tab
+   概览与同步 / 未覆盖文件 / 快速检索 / 已存记忆，以及「存入知识库」预览确认对话框。
+   只用 Chromium 108 已支持的 grid、flex gap 与 CSS 变量；颜色全部取主题变量，浅色与暗色主题共用。 */
+.inspector-tabs button { white-space: nowrap; }
+.knowledge-empty { margin: 16px 0 0; padding: 12px; border: 1px dashed var(--line-strong); border-radius: var(--r-sm); color: var(--text-secondary); font-size: var(--fs-label); line-height: var(--lh-body); }
+.knowledge-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0 0; }
+.knowledge-stats > div { min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--raised); }
+.knowledge-stats dt { color: var(--muted); font-size: 11px; }
+.knowledge-stats dd { margin: 2px 0 0; color: var(--text); }
+.knowledge-stats strong { display: block; font-size: var(--fs-body); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.knowledge-stats small { display: block; color: var(--muted); font-size: 11px; line-height: 1.4; }
+.knowledge-freshness { margin: 8px 0 0; line-height: var(--lh-body); }
+.knowledge-sync-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.knowledge-sync-actions button { min-height: 34px; padding: 0 14px; border-radius: var(--r-sm); font-size: var(--fs-label); }
+.knowledge-sync-actions .secondary { border: 1px solid var(--line-strong); background: transparent; color: var(--text-secondary); }
+.section-title .status-badge[data-state="syncing"] { border-color: var(--accent); color: var(--accent-strong); }
+.knowledge-result { margin: 9px 0 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--raised); color: var(--text-secondary); font-size: var(--fs-label); line-height: var(--lh-body); overflow-wrap: anywhere; }
+.knowledge-result[data-tone="success"] { border-color: var(--success-line); background: var(--successbg); color: var(--text); }
+.knowledge-result[data-tone="warn"] { border-color: var(--amber-line); background: var(--amberbg); color: var(--amber-detail); }
+.knowledge-result[data-tone="error"] { border-color: var(--red-line); background: var(--redbg); color: var(--red); }
+.knowledge-uncovered { margin-top: 12px; }
+.knowledge-uncovered summary { color: var(--text-secondary); font-size: var(--fs-label); cursor: pointer; }
+.knowledge-uncovered summary .count-badge { margin-left: 4px; padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font: 11px var(--font-ui); }
+.knowledge-uncovered > p { margin: 8px 0 0; line-height: var(--lh-body); }
+.knowledge-uncovered-list, .knowledge-results, .knowledge-memories, .knowledge-chain { margin: 8px 0 0; padding: 0; list-style: none; }
+.knowledge-uncovered-item { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: var(--fs-label); }
+.knowledge-uncovered-path { min-width: 0; color: var(--text-secondary); font-family: var(--font-mono); font-size: 11px; overflow-wrap: anywhere; }
+.knowledge-reason, .knowledge-source, .knowledge-superseded, .knowledge-memory-status { flex: 0 0 auto; padding: 1px 6px; border: 1px solid var(--line); border-radius: 999px; background: var(--raised); color: var(--muted); font-size: 11px; white-space: nowrap; }
+.knowledge-pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.knowledge-pager button, .knowledge-more, .knowledge-filter select, .knowledge-search select, .knowledge-search button { min-height: 32px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text-secondary); font-size: var(--fs-label); }
+.knowledge-pager button:disabled, .knowledge-more:disabled, .knowledge-search button:disabled { opacity: .5; cursor: not-allowed; }
+.knowledge-search { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; margin-top: 10px; }
+.knowledge-search input[type="search"] { min-width: 0; min-height: 32px; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font-size: var(--fs-label); }
+.knowledge-check { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: var(--fs-label); }
+.knowledge-check input { margin: 0; accent-color: var(--accent); }
+#knowledge-search-state { margin: 8px 0 0; line-height: var(--lh-body); }
+.knowledge-hit, .knowledge-memory { margin-top: 8px; padding: 9px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--raised); }
+.knowledge-hit[data-category="memory"] { border-left: 3px solid var(--accent); }
+.knowledge-hit[data-category="wiki"] { border-left: 3px solid var(--success); }
+.knowledge-hit-head, .knowledge-memory-head { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.knowledge-hit[data-category="memory"] .knowledge-source { border-color: var(--accent); color: var(--accent-strong); }
+.knowledge-hit[data-category="wiki"] .knowledge-source { border-color: var(--success-line); color: var(--success); }
+.knowledge-superseded, .knowledge-memory[data-status="superseded"] .knowledge-memory-status { border-color: var(--amber-line); background: var(--amberbg); color: var(--amber-detail); }
+.knowledge-hit-path { flex: 1 1 auto; min-width: 0; color: var(--text-secondary); font: 11px var(--font-mono); overflow-wrap: anywhere; }
+.knowledge-hit-location, .knowledge-hit-meta, .knowledge-memory-meta { margin: 4px 0 0; color: var(--muted); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+.knowledge-hit-text, .knowledge-memory-excerpt { margin: 6px 0 0; color: var(--text); font-size: var(--fs-label); line-height: var(--lh-body); white-space: pre-wrap; overflow-wrap: anywhere; }
+.knowledge-memory-excerpt { color: var(--text-secondary); }
+.knowledge-link { margin-top: 6px; padding: 0; border: 0; background: transparent; color: var(--accent-strong); font-size: var(--fs-label); text-decoration: underline; cursor: pointer; }
+.knowledge-memory-open { flex: 1 1 auto; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--text); font-size: var(--fs-label); font-weight: 600; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.knowledge-memory-open:hover { color: var(--accent-strong); text-decoration: underline; }
+.knowledge-memory[data-status="superseded"] .knowledge-memory-open { color: var(--text-secondary); }
+.knowledge-more { margin-top: 8px; }
+.knowledge-filter { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--text-secondary); font-size: var(--fs-label); }
+.knowledge-readonly-note { margin: 10px 0 0; padding: 8px 10px; border: 1px solid var(--amber-line); border-radius: var(--r-sm); background: var(--amberbg); color: var(--amber-detail); font-size: var(--fs-label); line-height: var(--lh-body); }
+.section-title #knowledge-memory-new { flex: 0 0 auto; min-height: 28px; padding: 0 10px; white-space: nowrap; }
+.section-title #knowledge-memory-new:disabled { opacity: .5; cursor: not-allowed; }
+.knowledge-detail { margin-top: 12px; padding: 10px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--panel); }
+.knowledge-detail h4 { flex: 1 1 auto; min-width: 0; margin: 0; color: var(--text); font-size: var(--fs-body-sm); overflow-wrap: anywhere; }
+.knowledge-detail > p { margin: 6px 0 0; line-height: 1.5; overflow-wrap: anywhere; }
+.knowledge-chain-item { padding: 3px 0 3px 10px; border-left: 2px solid var(--line); color: var(--text-secondary); font-size: 11px; }
+.knowledge-chain-item.current { border-left-color: var(--accent); color: var(--text); font-weight: 600; }
+.knowledge-chain-item .knowledge-link { margin: 0; font-size: 11px; }
+.knowledge-markdown { max-height: 320px; margin: 8px 0 0; overflow: auto; padding: 9px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--code-bg); color: var(--text); font: 12px/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.knowledge-detail-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.knowledge-detail-actions button { min-height: 32px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text-secondary); font-size: var(--fs-label); }
+.knowledge-detail-actions .danger { border-color: var(--red-line); color: var(--red); }
+.knowledge-detail-actions button:disabled { opacity: .5; cursor: not-allowed; }
+.outcome-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 0 14px 10px; }
+.outcome-actions .outcome-knowledge { min-height: 28px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: transparent; color: var(--text-secondary); font-size: var(--fs-label); }
+.outcome-actions .outcome-knowledge:hover { border-color: var(--accent); color: var(--accent-strong); }
+.outcome-actions .outcome-knowledge[aria-disabled="true"] { border-style: dashed; color: var(--muted); }
+#knowledge-write-dialog { width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 32px); margin: auto; padding: 0; overflow: auto; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--panel); color: var(--text); box-shadow: var(--shadow-drawer); }
+.knowledge-write-source { padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--raised); font-size: var(--fs-label); line-height: var(--lh-body); overflow-wrap: anywhere; }
+.knowledge-write-fields { display: grid; gap: 6px; }
+.confirmation-dialog textarea { width: 100%; min-height: 72px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--raised); color: var(--text); font: 12px/1.6 var(--font-mono); resize: vertical; }
+.confirmation-dialog .knowledge-write-bytes { color: var(--muted); font-size: 11px; }
+.confirmation-dialog .knowledge-write-bytes[data-tone="error"] { color: var(--red); }
+.knowledge-preview { display: grid; gap: 10px; }
+.knowledge-preview-summary { display: grid; gap: 4px; margin: 0; padding: 10px; border: 1px solid var(--accent); border-radius: var(--r-sm); background: var(--raised); }
+.knowledge-preview-summary > div { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 8px; font-size: var(--fs-label); line-height: 1.5; }
+.knowledge-preview-summary dt { color: var(--muted); }
+.knowledge-preview-summary dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+.knowledge-preview-file h3 { margin: 0; color: var(--text); font: 600 12px var(--font-mono); overflow-wrap: anywhere; }
+.confirmation-dialog .knowledge-preview-meta { margin: 2px 0 0; color: var(--muted); font-size: 11px; }
+.knowledge-preview-content { max-height: 260px; margin: 6px 0 0; overflow: auto; padding: 9px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--code-bg); color: var(--text); font: 12px/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }

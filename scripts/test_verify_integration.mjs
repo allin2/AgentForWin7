@@ -197,6 +197,9 @@ const shellElectronTest = electronTests.find(({ name }) => name === 'shell');
 assert.ok(shellElectronTest.args.includes('--testNamePattern'));
 assert.deepEqual(Array.from(shellElectronTest.args.slice(shellElectronTest.args.indexOf('--runTestsByPath') + 1)), ['tests/no-native.test.ts']);
 const reason = 'NATIVE_ABI_MISMATCH_BETTER_SQLITE3';
+assert.deepEqual(timing(daily).timings.map(t => t.phase), ['build', 'test']);
+assert.deepEqual(timing(daily).excluded_checks.map(c => c.reason), ['DAILY_SLOW', 'CASE_SENSITIVE_FILESYSTEM']);
+assert.deepEqual(timing(run({ args: ['--module', 'workspace'] })).excluded_checks, []);
 assert.deepEqual(timing(electron).test_runtime, electronVersions);
 assert.deepEqual(timing(electron).passed_test_modules, electronTests.map(({ name }) => name));
 assert.deepEqual(timing(electron).not_performed, [
@@ -307,10 +310,13 @@ if (existsSync(join(electronPackage, 'package.json'))) {
   assert.equal(incompatible.status, 1, incompatible.stderr);
   assert.match(incompatible.stderr, /ReferenceError: structuredClone is not defined/);
   console.log(`PASS: structuredClone succeeds on Node ${process.versions.node} and is unavailable on Electron ${actual.electron} / Node ${actual.node}`);
-  const discovery = spawnSync(electronBinary, [join(repositoryRoot, 'scripts', 'lib', 'run_jest_electron_node.cjs'),
-    '--listTests', '--json', '--runInBand'], { cwd: join(repositoryRoot, 'src', 'workspace'), env, encoding: 'utf8', timeout: 30_000 });
-  assert.equal(discovery.status, 0, discovery.stderr || discovery.signal || discovery.error?.message);
-  assert.ok(JSON.parse(discovery.stdout).some(file => file.endsWith('atomic.test.ts')));
+  const cache = mkdtempSync(join(tmpdir(), 'win7-jest-probe-'));
+  try {
+    const discovery = spawnSync(electronBinary, [join(repositoryRoot, 'scripts', 'lib', 'run_jest_electron_node.cjs'),
+      '--cacheDirectory', join(cache, 'win7-agent-jest-cache'), '--listTests', '--json', '--runInBand'], { cwd: join(repositoryRoot, 'src', 'workspace'), env, encoding: 'utf8', timeout: 30_000 });
+    assert.equal(discovery.status, 0, discovery.stderr || discovery.signal || discovery.error?.message);
+    assert.ok(JSON.parse(discovery.stdout).some(file => file.endsWith('atomic.test.ts')));
+  } finally { rmSync(cache, { recursive: true, force: true }); }
   console.log('PASS: Electron Node lists Workspace suites and exits cleanly');
 } else {
   console.log('NOT_PERFORMED: structuredClone Electron counterexample requires the locally installed Electron 22.3.27');

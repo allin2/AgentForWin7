@@ -85,7 +85,7 @@ function identity(value: TransferIdentity): void {
 function exact(value: unknown, keys: string[]): void {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).sort().join(',') !== keys.sort().join(',')) fail('A9_TRANSFER_INPUT_INVALID');
 }
-const PROTECTED_SEGMENT = /^(\.agent_recovery|\.git)$/i;
+const PROTECTED_SEGMENT = /^(\.agent_recovery|\.git|\.knowledge)$/i;
 function relative(value: unknown): asserts value is string {
   if (typeof value !== 'string' || !value || value.length > 240 || path.isAbsolute(value) || path.win32.isAbsolute(value)
     || value.includes('\\') || value.split('/').some(part => !part || part === '.' || part === '..'

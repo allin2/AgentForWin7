@@ -10,6 +10,7 @@ import * as util from 'util';
 import * as vm from 'vm';
 import Database from 'better-sqlite3';
 
+const physicalFs: typeof fs = process.versions.electron ? require('original-fs') : require('fs');
 const temporaryRoots: string[] = [];
 function temporaryDirectory(prefix: string) {
   const root = fs.mkdtempSync(prefix);
@@ -17,7 +18,7 @@ function temporaryDirectory(prefix: string) {
   return root;
 }
 afterAll(() => {
-  for (const root of temporaryRoots.reverse()) fs.rmSync(root, { recursive: true, force: true });
+  for (const root of temporaryRoots.reverse()) physicalFs.rmSync(root, { recursive: true, force: true });
 });
 
 // A9-33 batch-2 contract tests. Dev-machine evidence only: nothing here starts Electron, PowerShell, Win10 or Win7.
@@ -1224,7 +1225,8 @@ describe('A9-36 independent supplemental request and inputs', () => {
     changed = clone(); changed.S4.env.node = '99.0.0'; expect(verdict(changed).rows[3].status).toBe('FAIL');
     for (const key of ['fixtures_unchanged', 'packages_verified', 'persistence', 'native']) expect(verdict(results, { pins: { ...pins, [key]: false } }).rows[3].status).toBe('FAIL');
     expect(verdict(results, { pins: {} }).rows[3].status).toBe('FAIL');
-    expect(verdict(results, { expectedEnv: { ...expectedEnv, electron: '22.3.27' } }).rows[3].status).toBe('FAIL');
+    const wrongElectron = expectedEnv.electron === '22.3.27' ? '22.3.26' : '22.3.27';
+    expect(verdict(results, { expectedEnv: { ...expectedEnv, electron: wrongElectron } }).rows[3].status).toBe('FAIL');
     changed = clone(); const handles = changed.S5.business.calls.find((c: any) => c.label === 'listManagedProcesses').value; handles.find((p: any) => p.handleId === 'h2').cleanupRequired = !handles.find((p: any) => p.handleId === 'h2').cleanupRequired;
     expect(verdict(changed).rows[4].status).toBe('FAIL');
     changed = clone(); changed.S5.business.calls.find((c: any) => c.label === 'listConversationFacts').value.find((f: any) => f.taskId === 'task2').requestPrompt = 'other'; expect(verdict(changed).rows[4].status).toBe('FAIL');
@@ -1248,16 +1250,17 @@ describe('A9-36 independent supplemental request and inputs', () => {
     expect(() => supplement.verifyManifestTree(base, { files: [{ ...entry, path: 'link.txt' }] })).toThrow('A9_36_CANDIDATE_LINK');
   });
   test('manifest tree check reads an archive-named file as a plain file (simulation: the Electron fs is modelled; the entry of the first Win7 failure was not recorded, resources/default_app.asar is the inferred cause)', () => {
-    const base = root(); fs.mkdirSync(path.join(base, 'resources')); fs.writeFileSync(path.join(base, 'resources', 'default_app.asar'), 'archive-bytes');
+    const base = root(); fs.mkdirSync(path.join(base, 'resources')); physicalFs.writeFileSync(path.join(base, 'resources', 'default_app.asar'), 'archive-bytes');
     const entry = { path: 'resources/default_app.asar', sha256: crypto.createHash('sha256').update('archive-bytes').digest('hex'), size: 13 };
     const isArchive = (p: any) => /\.asar$/i.test(String(p));
-    const electronLike: any = { lstatSync: (p: any) => fs.lstatSync(p), statSync: (p: any) => (isArchive(p) ? { isFile: () => false, isDirectory: () => true, size: 0 } : fs.statSync(p)),
+    const electronLike: any = { lstatSync: (p: any) => physicalFs.lstatSync(p), statSync: (p: any) => (isArchive(p) ? { isFile: () => false, isDirectory: () => true, size: 0 } : fs.statSync(p)),
       openSync: (p: any, flags: any) => { if (isArchive(p)) throw new Error('ENOTDIR'); return fs.openSync(p, flags); }, readSync: fs.readSync, closeSync: fs.closeSync };
     expect(() => supplement.verifyManifestTree(base, { files: [entry] }, electronLike)).toThrow('A9_36_CANDIDATE_CHANGED');
-    expect(supplement.verifyManifestTree(base, { files: [entry] }, fs)).toBe(1);
+    expect(supplement.verifyManifestTree(base, { files: [entry] })).toBe(1);
     const nodeFs = require('fs');
     expect(supplement.rawFileSystem({}, () => { throw new Error('must not load original-fs outside Electron'); })).toBe(nodeFs);
-    expect(supplement.rawFileSystem(undefined as any, () => { throw new Error('must not load'); })).toBe(nodeFs);
+    expect(supplement.rawFileSystem(null, () => { throw new Error('must not load'); })).toBe(nodeFs);
+    expect(supplement.rawFileSystem(undefined)).toBe(physicalFs);
     expect(supplement.rawFileSystem({ electron: '22.3.27' }, () => nodeFs)).toBe(nodeFs);
     for (const method of ['lstatSync', 'statSync', 'openSync', 'readSync', 'closeSync']) expect(() => supplement.rawFileSystem({ electron: '22.3.27' }, () => ({ ...fs, [method]: undefined }))).toThrow('A9_36_PHYSICAL_FILESYSTEM_UNAVAILABLE');
     expect(() => supplement.rawFileSystem({ electron: '22.3.27' }, () => null)).toThrow('A9_36_PHYSICAL_FILESYSTEM_UNAVAILABLE');
@@ -1725,14 +1728,15 @@ describe('A9-36 supplement: implementation review round 1', () => {
   });
 
   test('P1-5: the configuration the product itself saves (with updatedAt and probe) is accepted and rebuilt without them; foreign fields are refused', () => {
-    const runtime = fs.readFileSync(path.resolve(__dirname, '../../product/a9-agent-runtime.js'), 'utf8');
-    const written = runtime.slice(runtime.indexOf('writePersistedProviderConfig({\n      schemaVersion'), runtime.indexOf('persistence.recordToolEvent(a9SessionId, null, \'provider.configure\''));
-    for (const key of ['schemaVersion', 'baseUrl', 'model', 'customHeaderNames', 'contextBudgetChars', 'keyRemembered', 'probe', 'updatedAt']) expect([key, written.includes(key)]).toEqual([key, true]);
+    const { providerConfigDocument } = require('../../product/a9-provider-settings');
+    const written = providerConfigDocument({
+      baseUrl: 'https://api.deepseek.com', model: 'deepseek-v4-flash', customHeaderNames: [], contextBudgetChars: 64000, keyRemembered: true,
+    }, { classification: 'tool_calling', checkedAt: '2026-10-16T01:00:00.000Z', latencyMs: 812, hasStreaming: true });
+    for (const key of ['schemaVersion', 'baseUrl', 'model', 'customHeaderNames', 'contextBudgetChars', 'keyRemembered', 'probe', 'updatedAt']) expect(written).toHaveProperty(key);
     const make = (patch: any = {}) => {
       const source = temp(); const destination = temp(); const cred = path.join(source, 'a9-vault-apikey', 'credentials'); fs.mkdirSync(cred, { recursive: true });
       fs.writeFileSync(path.join(cred, 'credentials.v1.json'), JSON.stringify({ schemaVersion: 1, protection: 'electron-safe-storage-windows-dpapi-current-user', ciphertext: 'AAAA' }));
-      fs.writeFileSync(path.join(source, 'a9-provider-config.v1.json'), JSON.stringify({ schemaVersion: 1, baseUrl: 'https://api.deepseek.com', model: 'deepseek-v4-flash', customHeaderNames: [], contextBudgetChars: 64000, keyRemembered: true,
-        probe: { classification: 'tool_calling', checkedAt: '2026-10-16T01:00:00.000Z', latencyMs: 812, hasStreaming: true }, updatedAt: '2026-10-16T01:00:00.000Z', ...patch }));
+      fs.writeFileSync(path.join(source, 'a9-provider-config.v1.json'), JSON.stringify({ ...written, ...patch }));
       return { source, destination };
     };
     const expected = { base_url: 'https://api.deepseek.com', model: 'deepseek-v4-flash' };
@@ -3430,7 +3434,7 @@ describe('A9-33 batch-2 smoke pieces', () => {
         // A9-57：目录重绘会读取当前焦点以便回到同一行；此桩没有焦点。
         document: { activeElement: null },
         pathName: String, readPinnedConversations: () => new Set() };
-      vm.runInNewContext(`${slice(rendererSource, 'function renderConversationDirectory(snapshot)', '  function hydrateDraft(snapshot)')}\nthis.render = renderConversationDirectory;`, box);
+      vm.runInNewContext(`${slice(rendererSource, 'function matchesWorkspace(', '  function hydrateDraft(snapshot)')}\nthis.render = renderConversationDirectory;`, box);
       const render = (stale = false) => box.render({ conversations: [{ sessionId: activeId, state: 'active' }], activeConversationId: activeId,
         conversationControls: { canSwitch: !stale && !options.permanentlyBlocked && now >= (options.enableAt ?? 0), maxActive: options.atLimit ? 1 : 16 } });
       render(Boolean(options.staleDirectory));
@@ -4000,9 +4004,59 @@ describe('A9-33 batch-2 smoke pieces', () => {
     } finally { (process as any).noAsar = previous; }
   });
 
+  // Jest gives modules a copy of process. Load smoke in a fresh runtime so its own
+  // noAsar assignment reaches Electron's fs hooks, without changing the Jest host.
+  function exerciseDriverCopy(candidate: string, runRoot: string, virtualizedRoot?: string) {
+    const script = String.raw`
+      const assert = require('assert').strict;
+      const fs = require('fs');
+      const [entry, candidate, runRoot, virtualizedRoot] = process.argv.slice(1);
+      const previous = process.noAsar;
+      const copy = fs.copyFileSync;
+      const copyWithAsarCheck = (source, ...args) => {
+        if (source.endsWith('.asar') && process.noAsar !== true) throw new Error('ENOENT,  not found in ' + source);
+        return copy(source, ...args);
+      };
+      try {
+        const smoke = require(entry);
+        assert.equal(process.noAsar, true);
+        // Node needs the check at copy time too. Electron exercises its native hook first.
+        if (!process.versions.electron) fs.copyFileSync = copyWithAsarCheck;
+        smoke.prepareDriverRuntime(candidate, runRoot);
+        if (virtualizedRoot) {
+          process.noAsar = false;
+          // Plain sample bytes are not a valid archive. Also model the Win7 error for a valid archive root.
+          if (process.versions.electron) {
+            assert.throws(() => smoke.prepareDriverRuntime(candidate, virtualizedRoot), /Invalid package .*default_app\.asar/);
+            fs.copyFileSync = copyWithAsarCheck;
+          }
+          assert.throws(() => smoke.prepareDriverRuntime(candidate, virtualizedRoot), /not found in .*default_app\.asar/);
+        } else {
+          fs.copyFileSync = (source, target, ...args) => {
+            if (/(electron\.exe|en\.pak|default_app\.asar)$/.test(target)) throw Object.assign(new Error('EBUSY: resource busy or locked, copyfile ' + target), { code: 'EBUSY' });
+            return copy(source, target, ...args);
+          };
+          smoke.prepareDriverRuntime(candidate, runRoot);
+        }
+      } finally {
+        fs.copyFileSync = copy;
+        process.noAsar = previous;
+      }
+    `;
+    const args = ['-e', script, path.join(releaseDir, 'a9-batch2-smoke.cjs'), candidate, runRoot];
+    if (virtualizedRoot) args.push(virtualizedRoot);
+    const result = childProcess.spawnSync(process.execPath, args, {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 30000, encoding: 'utf8', stdio: 'pipe',
+    });
+    if (result.error || result.status !== 0 || result.signal) {
+      const { error, status, signal, stdout, stderr } = result;
+      throw new Error(`Driver copy failed: ${JSON.stringify({
+        error: error?.message, status, signal, stdout: stdout?.slice(-2048), stderr: stderr?.slice(-2048),
+      })}`);
+    }
+  }
+
   test('the driver runtime copy moves the physical default_app.asar when Electron virtualizes asar paths', () => {
-    // Electron's fs wrapper reads a path ending in .asar as an archive root and fails the copy with "ENOENT,  not found in <path>".
-    // This emulation throws exactly that unless process.noAsar is true; the first Win7 rehearsal stopped at p03 with that error.
     expect((process as any).noAsar).toBe(true);
     const candidate = temp('asar-candidate');
     const runRoot = temp('asar-run');
@@ -4010,24 +4064,13 @@ describe('A9-33 batch-2 smoke pieces', () => {
     fs.mkdirSync(path.join(candidate, 'resources'), { recursive: true });
     fs.mkdirSync(path.join(candidate, 'validation'), { recursive: true });
     fs.writeFileSync(path.join(candidate, 'electron.exe'), 'e');
-    fs.writeFileSync(path.join(candidate, 'resources', 'default_app.asar'), 'physical asar bytes');
+    physicalFs.writeFileSync(path.join(candidate, 'resources', 'default_app.asar'), 'physical asar bytes');
     fs.writeFileSync(path.join(candidate, 'validation', 'a9-batch2-driver.cjs'), '// driver');
-    const realFs = require('fs');
-    const realCopy = realFs.copyFileSync;
-    const spy = jest.spyOn(realFs, 'copyFileSync').mockImplementation(((source: any, target: any, ...rest: any[]) => {
-      if (String(source).endsWith('.asar') && (process as any).noAsar !== true) throw new Error(`ENOENT,  not found in ${String(source)}`);
-      return (realCopy as any)(source, target, ...rest);
-    }) as any);
     try {
-      smoke.prepareDriverRuntime(candidate, runRoot);
-      expect(fs.readFileSync(path.join(runRoot, 'driver-electron', 'resources', 'default_app.asar'), 'utf8')).toBe('physical asar bytes');
-      // With virtualization on, the same call stops at the asar copy, which is the failure seen on Win7.
-      (process as any).noAsar = false;
-      expect(() => smoke.prepareDriverRuntime(candidate, runRootOff)).toThrow(/not found in .*default_app\.asar/);
+      exerciseDriverCopy(candidate, runRoot, runRootOff);
+      expect(physicalFs.readFileSync(path.join(runRoot, 'driver-electron', 'resources', 'default_app.asar'), 'utf8')).toBe('physical asar bytes');
     } finally {
-      (process as any).noAsar = true;
-      spy.mockRestore();
-      for (const directory of [candidate, runRoot, runRootOff]) fs.rmSync(directory, { recursive: true, force: true });
+      for (const directory of [candidate, runRoot, runRootOff]) physicalFs.rmSync(directory, { recursive: true, force: true });
     }
   });
 
@@ -4083,20 +4126,13 @@ describe('A9-33 batch-2 smoke pieces', () => {
         fs.mkdirSync(path.join(candidate, 'validation'), { recursive: true });
         fs.writeFileSync(path.join(candidate, 'electron.exe'), 'electron bytes');
         fs.writeFileSync(path.join(candidate, 'locales', 'en.pak'), 'pak bytes');
-        fs.writeFileSync(path.join(candidate, 'resources', 'default_app.asar'), 'asar bytes');
+        physicalFs.writeFileSync(path.join(candidate, 'resources', 'default_app.asar'), 'asar bytes');
         fs.writeFileSync(path.join(candidate, 'validation', 'a9-batch2-driver.cjs'), '// driver');
-        smoke.prepareDriverRuntime(candidate, runRoot);
-        const realFs = require('fs');
-        const real = realFs.copyFileSync;
-        const busy = jest.spyOn(realFs, 'copyFileSync').mockImplementation(((source: any, target: any, ...rest: any[]) => {
-          if (/(electron\.exe|en\.pak|default_app\.asar)$/.test(String(target))) throw Object.assign(new Error(`EBUSY: resource busy or locked, copyfile ${String(target)}`), { code: 'EBUSY' });
-          return (real as any)(source, target, ...rest);
-        }) as any);
-        try { expect(() => smoke.prepareDriverRuntime(candidate, runRoot)).not.toThrow(); } finally { busy.mockRestore(); }
+        expect(() => exerciseDriverCopy(candidate, runRoot)).not.toThrow();
         expect(fs.readFileSync(path.join(runRoot, 'driver-electron', 'electron.exe'), 'utf8')).toBe('electron bytes');
         expect(fs.readFileSync(path.join(runRoot, 'driver-electron', 'locales', 'en.pak'), 'utf8')).toBe('pak bytes');
-        expect(fs.readFileSync(path.join(runRoot, 'driver-electron', 'resources', 'default_app.asar'), 'utf8')).toBe('asar bytes');
-      } finally { for (const directory of [candidate, runRoot]) fs.rmSync(directory, { recursive: true, force: true }); }
+        expect(physicalFs.readFileSync(path.join(runRoot, 'driver-electron', 'resources', 'default_app.asar'), 'utf8')).toBe('asar bytes');
+      } finally { for (const directory of [candidate, runRoot]) physicalFs.rmSync(directory, { recursive: true, force: true }); }
     });
 
     test('a stray is found by the path of the driver runtime copy only: case-insensitive, never a sibling directory, never the smoke itself', () => {

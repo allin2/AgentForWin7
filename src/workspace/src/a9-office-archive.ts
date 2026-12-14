@@ -121,7 +121,7 @@ function relativeName(value: string, output = false, allowRoot = false): string 
     fail('ARCHIVE_PATH_INVALID');
   }
   if (output) {
-    if (segments.some(s => ['.git', '.agent_recovery'].includes(s.toLowerCase()) || /^~\$/.test(s)
+    if (segments.some(s => ['.git', '.agent_recovery', '.knowledge'].includes(s.toLowerCase()) || /^~\$/.test(s)
       || /^_待清理隔离区_/.test(s) || /^\.a9-(?:archive|batch|transfer|tpl|rep|mail|skl)-/i.test(s))) {
       fail('ARCHIVE_PATH_INVALID');
     }

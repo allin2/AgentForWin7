@@ -1,5 +1,6 @@
 'use strict';
 const path = require('path');
+const { createHash } = require('crypto');
 const fs = require('fs');
 const { Worker } = require('worker_threads');
 function fail(code) { throw Object.assign(new Error(code), { code }); }
@@ -9,8 +10,26 @@ function officeAvailable() {
     catch (_) { return false; }
   });
 }
+/** Only the Lite write and reconciliation hosts supply these verified inputs. */
+async function publishOfficeCopy(service, target, bytes, turnId, { kind, expected, units, complete, limitation }) {
+  function project(proof) {
+    const sha256Matched = proof?.identityVerified === true && typeof expected === 'string' && proof.actualSha256 === expected;
+    return {
+      kind, matched: complete && sha256Matched && proof.matched === true, sha256Matched,
+      ...(units !== undefined ? { units } : {}),
+      limitation: limitation + (proof?.mismatchReason ? '发布核验异常：' + proof.mismatchReason : ''),
+    };
+  }
+  try {
+    const written = await service.writeDocumentCopy(target, bytes, { turnId });
+    return { ...written, artifactCheck: project(written.artifactCheck) };
+  } catch (error) {
+    if (error?.published && error.artifactCheck) error.artifactCheck = project(error.artifactCheck);
+    throw error;
+  }
+}
 function createOfficeService({ workspaceRoot, workspace, workspaceService, containsSensitiveData, documentIndex,
-  executePython, executePdf, timeoutMs = 15000, workerPath }) {
+  executePython, executePdf, timeoutMs = 15000, workerPath, knowledgeLimits }) {
   const { documentFormat, pageData, wrapData } = require('./a9-document-parser'); // eslint-disable-line global-require
   let active = null;
   let nativeJob = null;
@@ -76,6 +95,28 @@ function createOfficeService({ workspaceRoot, workspace, workspaceService, conta
     if (expectedSha256 !== undefined && file.sha256 !== expectedSha256) fail('A9_OFFICE_CHANGED');
     return file;
   }
+  /** One index user at a time: document_search and every knowledge operation share this lock. */
+  async function withIndex(signal, operation) {
+    if (!documentIndex) fail('A9_DOCUMENT_INDEX_UNAVAILABLE');
+    if (closed) fail('A9_OFFICE_CLOSED');
+    if (signal?.aborted) fail('A9_OFFICE_CANCELLED');
+    if (indexActive || nativeJob) fail('A9_OFFICE_BUSY');
+    indexActive = true;
+    try { return await operation(); } finally { indexActive = false; }
+  }
+  let knowledge = null;
+  function getKnowledge() {
+    if (!knowledge) {
+      knowledge = require('./a9-knowledge-service').createKnowledgeService({ // eslint-disable-line global-require
+        workspaceRoot, workspace, documentIndex, execute, withIndex, containsSensitiveData,
+        prepareDocument: (snapshot, signal) => prepareDocument(snapshot, signal, true),
+        parseXls: (snapshot, signal) => parseXls(snapshot, signal, true),
+        pdfAvailable: Boolean(executePdf), xlsAvailable: Boolean(executePython),
+        ...(knowledgeLimits ? { limits: knowledgeLimits } : {}),
+      });
+    }
+    return knowledge;
+  }
   async function searchDocuments(args, signal) {
     if (!documentIndex) fail('A9_DOCUMENT_INDEX_UNAVAILABLE');
     if (indexActive || nativeJob) fail('A9_OFFICE_BUSY');
@@ -115,14 +156,14 @@ function createOfficeService({ workspaceRoot, workspace, workspaceService, conta
       indexActive = false;
     }
   }
-  async function readWorkbooks(sources, signal) {
+  async function readWorkbooks(sources, signal, retainCheck) {
     let bytes = 0;
     const files = [];
     for (const { path: target, role, sheets, keyColumn, amountColumn, filters } of sources) {
       assertReferencePath(target);
       const format = path.extname(target).toLowerCase().slice(1);
       if (!['xls', 'xlsx'].includes(format) || containsSensitiveData?.(target)) fail('A9_EXCEL_SOURCE_INVALID');
-      const snapshot = await workspace.readOfficeFile(workspaceRoot, target, signal, true);
+      const snapshot = await workspace.readOfficeFile(workspaceRoot, target, signal, true, retainCheck);
       bytes += snapshot.bytes;
       if (bytes > 24 * 1024 * 1024 || snapshot.bytes > 4 * 1024 * 1024) fail('A9_EXCEL_INPUT_LIMIT');
       files.push({ snapshot, spec: { format, role, label: snapshot.path, sheets, keyColumn, amountColumn, filters } });
@@ -164,16 +205,30 @@ function createOfficeService({ workspaceRoot, workspace, workspaceService, conta
         return { schemaVersion: 1, planSha256: result.planSha256, rows: result.rows, counts: result.counts,
           sources: result.sources.map(({ label, sha256 }) => ({ path: label, sha256 })), data: wrapData(result.sample) };
       }
-      const fresh = await readWorkbooks(args.sources, jobSignal);
+      const checks = [];
+      const fresh = await readWorkbooks(args.sources, jobSignal, check => checks.push(check));
       if (fresh.some(({ snapshot }, index) => snapshot.sha256 !== files[index].snapshot.sha256)) fail('A9_EXCEL_PREVIEW_CHANGED');
       if (jobSignal.aborted) fail('A9_OFFICE_CANCELLED');
-      return publish(result);
+      // Revalidate all snapshots synchronously after the approval await.
+      return publish({ ...result, checkSources() {
+        if (checks.length !== files.length) fail('A9_EXCEL_PREVIEW_CHANGED');
+        try { checks.forEach(check => check()); }
+        catch { fail('A9_EXCEL_PREVIEW_CHANGED'); }
+      } });
     });
   }
   return {
     inspect: (args, signal) => read('inspect', args, signal),
     read: (args, signal) => read('read', args, signal),
     searchDocuments,
+    knowledgeStatus: (args, signal) => getKnowledge().status(args, signal),
+    knowledgeSync: (args, signal) => getKnowledge().sync(args, signal),
+    knowledgeSearch: (args, signal) => getKnowledge().search(args, signal),
+    knowledgeSummary: signal => getKnowledge().summary(signal),
+    knowledgeRefresh: (signal, published) => getKnowledge().refresh(signal, published),
+    // A9-81 phase 2: saved memories for the inspector tab (workspace files only, no index lock).
+    knowledgeMemories: (args, signal) => getKnowledge().memories(args, signal),
+    knowledgeMemory: (args, signal) => getKnowledge().memory(args, signal),
     reconcileExcel,
     async runPython(script, signal, execute) {
       if (!executePython) fail('A9_OFFICE_RUNTIME_UNAVAILABLE');
@@ -205,6 +260,7 @@ function createOfficeService({ workspaceRoot, workspace, workspaceService, conta
       workspace.officePath(workspaceRoot, args.path, true);
       if (containsSensitiveData?.(args.path)) fail('A9_OFFICE_SENSITIVE_PATH');
       let content; try { content = JSON.parse(args.content); } catch (_) { fail('A9_OFFICE_CONTENT_INVALID'); }
+      const destination = workspaceService.officeOutputIdentity(args.path);
       let source;
       if (args.sourcePath !== undefined) {
         if (!/^[a-f0-9]{64}$/.test(String(args.sourceSha256 || '')) || format(args.sourcePath) !== kind) fail('A9_OFFICE_SOURCE_INVALID');
@@ -214,13 +270,33 @@ function createOfficeService({ workspaceRoot, workspace, workspaceService, conta
         const inspected = await execute({ action: 'inspect', format: kind, buffer: source.buffer }, signal);
         if (inspected.canModify !== true) fail('A9_OFFICE_MODIFY_UNSUPPORTED');
       } else if (args.sourceSha256 !== undefined) fail('A9_OFFICE_SOURCE_INVALID');
-      const generated = await execute({ action: 'write', format: kind, content }, signal);
+      let generated;
+      try { generated = await execute({ action: 'write', format: kind, content }, signal); }
+      catch (error) {
+        if (error?.code === 'A9_OFFICE_READBACK_MISMATCH') {
+          error.published = false;
+          error.artifactCheck = { kind: 'document_write_copy', matched: false,
+            limitation: '生成内容与声明单元不一致，已拒绝发布，未核对版式。' };
+        }
+        throw error;
+      }
       if (closed || signal?.aborted) fail('A9_OFFICE_CANCELLED');
       if (source) {
         const fresh = await workspace.readOfficeFile(workspaceRoot, args.sourcePath, signal);
         if (fresh.sha256 !== source.sha256) fail('A9_OFFICE_CHANGED');
       }
-      const written = await workspaceService.writeDocumentCopy(args.path, Buffer.from(generated.buffer), { turnId });
+      if (workspaceService.officeOutputIdentity(args.path) !== destination) fail('A9_OFFICE_CHANGED');
+      // The write worker returns only after semantic read-back. Bind that
+      // complete response to the bytes actually observed after publication.
+      const bytes = Buffer.from(generated.buffer);
+      const expected = createHash('sha256').update(bytes).digest('hex');
+      const complete = generated.schemaVersion === 1 && generated.format === kind && generated.fidelity === 'content_only' &&
+        Number.isSafeInteger(generated.unitCount) && generated.unitCount >= 0 && !generated.partial && !generated.truncated;
+      const written = await publishOfficeCopy(workspaceService, args.path, bytes, turnId, {
+        kind: 'document_write_copy', expected, units: generated.unitCount, complete,
+        limitation: '仅核对声明的内容单元与发布字节，不证明原稿版式、分页、复杂对象或公式重算。' +
+          (complete ? '' : '内容单元核验不完整。'),
+      });
       return { ...written, schemaVersion: 1, format: kind, unitCount: generated.unitCount,
         fidelity: 'content_only', warnings: generated.warnings || [], ...(source ? { sourcePath: source.path, sourceSha256: source.sha256 } : {}) };
     },
@@ -231,4 +307,4 @@ function createOfficeService({ workspaceRoot, workspace, workspaceService, conta
     },
   };
 }
-module.exports = { createOfficeService, officeAvailable };
+module.exports = { createOfficeService, officeAvailable, publishOfficeCopy };

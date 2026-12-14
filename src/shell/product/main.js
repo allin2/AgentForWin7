@@ -1191,6 +1191,18 @@ const a9Workspaces = createA9WorkspaceRegistry({
   onActivate: workspacePath => { if (activeWorkspaceStore) activeWorkspaceStore.save(workspacePath); },
   normalizeConversationTitle: (value) => getA9AgentRuntimeModule().normalizeConversationTitle(value),
   openPersistence: () => getA9AgentRuntimeModule().openA9RuntimePersistence(workspaceRuntimeOptions()),
+  // ADR-0414：未选工作区时的全应用模型设置。与工作区 Runtime 读写同一数据根配置与 DPAPI 保险库；
+  // 不打开状态库、不创建工作区。审计只写入脱敏诊断日志（分类与是否记住密钥，不含地址、模型或秘密）。
+  createProviderHost: hostOptions => require('./a9-provider-settings').createA9ProviderSettingsHost({
+    ...hostOptions,
+    dataRoot: getA9DataRoot(),
+    safeStorage,
+    nativeImage,
+    onConfigured: ({ classification, keyRemembered }) => {
+      void diagnosticsLog.record('a9-provider-configured-global', { action: 'a9.provider.configure',
+        stage: String(classification || 'unknown'), reason: keyRemembered ? 'key_remembered' : 'key_not_remembered' });
+    },
+  }),
 });
 // F1：未选择工作区时的结构化哨兵（不创建 runtime，不落 userData）。
 const A9_WORKSPACE_REQUIRED_SENTINEL = Object.freeze({

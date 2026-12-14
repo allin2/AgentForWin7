@@ -214,7 +214,8 @@ export {
 } from './system-prompt';
 
 export { loadProjectInstructions, ProjectInstructionResult, ProjectInstructionStatus } from './a9-project-instructions';
-export { assembleWithinBudget, ContextBudgetStats } from './a9-context-budget';
+export { historyPrompt } from './a9-history';
+export { assembleWithinBudget, ContextBudgetStats, planHistory } from './a9-context-budget';
 export { buildEnvironmentFacts, EnvironmentFactsInput } from './a9-environment-facts';
 export { loadSkillCatalog, skillCatalogMessage, SkillCatalog } from './a9-skills';
 
@@ -314,3 +315,5 @@ export {
 } from './a9-agent-loop';
 
 export type { A9ShellOutput } from './a9-agent-loop';
+
+export { evidenceKind, type EvidenceKind } from './a9-verification-evidence';

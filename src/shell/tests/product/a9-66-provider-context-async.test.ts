@@ -265,3 +265,54 @@ describe('A9-66 F-007 bounded reads, event-loop interleaving, cancellation', () 
     await expect(store.scanConversationFactsAsync(record.sessionId, { providerContextGeneration: 0, batchRows: 0 })).rejects.toBeTruthy();
   });
 });
+
+it.each([19, 20, 21, 25])('limits recovery to the last 20 complete sources across %i equal-time rounds', async count => {
+  const store = open();
+  const session = store.ensureActiveConversation(path.join(root!, 'equal'), 'legacy', 'eq').sessionId;
+  for (let i = 0; i < count; i++) {
+    const turnId = 'rev-' + (count - i);
+    store.upsertTask(turnId, session, 'completed');
+    store.upsertTurn(turnId, turnId, session, 'completed');
+    store.saveCheckpoint({ sessionId: session, turnId, payload: { requestPrompt: 'q' + i, finalMessage: 'a'.repeat(32_001) } });
+  }
+  turnTimes(store, () => '2026-12-10');
+  const summary = await store.scanConversationFactsAsync(session, { providerContextGeneration: 0, batchRows: 1 });
+  const context = buildPersistedTextContextFromSummary(summary);
+  expect(context).toEqual(buildPersistedTextContext(store.listConversationFacts(session)));
+  expect(context.stats).toMatchObject({ includedRounds: 0, omittedRounds: count, visibleRounds: count });
+  expect(summary.recent.length).toBe(Math.min(count, 20));
+  expect(JSON.parse(context.messages[0].content.split('\n')[1])).toEqual(
+    Array.from({ length: count }, (_, i) => [i + 1, 0, 'q' + i]).slice(-20));
+});
+
+it.each([31_999, 32_000, 32_001])('plans the complete restored projection at %i characters', size => {
+  const facts = [{ requestPrompt: '问', finalMessage: '答'.repeat(size - 1) }];
+  const context = buildPersistedTextContext(facts);
+  if (size <= 32_000) {
+    expect(context.stats).toMatchObject({ includedChars: size, includedRounds: 1, omittedRounds: 0 });
+    expect(context.messages.map((m: any) => m.content)).toEqual(['问', facts[0].finalMessage]);
+  } else {
+    expect(context.stats).toMatchObject({ includedRounds: 0, omittedRounds: 1 });
+    expect(JSON.parse(context.messages[0].content.split('\n')[1])).toEqual([[1, 0, '问']]);
+  }
+});
+
+it('pages legacy steering without promoting drafts or splitting duplicate notes', async () => {
+  const store = open();
+  const sid = store.ensureActiveConversation(path.join(root!, 'legacy'), 'l', 'notes').sessionId;
+  store.upsertTask('one', sid, 'completed');
+  store.upsertTurn('t', 'one', sid, 'completed');
+  store.saveCheckpoint({ sessionId: sid, turnId: 't', payload: { requestPrompt: '目标', finalMessage: '答复' } });
+  const applied = ['只读', '只读', '保留源格式'];
+  for (const content of applied) {
+    store.db.prepare("INSERT INTO a9_events(session_id, turn_id, kind, event_type, payload_json, created_at) VALUES (?, 't','tool','turn_steering_applied',?,'now')")
+      .run(sid, JSON.stringify({ data: { schemaVersion: 1, content } }));
+  }
+  store.recordToolEvent(sid, 't', 'turn_steering_pending', { data: { content: 'pending' } });
+  const oracle = buildPersistedTextContext(store.listConversationFacts(sid));
+  statementLog.length = 0;
+  const summary = await store.scanConversationFactsAsync(sid, { providerContextGeneration: 0, batchRows: 1 });
+  expect(Math.max(...statementLog.map(entry => entry.rows))).toBe(1);
+  expect(summary.recent[0].appliedSteering).toEqual(applied);
+  expect(buildPersistedTextContextFromSummary(summary)).toEqual(oracle);
+});

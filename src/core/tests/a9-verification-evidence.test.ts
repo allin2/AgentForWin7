@@ -1,6 +1,6 @@
 import {
   A9AgentLoop, A9ExternalChangePort, A9ModelPort, A9RunnerPort, A9WorkspacePort,
-  PermissionMode,
+  PermissionMode, evidenceKind,
 } from '../src';
 import {
   classifyShellCommandForVerification, DIRECT_VERIFICATION_COMMANDS, NEUTRAL_COMMANDS,
@@ -210,4 +210,123 @@ describe('A9-26 verification hypotheses before repair', () => {
     expect(result.verification).toBe('unverified');
     expect(result.verificationEvidence).toBeUndefined();
   });
+});
+
+describe('evidenceKind (independent of legacy verification eligibility)', () => {
+  const cases = {
+    test: [
+      'jest --testNamePattern "case #1 && #2"', "pytest -k 'abc#def'", 'echo "#" && npm test',
+      'go test -v ./...', 'go test -run TestList', 'jest --runInBand', 'tsc --noEmit && jest',
+      'jest', 'vitest run', 'pytest', 'mocha', 'go test ./...', 'cargo test', 'npm test', 'npm run test',
+      'npm run test:unit:ci', 'pnpm test', 'yarn run test', 'npx jest', 'dotnet test', 'python -m pytest', 'node --test',
+      '"C:\\Program Files\\Node\\npm.CMD" RUN "TEST:unit"', 'cd "space && dir" && npm test && echo ok',
+      'mvn test', 'make test', 'node gen.js && jest --testNamePattern "a ; b"', 'npm run build && npm test',
+    ],
+    build: ['tsc', 'tsc --noEmit false', 'npm run build', 'npm run compile', 'vite build', 'npx vite build',
+      'cargo build', 'dotnet build', 'go build', 'MSBuild.exe', 'gradle build', 'mvn compile', 'npm test && npm run build'],
+    lint_or_check: ['eslint .', 'tsc --noEmit', 'npx tsc --NOEMIT', 'npm run lint', 'npm run typecheck',
+      'npm run docs:check', 'npm run verify:tools', 'cargo check', 'go vet', 'npm run test && npm run lint'],
+    generic_script: ['npm run foo', 'npm run custom', 'node gen.js', 'python script.py', 'py test.py',
+      'node "jest.js"', 'npm run pretest', 'npm run build-fake', 'npm run verifyLater', 'npm run "test && fake"',
+      'npm run custom -- test', 'node gen.js --test', 'npm test && node gen.js', 'npm run test:'],
+    none: [
+      'echo safe # && npm test', '# npm test', 'echo safe # skipped && tsc', 'npm test # && echo skipped',
+      'echo safe ^&& npm test', 'echo $(echo skipped) && npm test',
+      'go test -list .', 'go test -list=TestFoo', 'go test --list .', 'go test ./... --list=.',
+      'go test -test.list=.', 'go test --test.list .', 'go test "-list=Test.*"',
+      'jest --clearCache', 'jest --clearCache=true', 'npx JEST --CLEARCACHE=true', 'jest --clear-cache',
+      'npm test -- --clearCache=true', 'npm test -- --listTests=true', 'npm test -- --fixtures',
+      'tsc -?', 'tsc -h', 'tsc -v', 'tsc --all', 'npx tsc -?',
+      'tsc -? --pretty', 'tsc --all=true', 'tsc -h=true', 'npx tsc -v=true',
+      'jest --listTests=true', 'npx JEST --LIST-TESTS=true', 'jest "--listTests=true"',
+      'pytest --setup-only', 'pytest --setup-only=true', 'python -m pytest --collect-only=true',
+      'pytest --co', 'pytest --setup-plan', 'pytest --collectonly', 'npm test -- --dry-run=true',
+      'tsc --init', 'tsc --init=true', 'npx tsc --showConfig', 'tsc --showConfig=true',
+      'tsc --version', 'tsc --version=true', 'tsc --help', 'tsc --help=all', 'tsc --listFilesOnly',
+      'tsc -v --pretty', 'tsc --build --dry', 'npm run build && jest --listTests=true',
+      '', 'git status', 'npm install', 'echo "npm test"', 'echo test', 'fake-jest', 'pytest.py',
+      'npx jest-fake', 'npx @other/jest', 'vitest list', 'npm test --if-present', 'tsc --showConfig', 'tsc --version', 'npm run', 'jest --help', 'npm test ; echo ok', 'npm test || true',
+      'npm test | cat', 'npm test && rm x', 'npm test &&', 'npm run "test"-fake', 'npm run "test',
+      'npm test\nnode gen.js', 'npm run "not test" ; npm test', 'npm test > log', 'jest --listTests'],
+  };
+  for (const [kind, commands] of Object.entries(cases)) {
+    it.each(commands)(kind + ' for %s', command => expect(evidenceKind(command)).toBe(kind));
+  }
+});
+
+describe('evidenceKind auxiliary modes', () => {
+  const javascriptTestOptions = [
+    '--listTests', '--showConfig', '--clearCache', '--init', '--collect-only', '--dry-run',
+    '--help', '-h', '--version', '-v',
+  ];
+  const optionsByCommand = {
+    'go test': ['c', 'list', 'h', 'help', 'n'].flatMap(flag =>
+      ['-', '--', '-test.', '--test.'].map(prefix => prefix + flag)),
+    pytest: [
+      '--fixtures', '--fixtures-per-test', '--markers', '--co', '--collect-only', '--setup-only',
+      '--setup-plan', '--trace-config', '--version', '--help', '-h', '-V',
+    ],
+    jest: javascriptTestOptions,
+    vitest: javascriptTestOptions,
+    mocha: ['--list-interfaces', '--list-reporters', '--dry-run', '--help', '-h', '--version', '-V'],
+    'cargo test': ['--no-run', '--list', '--help', '-h', '--version', '-V'],
+    tsc: ['-?', '-h', '-v', '--help', '--version', '--init', '--showConfig', '--all', '--listFilesOnly'],
+    eslint: ['--print-config', '--init', '--help', '-h', '--version', '-v'],
+  };
+
+  it.each([
+    ...Object.entries(optionsByCommand).flatMap(([command, options]) => options.flatMap(option =>
+      [`${command} ${option}`, `${command} ${option}=true`])),
+    'vitest list', 'npx vitest list', 'vitest list --filesOnly',
+    'npx jest --version -c config.json', 'npx vitest -v=true', 'npx mocha --list-reporters',
+    'npx tsc --listFilesOnly', 'npx eslint -v=1',
+    'py.test --fixtures-per-test', 'python -m pytest --fixtures', 'python3 -m pytest -V',
+    'py -m pytest --trace-config=true',
+    'go test ./pkg -test.n=true', 'go build -n ./...', 'go vet -n ./...',
+    'cargo test -p pkg -- --list', 'npm test && pytest --markers',
+  ])('returns none for %s', command => expect(evidenceKind(command)).toBe('none'));
+
+  it.each([
+    'go test -v ./...', 'go test -test.v=true ./...', 'pytest -v', 'py.test -v tests',
+    'python -m pytest -v tests', 'cargo test -v', 'mocha --reporter spec',
+    'jest --runTestsByPath sample.test.js', 'vitest run --coverage',
+  ])('keeps test evidence for %s', command => expect(evidenceKind(command)).toBe('test'));
+});
+
+describe('evidenceKind Make and package manager options', () => {
+  const make = ['make', 'gmake', 'mingw32-make'];
+  const makeOptions = [
+    '-n', '--just-print', '--dry-run', '--recon', '-q', '--question', '-v', '--version',
+    '-h', '--help', '-sn', '-nq', '-np', '-pq', '-t', '--touch',
+  ];
+  const managers = ['npm', 'pnpm', 'yarn'];
+  const managerOptions = ['-v', '--version', '-h', '--help', '--dry-run', '-vs', '-sh', '-rhv'];
+  const forwardedAuxiliaryOptions = [
+    '--clearCache', '--listTests', '--fixtures', '--fixtures-per-test', '--markers', '--co',
+    '--collect-only', '--setup-only', '--setup-plan', '--showConfig', '--dry-run', '--help',
+    '--version', '--list', '--no-run', '--list-reporters', '--list-interfaces',
+  ];
+
+  it.each([
+    ...make.flatMap(command => makeOptions.flatMap(flag => [`${command} test ${flag}`, `${command} test ${flag}=true`])),
+    ...managers.flatMap(command => [
+      ...managerOptions.flatMap(flag => [`${command} test ${flag}`, `${command} run build ${flag}=true`]),
+      `${command} --version test`, `${command} help test`,
+      `${command} test -- --version`, `${command} test -- --help`, `${command} test -- --dry-run`, `${command} test -- -vs`,
+    ]),
+    ...forwardedAuxiliaryOptions.flatMap(flag => [`npm run test -- ${flag}`, `npm run test -- ${flag}=true`]),
+    'pnpm test -- --listTests', 'yarn test -- --fixtures',
+    'make -sn test', 'make test -p -q', 'make test --print-data-base --just-print', 'make build -n',
+    '"C:\\Tools for Windows\\mingw32-make.EXE" test -sn', 'npm test -v --silent',
+    'npm test --versions', 'npm test --usage', 'npm test -version', 'npm test -?', 'npm test --help -- --verbose',
+    'npm test && make test --recon',
+  ])('returns none for %s', command => expect(evidenceKind(command)).toBe('none'));
+
+  it.each([
+    ...make.flatMap(command => [`${command} test`, `${command} test -p`, `${command} test -- -n`]),
+    ...managers.flatMap(command => ['--runInBand', '--watchAll=false', '-t foo'].map(flag =>
+      `${command} test -- ${flag}`)),
+    'make test -sfMakefile-with-version', 'make test -N foo', 'npm test --silent',
+    'npm test -verbose', 'npm run test', 'pnpm test', 'yarn test help',
+  ])('keeps test evidence for %s', command => expect(evidenceKind(command)).toBe('test'));
 });

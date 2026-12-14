@@ -14,6 +14,7 @@ import type { SseParseOutcome, SseStreamEvent } from '../../src/provider/sse-par
 const {
   SseParser,
   ToolCallAccumulator,
+  LeadingThinkBlockFilter,
   OpenAICompatibleProvider,
   FinishReason,
   ErrorCode,
@@ -123,6 +124,7 @@ type ToolDelta = NonNullable<SseStreamEvent['toolCallDeltas']>[number];
 
 interface SpecSlot {
   id: string;
+  realId?: string;
   name: string;
   arguments: string;
   nameBytes: number;
@@ -139,10 +141,14 @@ function runToolCallReferenceModel(
   slots: Array<{ id: string; name: string; arguments: string; truncated?: boolean }>;
   slotsOverflowed: boolean;
   overflowDroppedBytes: number;
+  /** ADR-0418：最后一个增量与已绑定 id 冲突；slots 为冲突前状态。 */
+  idConflict?: true;
 } {
   const slots = new Map<number, SpecSlot>();
+  const slotById = new Map<string, number>();
   let slotsOverflowed = false;
   let overflowDroppedBytes = 0;
+  let idConflict = false;
   for (const delta of deltas) {
     if (!Number.isInteger(delta.index) || delta.index < 0 || delta.index >= maxSlots) {
       slotsOverflowed = true;
@@ -159,7 +165,16 @@ function runToolCallReferenceModel(
       nameBytes: 0,
       argsBytes: 0,
     };
-    if (delta.id) existing.id = delta.id;
+    if (delta.id) {
+      const bound = slotById.get(delta.id);
+      if ((existing.realId !== undefined && existing.realId !== delta.id) || (bound !== undefined && bound !== normalizedIdx)) {
+        idConflict = true;
+        break;
+      }
+      existing.realId = delta.id;
+      existing.id = delta.id;
+      slotById.set(delta.id, normalizedIdx);
+    }
     if (delta.functionName) {
       const incoming = Buffer.byteLength(delta.functionName, 'utf8');
       if (existing.truncated || existing.nameBytes + incoming > maxNameBytes) {
@@ -193,6 +208,7 @@ function runToolCallReferenceModel(
       })),
     slotsOverflowed,
     overflowDroppedBytes,
+    ...(idConflict ? { idConflict: true as const } : {}),
   };
 }
 
@@ -359,6 +375,15 @@ describe('SSE & ToolCallAccumulator property-based invariants (dist)', () => {
 
         for (let i = 0; i < deltas.length; i += 1) {
           const delta = deltas[i];
+          const stepSpec = runToolCallReferenceModel(deltas.slice(0, i + 1), MAX_ARGS, MAX_NAME, MAX_SLOTS);
+          if (stepSpec.idConflict) {
+            // ADR-0418：同槽换 id 或 id 跨槽改绑显式失败，抛出前不修改任何状态。
+            expect(() => acc.apply(delta)).toThrow(/A9_GW_TOOL_CALL_ID_CONFLICT/);
+            expect(acc.toArray()).toEqual(stepSpec.slots);
+            expect(acc.slotsOverflowed).toBe(stepSpec.slotsOverflowed);
+            expect(acc.overflowDroppedBytes).toBe(stepSpec.overflowDroppedBytes);
+            break;
+          }
           acc.apply(delta);
           if (Number.isInteger(delta.index) && delta.index >= 0 && delta.index < MAX_SLOTS) {
             seenSlots.add(delta.index === 0 ? 0 : delta.index);
@@ -382,10 +407,49 @@ describe('SSE & ToolCallAccumulator property-based invariants (dist)', () => {
               prevTruncated.set(slotIdx, { name: slot.name, args: slot.arguments });
             }
           }
-          const stepSpec = runToolCallReferenceModel(deltas.slice(0, i + 1), MAX_ARGS, MAX_NAME, MAX_SLOTS);
           expect(current).toEqual(stepSpec.slots);
           expect(acc.slotsOverflowed).toBe(stepSpec.slotsOverflowed);
           expect(acc.overflowDroppedBytes).toBe(stepSpec.overflowDroppedBytes);
+        }
+      },
+    });
+  });
+
+  it('SSE-I8: LeadingThinkBlockFilter output and protocol errors are invariant under arbitrary UTF-16 splits', () => {
+    const PIECES = ['<think>', '</think>', '<thi', 'nk>', '</th', 'ink>', '<', '/', '>', ' ', '\n', '\t', '\u3000', '\u00A0', '\uFEFF',
+      'a', '中', '😀', 'think'];
+    const runFilter = (text: string, sizes: readonly number[]): { visible: string; error?: string; hidden: boolean } => {
+      const filter = new LeadingThinkBlockFilter();
+      let visible = '';
+      let offset = 0;
+      try {
+        for (const size of [...sizes, text.length]) {
+          visible += filter.push(text.slice(offset, offset + size));
+          offset = Math.min(text.length, offset + size);
+        }
+        visible += filter.finish();
+        return { visible, hidden: filter.sawHiddenBlock };
+      } catch (err: any) {
+        return { visible: '', error: err.message, hidden: filter.sawHiddenBlock };
+      }
+    };
+    forAll<{ text: string; sizes: number[] }>({
+      name: 'SSE-I8 think prefix split invariance',
+      seed: 0x55e10008,
+      iterations: 400,
+      generate: (rng) => {
+        const lead = rng.bool(0.6) ? rng.pick(['', ' ', '\n', '  \n', '\u3000', '\uFEFF', '\u00A0 ']) + rng.pick(['<think>', '<think>\n', '']) : '';
+        const text = lead + rng.string(PIECES, 0, 18);
+        return { text, sizes: rng.partition(text.length, Math.min(text.length, 12), true) };
+      },
+      shrink: ({ text, sizes }) => shrinkChunkSizes(sizes).map((next) => ({ text, sizes: next })),
+      predicate: ({ text, sizes }) => {
+        const whole = runFilter(text, [text.length]);
+        expect(runFilter(text, sizes)).toEqual(whole);
+        if (!whole.error) {
+          // 未启用隐藏区时逐字节原样输出；启用后可见部分是原文的后缀且不含开头标签。
+          if (!whole.hidden) expect(whole.visible).toBe(text);
+          else expect(text.endsWith(whole.visible)).toBe(true);
         }
       },
     });

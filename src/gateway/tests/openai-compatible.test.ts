@@ -166,6 +166,20 @@ describe('A9-04: OpenAICompatibleProvider', () => {
               'Cache-Control': 'no-cache',
               'Connection': 'keep-alive',
             });
+            if (parsed.model.startsWith('reasoning-probe-')) {
+              const field = parsed.model.endsWith('-content') ? 'reasoning_content' : 'reasoning';
+              // The fixture meters reasoning chunks against the requested budget.
+              const tokensBeforeTool = parsed.model === 'reasoning-probe-length' ? 2048 : 192;
+              const reasoningTokens = Math.min(tokensBeforeTool, parsed.max_tokens);
+              for (let tokens = 0; tokens < reasoningTokens; tokens += 32) {
+                const delta = { [field]: ' reasoning'.repeat(Math.min(32, reasoningTokens - tokens)) };
+                res.write(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: null }] })}\n\n`);
+              }
+              if (parsed.max_tokens <= tokensBeforeTool) {
+                res.end('data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n');
+                return;
+              }
+            }
             res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'probe_test_echo', arguments: '{"message":' } }] }, finish_reason: null }] })}\n\n`);
             res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '"probe_ok"}' } }] }, finish_reason: 'tool_calls' }] })}\n\n`);
             res.write('data: [DONE]\n\n');
@@ -277,6 +291,21 @@ describe('A9-04: OpenAICompatibleProvider', () => {
     expect(probeRes.ok).toBe(true);
     expect(probeRes.hasToolCalling).toBe(true);
     expect(probeRes.hasStreaming).toBe(true);
+    expect(requestBodies[requestBodies.length - 1].max_tokens).toBe(1024);
+  });
+
+  it.each(['reasoning-probe-delta', 'reasoning-probe-content'])('verifies tool calling after long reasoning from %s', async (model) => {
+    const provider = new OpenAICompatibleProvider({ baseUrl, model });
+
+    await expect(provider.probeCapability()).resolves.toMatchObject({ ok: true, hasToolCalling: true, hasStreaming: true });
+  });
+
+  it('reports when max_tokens truncates the probe before the required tool call', async () => {
+    const provider = new OpenAICompatibleProvider({ baseUrl, model: 'reasoning-probe-length' });
+
+    const result = await provider.probeCapability();
+    expect(result).toMatchObject({ ok: true, hasToolCalling: false });
+    expect(result.notes).toMatch(/truncated by max_tokens before the required tool call/i);
   });
 
   it('fails fast without infinite retry on 401 unauthorized', async () => {

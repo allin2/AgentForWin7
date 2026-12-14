@@ -33,9 +33,17 @@ function textFragments(text, kind) {
   return fragments;
 }
 
+function docxFragment(unit) {
+  return {
+    location: { kind: unit.type === 'table_row' ? 'table_row' : 'paragraph', block: unit.index + 1 },
+    cleanText: unit.text ?? unit.cells.join('\t'),
+    tables: unit.cells ? [unit.cells] : [],
+  };
+}
+
 const DocumentParserAdapter = Object.freeze({
   schemaVersion: 1,
-  parse(snapshot) {
+  parse(snapshot, options = {}) {
     const format = documentFormat(snapshot.path);
     if (format === 'xls') fail('A9_DOCUMENT_XLS_UNAVAILABLE');
     const bytes = format === 'pdf' ? null : Buffer.from(snapshot.buffer);
@@ -43,14 +51,10 @@ const DocumentParserAdapter = Object.freeze({
     if (format === 'pdf') {
       fragments = require('./a9-office-pdf').pdfFragments(snapshot.pdfOutput);
     } else if (format === 'docx' || format === 'xlsx') {
-      const extracted = require('./office-lite-engine').extractOfficeUnits(bytes, format);
+      const extracted = require('./office-lite-engine').extractOfficeUnits(bytes, format, options);
       warnings = extracted.warnings;
       if (format === 'docx') {
-        fragments = extracted.units.map(unit => ({
-          location: { kind: unit.type === 'table_row' ? 'table_row' : 'paragraph', block: unit.index + 1 },
-          cleanText: unit.text ?? unit.cells.join('\t'),
-          tables: unit.cells ? [unit.cells] : [],
-        })).filter(fragment => fragment.cleanText.trim().length > 0);
+        fragments = extracted.units.map(docxFragment).filter(fragment => fragment.cleanText.trim().length > 0);
       } else {
         const rows = new Map();
         for (const unit of extracted.units) {
@@ -79,6 +83,28 @@ const DocumentParserAdapter = Object.freeze({
       fragments: fragments.map(fragment => ({ fileSha256: snapshot.sha256, ...fragment })), warnings };
   },
 });
+
+/**
+ * A9-81 knowledge parse. Fragments keep the document_extract shape; DOCX also returns the
+ * nearest heading breadcrumb per fragment, resolving localized heading styles (opt-in engine flag).
+ */
+function parseKnowledgeDocument(snapshot) {
+  if (documentFormat(snapshot.path) !== 'docx') return DocumentParserAdapter.parse(snapshot, { numericLiterals: true });
+  const extracted = require('./office-lite-engine').extractOfficeUnits(Buffer.from(snapshot.buffer), 'docx', { headingStyles: true });
+  const fragments = [], headingPaths = [], stack = [];
+  for (const unit of extracted.units) {
+    if (unit.type === 'heading') {
+      stack.length = unit.level - 1;
+      stack[unit.level - 1] = unit.text.replace(/\s+/g, ' ').trim();
+    }
+    const fragment = docxFragment(unit);
+    if (!fragment.cleanText.trim()) continue;
+    if (fragments.length >= 10_000 || fragment.cleanText.length > 8192) fail('A9_DOCUMENT_FRAGMENT_LIMIT');
+    fragments.push({ fileSha256: snapshot.sha256, ...fragment });
+    headingPaths.push(stack.filter(Boolean));
+  }
+  return { schemaVersion: 1, format: 'docx', path: snapshot.path, fileSha256: snapshot.sha256, fragments, headingPaths, warnings: extracted.warnings };
+}
 
 function wrapData(value) {
   const json = JSON.stringify(value).replace(/[<>&]/g, char => '\\u00' + char.charCodeAt(0).toString(16));
@@ -143,6 +169,7 @@ function compareDocuments(left, right) {
 
 function processDocumentRequest(input) {
   if (input.action === 'parse_index') return DocumentParserAdapter.parse(input.snapshots[0]);
+  if (input.action === 'knowledge_parse') return parseKnowledgeDocument(input.snapshots[0]);
   if (input.action === 'extract') {
     const { fragments, ...source } = DocumentParserAdapter.parse(input.snapshots[0]);
     return { ...source, ...pageData(fragments, input.start, input.limit) };
@@ -156,4 +183,4 @@ function processDocumentRequest(input) {
   return { schemaVersion: 1, leftSource, rightSource, ...pageData(compareDocuments(before, after), input.start, input.limit) };
 }
 
-module.exports = { DocumentParserAdapter, documentFormat, pageData, processDocumentRequest, wrapData };
+module.exports = { DocumentParserAdapter, documentFormat, pageData, parseKnowledgeDocument, processDocumentRequest, wrapData };

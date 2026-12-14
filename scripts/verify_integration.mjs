@@ -67,6 +67,7 @@ const started = Date.now();
 const timings = [];
 const testedModules = [];
 const notPerformed = [];
+const excludedChecks = [];
 // Daily set omits checks that ordinary product changes cannot affect; npm test and --test-file runs keep them.
 const dailyExcluded = {
   // 6000 real files for baseline scan yield; run when scanning, sharding or external-change collection changes.
@@ -153,9 +154,15 @@ for (const phase of quick ? ['build'] : ['build', 'test']) {
           testArgs.push('--testNamePattern', `^(?!.*(?:${escaped.join('|')}))`);
         }
         if (paths.length || slowNames.length) {
+          for (const check of [...paths, ...slowNames]) excludedChecks.push({
+            module: moduleName, check, status: 'NOT_PERFORMED', reason: 'DAILY_SLOW',
+          });
           console.log(`[verify] NOT_PERFORMED daily slow checks (${moduleName}): ${[...paths, ...slowNames].join(', ')}`);
         }
         if (platformNames.length) {
+          for (const check of platformNames) excludedChecks.push({
+            module: moduleName, check, status: 'NOT_PERFORMED', reason: 'CASE_SENSITIVE_FILESYSTEM',
+          });
           console.log(`[verify] NOT_PERFORMED case-insensitive filesystem checks (${moduleName}): ${platformNames.join(', ')}`);
         }
       }
@@ -183,7 +190,7 @@ for (const phase of quick ? ['build'] : ['build', 'test']) {
         shell: false,
         env: launch.env,
       });
-      timings.push({ module: moduleName, command: phase === 'test' && runtime ? label : args.join(' '),
+      timings.push({ phase, module: moduleName, command: phase === 'test' && runtime ? label : args.join(' '),
         elapsed_ms: Date.now() - commandStarted, status: result.status });
       if (result.error || result.signal) {
         reportFailure(moduleName, result.error?.message || `signal ${result.signal}`);
@@ -199,7 +206,7 @@ for (const phase of quick ? ['build'] : ['build', 'test']) {
 }
 
 console.log(`[verify-timing] ${JSON.stringify({
-  environment: { platform: process.platform, node: process.version }, selected, build_modules: modules, elapsed_ms: Date.now() - started, timings,
+  environment: { platform: process.platform, node: process.version }, selected, build_modules: modules, elapsed_ms: Date.now() - started, timings, excluded_checks: excludedChecks,
   ...(electronMode ? { test_runtime: runtime?.versions ?? null, passed_test_modules: testedModules, not_performed: notPerformed } : {}),
 })}`);
 if (failures > 0) {

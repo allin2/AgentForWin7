@@ -45,6 +45,10 @@ describe('A9-08 checkpoint identity, drift and restart hardening', () => {
     });
     jest.spyOn(mutableFs, 'renameSync').mockImplementation((from, to) => {
       if (path.basename(String(to)) === path.basename(target)) operations.push('rename:target');
+      if (path.basename(String(to)) === turnId + '.json') {
+        const record = JSON.parse(fs.readFileSync(from, 'utf8')).changes[path.basename(target)];
+        if (record.newHash) operations.push(record.publicationPending ? 'rename:pending' : 'rename:confirmed');
+      }
       rename(from, to);
     });
 
@@ -52,7 +56,7 @@ describe('A9-08 checkpoint identity, drift and restart hardening', () => {
 
     expect(operations).toEqual([
       'fsync:snapshot', 'fsync:manifest', 'fsync:target', 'rename:target',
-      'fsync:snapshot', 'fsync:manifest',
+      'fsync:snapshot', 'fsync:manifest', 'rename:pending', 'fsync:manifest', 'rename:confirmed',
     ]);
     expect(fs.readFileSync(target, 'utf8')).toBe('after');
   });

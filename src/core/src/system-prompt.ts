@@ -1,13 +1,13 @@
 /**
  * @module system-prompt
- * @description A9 System Prompt V3 契约与构建器
+ * @description A9 System Prompt V4 契约与构建器
  * @remarks ADR-0089 / PRD §7 A9-GW01 / PRD §8 A9-A01
  */
 
 import * as crypto from 'crypto';
 import { PermissionMode } from './types';
 
-export const A9_SYSTEM_PROMPT_VERSION = 'a9-system-prompt-v3';
+export const A9_SYSTEM_PROMPT_VERSION = 'a9-system-prompt-v4';
 
 export interface SystemPromptOptions {
   mode?: PermissionMode;
@@ -29,7 +29,7 @@ export interface SystemPromptContract {
 }
 
 /**
- * 构建符合 A9 契约的 System Prompt V3
+ * 构建符合 A9 契约的 System Prompt V4
  */
 export function buildA9SystemPrompt(options: SystemPromptOptions = {}): SystemPromptContract {
   const mode = options.mode || PermissionMode.FULL_ACCESS;
@@ -41,13 +41,14 @@ export function buildA9SystemPrompt(options: SystemPromptOptions = {}): SystemPr
         'Permission Mode: FULL ACCESS.',
         '- You are authorized to directly read, search, create, edit, copy, move, and delete files in this workspace.',
         '- You may execute project build, test, and package management commands using the `shell` tool.',
-        '- High-impact operations (git push, destructive reset/clean, package publishing, permanent deletion) require explicit user confirmation.',
+        '- Local permanent deletion, destructive local Git operations and Python scripts may be auto-approved only when enabled by the user. Each approval is audited.',
+        '- Direct external writes (including git push and publishing), system changes, bulk Office writes and commands the policy cannot fully analyze still require explicit user confirmation.',
       ]
     : mode === PermissionMode.REVIEW
       ? [
           'Permission Mode: REVIEW.',
           '- You may inspect the workspace and propose file changes for user review.',
-          '- File writes and executions will be staged or require explicit approval before applying to the target workspace.',
+          '- File changes can only be staged with a configured review backend. Without it, writes are refused. Never assume Full Access or claim changes were applied.',
         ]
       : [
           'Permission Mode: READ ONLY.',

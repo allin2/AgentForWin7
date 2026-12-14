@@ -88,6 +88,16 @@ function safeJsonExtract(column: string, path: string): string {
   return `(CASE WHEN json_valid(${column}) THEN json_extract(${column}, '${path}') END)`;
 }
 
+// Before hasModelAnswer, the checkpoint stored UI text even for an empty
+// response or a whole-response cutoff. Only project the affected turn IDs.
+// outputTruncated alone also covers a skipped argument followed by a real answer.
+// Compare the JSON string itself: SQLite 3.43 json_extract stops at an embedded NUL.
+const LEGACY_NO_ANSWER_AUDIT = `CASE event_type
+  WHEN 'turn_completed' THEN CASE WHEN json_valid(payload_json) THEN (payload_json -> '$.data.finalMessage') = '""' END
+  WHEN 'model_note' THEN ${safeJsonExtract('payload_json', '$.data.truncated')} = 1
+    AND ${safeJsonExtract('payload_json', '$.data.reason')} IN ('response_content_limit', 'tool_call_limit')
+  END`;
+
 const UNRESOLVED_QUESTION_EVENT = `e.event_type = 'question_pending'
   AND NOT EXISTS (SELECT 1 FROM a9_events r WHERE r.session_id = e.session_id
     AND r.event_type = 'question_resolved'
@@ -1201,8 +1211,14 @@ export class A9PersistenceManager {
   }
 
   getWorkspaceWorkdir(workspacePath: string): Record<string, unknown> | null {
-    for (const item of this.listConversations(workspacePath)) {
-      const workdir = this.getConversationMetadata(item.sessionId).workdir as any;
+    // The workspace directory also reads this for closed roots. Avoid projecting
+    // conversation activity, approvals and events just to identify a default root.
+    const rows = this.db.prepare(`SELECT session_id, metadata_json FROM a9_sessions WHERE workspace_path = ?
+      ORDER BY CASE WHEN state = 'active' THEN 0 ELSE 1 END, last_activated_at DESC, updated_at DESC`)
+      .all(workspacePath) as Array<{ session_id: string; metadata_json: string | null }>;
+    for (const row of rows) {
+      const metadata = typeof row.metadata_json === 'string' ? row.metadata_json : '{}';
+      const workdir = safeParse(metadata, { buffer: this.diagnosticBuffer, table: 'a9_sessions', rowId: row.session_id }).workdir as any;
       if (workdir?.version === 1 && workdir.origin === 'auto') return workdir;
     }
     return null;
@@ -2020,7 +2036,7 @@ export class A9PersistenceManager {
       appliedSteeringChars: steeringChars(steeringEntries),
     } : {};
     const recoveryRevision = crypto.createHash('sha256').update(JSON.stringify({ workspacePath, sessionId, task, turn, rows, checkpoint, ...steering }), 'utf8').digest('hex');
-    return { conversationId: sessionId, taskId, interruptedTurnId: turn.turn_id, recoveryRevision, originalGoal: initialGoal, ...steering,
+    const recovery: A9TaskRecovery = { conversationId: sessionId, taskId, interruptedTurnId: turn.turn_id, recoveryRevision, originalGoal: initialGoal, ...steering,
       confirmedSteps: confirmedSteps.slice(-12), changedPaths: [...new Set(changes)].slice(-12),
       verification: checkpointPayload.verification === 'verified' ? 'historical_verified' : 'not_verified', unknownResults,
       ...(answeredQuestionPayload && typeof answerPayload?.answer === 'string'
@@ -2031,6 +2047,12 @@ export class A9PersistenceManager {
           answer: answerPayload.answer,
         } }
         : {}) };
+    // The bounded recovery card is not an original quotation. This field is
+    // host-only and must not be serialized with the card or the model prompt.
+    Object.defineProperty(recovery, 'historyRequest', {
+      value: typeof requestPayload.userText === 'string' ? requestPayload.userText : requestPayload.requestPrompt,
+    });
+    return recovery;
   }
 
   listTaskRecoveries(workspacePath: string, sessionId: string): A9TaskRecovery[] {
@@ -2229,6 +2251,59 @@ export class A9PersistenceManager {
     return texts.length ? { appliedSteering: texts } : {};
   }
 
+  /** Check attempts that cannot be seen by reading checkpoints alone. A
+   * continuation checkpoint carries the cumulative steering list. Its parent
+   * must be the preceding attempt of this task, even when timestamps tie.
+   * Only metadata survives a page. No recovery prompt becomes a new goal. */
+  private *checkHistoryChains(sessionId: string, facts: Map<string, any>,
+    audited: Map<string, number>, batch: number): Generator<void> {
+    const turns = this.db.prepare(`
+      SELECT rowid AS seq, turn_id, task_id, created_at,
+        COALESCE(${safeJsonExtract('outcome_json', '$.interruptedTurnId')},
+          ${safeJsonExtract('outcome_json', '$.continuation.interruptedTurnId')}) AS parent,
+        COALESCE(json_array_length(${safeJsonExtract('outcome_json', '$.appliedSteering.entries')}),
+          json_array_length(${safeJsonExtract('outcome_json', '$.appliedSteering.texts')}), 0) AS notes
+      FROM a9_turns WHERE session_id = ? AND rowid > ? ORDER BY rowid LIMIT ?`);
+    const attempts = new Map<string, { id: string; broken: boolean; notes: number }>();
+    let cursor = 0;
+    for (;;) {
+      const rows = turns.all(sessionId, cursor, batch) as any[];
+      for (const row of rows) {
+        cursor = row.seq;
+        const prior = attempts.get(row.task_id);
+        const broken = Boolean(prior?.broken || (row.parent !== null && prior?.id !== row.parent));
+        const notes = (prior?.notes ?? 0) + Math.max(row.notes, audited.get(row.turn_id) ?? 0);
+        attempts.set(row.task_id, { id: row.turn_id, broken, notes });
+        if (!facts.has(row.task_id) && notes) {
+          facts.set(row.task_id, { taskId: row.task_id, turnId: row.turn_id, createdAt: row.created_at,
+            updatedAt: row.created_at, requestPrompt: '', finalMessage: '', outcome: 'interrupted', verification: 'not_applicable' });
+        }
+      }
+      if (rows.length < batch) break;
+      yield;
+    }
+    let count = 0;
+    for (const [id, attempt] of attempts) {
+      const fact = facts.get(id);
+      if (fact && (attempt.broken || (fact.turnId && attempt.id !== fact.turnId)
+          || attempt.notes > (fact.noteCount ?? fact.appliedSteering?.length ?? 0))) {
+        Object.defineProperty(fact, 'historyBarrier', { value: true });
+      }
+      if (++count % batch === 0) yield;
+    }
+  }
+
+  /** A finalMessage is also used by the UI for errors, waits and cancellation.
+   * Legacy text-only checkpoints may have no status at all. A blocked turn can
+   * have a real final model response after all attempted tools failed. */
+  static hasConversationAnswer(checkpoint: Record<string, unknown>, turnStatus?: string, noAnswerAudit = false): boolean {
+    const answered = (status: unknown) => status == null || status === 'completed'
+      || status === 'completed_with_warnings' || status === 'blocked';
+    const hasModelAnswer = checkpoint.hasModelAnswer ?? !noAnswerAudit;
+    return hasModelAnswer === true && answered(checkpoint.outcome) && answered(turnStatus)
+      && typeof checkpoint.finalMessage === 'string' && Boolean(checkpoint.finalMessage.trim());
+  }
+
   listConversationFacts(sessionId: string, limit?: number): Array<{
     taskId: string;
     turnId: string | null;
@@ -2254,25 +2329,38 @@ export class A9PersistenceManager {
       ORDER BY id DESC${cappedLimit ? ' LIMIT ?' : ''}
     `).all(...(cappedLimit ? [sessionId, cappedLimit] : [sessionId])) as any[];
     const checkpointRows = this.db.prepare(`
-      SELECT c.turn_id, c.created_at, c.payload_json, t.task_id, t.status, t.outcome_json AS turn_payload
+      SELECT c.rowid AS seq, c.turn_id, c.created_at, c.payload_json, t.task_id, t.status, t.outcome_json AS turn_payload
       FROM a9_checkpoints c
-      LEFT JOIN a9_turns t ON t.turn_id = c.turn_id
+      LEFT JOIN a9_turns t ON t.turn_id = c.turn_id AND t.session_id = c.session_id
       WHERE c.session_id = ?
-      ORDER BY c.created_at DESC, c.turn_id DESC${cappedLimit ? ' LIMIT ?' : ''}
+      ORDER BY c.created_at DESC, c.rowid DESC${cappedLimit ? ' LIMIT ?' : ''}
     `).all(...(cappedLimit ? [sessionId, cappedLimit] : [sessionId])) as any[];
 
-    const auditedSteering = new Set((this.db.prepare(`SELECT DISTINCT turn_id FROM a9_events
-      WHERE session_id = ? AND event_type = 'turn_steering_applied'`).all(sessionId) as Array<{ turn_id: string }>)
-      .map(row => row.turn_id));
+    const auditedSteering = new Map<string, number>();
+    const unanswered = new Set<string>();
+    const audits = this.db.prepare(`SELECT turn_id, event_type, COUNT(*) AS n FROM a9_events
+      WHERE session_id = ? AND turn_id IS NOT NULL
+        AND event_type IN ('turn_steering_applied', 'turn_completed', 'model_note')
+        AND (event_type = 'turn_steering_applied' OR ${LEGACY_NO_ANSWER_AUDIT})
+      GROUP BY turn_id, event_type`).all(sessionId) as Array<{ turn_id: string; event_type: string; n: number }>;
+    for (const row of audits) {
+      if (row.event_type === 'turn_steering_applied') auditedSteering.set(row.turn_id, row.n);
+      else unanswered.add(row.turn_id);
+    }
     const facts = new Map<string, any>();
+    const userText = new Map<string, string>();
     for (const row of requestRows.reverse()) {
       const payload = safeParse(row.payload_json, { buffer: this.diagnosticBuffer, table: 'a9_events', rowId: row.id }) as any;
       if (!payload.taskId || typeof payload.requestPrompt !== 'string') continue;
+      if (typeof payload.userText === 'string') userText.set(payload.taskId, payload.userText);
+      else userText.delete(payload.taskId);
       const task = tasks.get(payload.taskId);
       facts.set(payload.taskId, {
         taskId: payload.taskId,
         turnId: null,
         requestPrompt: payload.requestPrompt,
+        ...(Number.isSafeInteger(payload.providerContextGeneration)
+          ? { providerContextGeneration: payload.providerContextGeneration } : {}),
         outcome: task?.status === 'interrupted' ? 'interrupted' : task?.status || 'running',
         verification: 'not_applicable',
         finalMessage: '',
@@ -2284,10 +2372,12 @@ export class A9PersistenceManager {
       const payload = safeParse(row.payload_json, { buffer: this.diagnosticBuffer, table: 'a9_checkpoints', rowId: row.turn_id }) as any;
       const taskId = row.task_id || `legacy:${row.turn_id}`;
       const existing = facts.get(taskId);
+      const continuation = this.isContinuationTurn(row.turn_payload, row.turn_id);
+      if (!existing && typeof payload.userText === 'string') userText.set(taskId, payload.userText);
       facts.set(taskId, {
         taskId,
         turnId: row.turn_id,
-        requestPrompt: existing?.requestPrompt || (!this.isContinuationTurn(row.turn_payload, row.turn_id) && typeof payload.requestPrompt === 'string' ? payload.requestPrompt : ''),
+        requestPrompt: existing?.requestPrompt || (!continuation && typeof payload.requestPrompt === 'string' ? payload.requestPrompt : ''),
         outcome: payload.outcome || row.status || 'completed',
         verification: payload.verification || 'not_applicable',
         finalMessage: typeof payload.finalMessage === 'string' ? payload.finalMessage : '',
@@ -2296,9 +2386,23 @@ export class A9PersistenceManager {
         ...this.checkpointSteering(sessionId, row.turn_id, payload, auditedSteering.has(row.turn_id)),
         ...(Number.isSafeInteger(payload.providerContextGeneration)
           ? { providerContextGeneration: payload.providerContextGeneration }
-          : {}),
+          : existing?.providerContextGeneration !== undefined ? { providerContextGeneration: existing.providerContextGeneration } : {}),
       });
+      // This belongs to the latest attempt only. A successful continuation
+      // can replace a failed checkpoint without repairing a broken chain.
+      if (!A9PersistenceManager.hasConversationAnswer(payload, row.status, unanswered.has(row.turn_id))) {
+        Object.defineProperty(facts.get(taskId), 'hasModelAnswer', { value: false });
+      }
+      if ((continuation && !existing?.requestPrompt?.trim()) || existing?.historyBarrier
+          || (existing?.providerContextGeneration !== undefined && Number.isSafeInteger(payload.providerContextGeneration)
+            && existing.providerContextGeneration !== payload.providerContextGeneration)) {
+        Object.defineProperty(facts.get(taskId), 'historyBarrier', { value: true });
+      }
     }
+    if (!cappedLimit) {
+      for (const _page of this.checkHistoryChains(sessionId, facts, auditedSteering, 256)) { /* synchronous snapshot */ }
+    }
+    for (const [id, text] of userText) Object.defineProperty(facts.get(id), 'userText', { value: text });
     const sorted = Array.from(facts.values())
       .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
     return cappedLimit ? sorted.slice(-cappedLimit) : sorted;
@@ -2308,7 +2412,7 @@ export class A9PersistenceManager {
    * A9-66 F-007: bounded, cooperative counterpart of listConversationFacts for
    * provider-context restoration. It reproduces the synchronous method's
    * merge exactly (request events by ascending id, then checkpoints by
-   * ascending created_at/turn_id; later rows replace earlier facts of the same
+   * ascending created_at/rowid; later rows replace earlier facts of the same
    * task; ties keep first-insertion order; the same localeCompare ordering) but
    * reads the session in bounded SQL statements (existing-key pages over
    * a9_events, keyset pages over a9_checkpoints) and yields to the event loop
@@ -2329,7 +2433,7 @@ export class A9PersistenceManager {
     providerContextGeneration: number; maxRecent?: number; batchRows?: number;
     signal?: { readonly aborted: boolean };
   }): Promise<{
-    visibleRounds: number; completeRounds: number;
+    visibleRounds: number; completeRounds: number; barrier: boolean;
     recent: ReturnType<A9PersistenceManager['listConversationFacts']>;
   }> {
     const batchRows = options.batchRows ?? 256;
@@ -2347,12 +2451,14 @@ export class A9PersistenceManager {
     const yieldTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
     assertOpen();
     const facts = new Map<string, any>();
-    const auditedSteering = new Set<string>();
+    const auditedSteering = new Map<string, number>();
+    const unanswered = new Set<string>();
     const requestStatement = this.db.prepare(`
       SELECT id, created_at, CASE WHEN kind = 'model' AND event_type = 'conversation.request'
         AND json_extract(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END, '$.interruptedTurnId') IS NULL
         THEN payload_json END AS payload_json,
-        CASE WHEN event_type = 'turn_steering_applied' THEN turn_id END AS steered_turn_id FROM a9_events
+        CASE WHEN event_type = 'turn_steering_applied' THEN turn_id END AS steered_turn_id,
+        CASE WHEN ${LEGACY_NO_ANSWER_AUDIT} THEN turn_id END AS unanswered_turn_id FROM a9_events
       WHERE session_id = ? AND id > ? AND id <= ?
       ORDER BY id ASC LIMIT ?
     `);
@@ -2363,14 +2469,16 @@ export class A9PersistenceManager {
         assertOpen();
         const rows = requestStatement.all(sessionId, low, bounds.hi, batchRows) as any[];
         for (const row of rows) {
-          if (row.steered_turn_id) auditedSteering.add(row.steered_turn_id);
+          if (row.unanswered_turn_id) unanswered.add(row.unanswered_turn_id);
+          if (row.steered_turn_id) auditedSteering.set(row.steered_turn_id, (auditedSteering.get(row.steered_turn_id) ?? 0) + 1);
           if (row.payload_json === null) continue;
           const payload = safeParse(row.payload_json, { buffer: this.diagnosticBuffer, table: 'a9_events', rowId: row.id }) as any;
           if (!payload.taskId || typeof payload.requestPrompt !== 'string') continue;
           facts.set(payload.taskId, {
             taskId: payload.taskId,
             turnId: null,
-            promptRef: payload.requestPrompt.length ? { eventId: row.id } : undefined,
+            providerContextGeneration: Number.isSafeInteger(payload.providerContextGeneration) ? payload.providerContextGeneration : undefined,
+            promptRef: payload.requestPrompt.trim() ? { eventId: row.id } : undefined,
             hasFinal: false,
             createdAt: row.created_at,
           });
@@ -2381,49 +2489,58 @@ export class A9PersistenceManager {
       }
     }
     const checkpointFirst = this.db.prepare(`
-      SELECT c.turn_id, c.created_at, c.payload_json, t.task_id, t.status, t.outcome_json AS turn_payload
+      SELECT c.rowid AS seq, c.turn_id, c.created_at, c.payload_json, t.task_id, t.status, t.outcome_json AS turn_payload
       FROM a9_checkpoints c
-      LEFT JOIN a9_turns t ON t.turn_id = c.turn_id
+      LEFT JOIN a9_turns t ON t.turn_id = c.turn_id AND t.session_id = c.session_id
       WHERE c.session_id = ?
-      ORDER BY c.created_at ASC, c.turn_id ASC LIMIT ?`);
+      ORDER BY c.created_at ASC, c.rowid ASC LIMIT ?`);
     const checkpointNext = this.db.prepare(`
-      SELECT c.turn_id, c.created_at, c.payload_json, t.task_id, t.status, t.outcome_json AS turn_payload
+      SELECT c.rowid AS seq, c.turn_id, c.created_at, c.payload_json, t.task_id, t.status, t.outcome_json AS turn_payload
       FROM a9_checkpoints c
-      LEFT JOIN a9_turns t ON t.turn_id = c.turn_id
-      WHERE c.session_id = ? AND (c.created_at > ? OR (c.created_at = ? AND c.turn_id > ?))
-      ORDER BY c.created_at ASC, c.turn_id ASC LIMIT ?`);
-    let cursor: { createdAt: string; turnId: string } | undefined;
+      LEFT JOIN a9_turns t ON t.turn_id = c.turn_id AND t.session_id = c.session_id
+      WHERE c.session_id = ? AND (c.created_at > ? OR (c.created_at = ? AND c.rowid > ?))
+      ORDER BY c.created_at ASC, c.rowid ASC LIMIT ?`);
+    let cursor: { createdAt: string; seq: number } | undefined;
     for (;;) {
       assertOpen();
       const rows = (cursor
-        ? checkpointNext.all(sessionId, cursor.createdAt, cursor.createdAt, cursor.turnId, batchRows)
+        ? checkpointNext.all(sessionId, cursor.createdAt, cursor.createdAt, cursor.seq, batchRows)
         : checkpointFirst.all(sessionId, batchRows)) as any[];
       for (const row of rows) {
         const payload = safeParse(row.payload_json, { buffer: this.diagnosticBuffer, table: 'a9_checkpoints', rowId: row.turn_id }) as any;
         const taskId = row.task_id || `legacy:${row.turn_id}`;
         const existing = facts.get(taskId);
+        const continuation = this.isContinuationTurn(row.turn_payload, row.turn_id);
+        const generation = Number.isSafeInteger(payload.providerContextGeneration)
+          ? payload.providerContextGeneration : existing?.providerContextGeneration;
         facts.set(taskId, {
           taskId,
           turnId: row.turn_id,
-          promptRef: existing?.promptRef || (!this.isContinuationTurn(row.turn_payload, row.turn_id)
-            && typeof payload.requestPrompt === 'string' && payload.requestPrompt.length
+          promptRef: existing?.promptRef || (!continuation
+            && typeof payload.requestPrompt === 'string' && payload.requestPrompt.trim()
             ? { turnId: row.turn_id } : undefined),
-          hasFinal: typeof payload.finalMessage === 'string' && payload.finalMessage.length > 0,
+          hasFinal: A9PersistenceManager.hasConversationAnswer(payload, row.status, unanswered.has(row.turn_id)),
+          historyBarrier: (continuation && !existing?.promptRef) || existing?.historyBarrier
+            || (existing?.providerContextGeneration !== undefined && existing.providerContextGeneration !== generation),
+          noteCount: payload.appliedSteering?.length ?? auditedSteering.get(row.turn_id) ?? 0,
           createdAt: existing?.createdAt || row.created_at,
-          ...(Number.isSafeInteger(payload.providerContextGeneration)
-            ? { providerContextGeneration: payload.providerContextGeneration }
-            : {}),
+          providerContextGeneration: generation,
         });
       }
       if (rows.length < batchRows) break;
       const last = rows[rows.length - 1];
-      cursor = { createdAt: last.created_at, turnId: last.turn_id };
+      cursor = { createdAt: last.created_at, seq: last.seq };
       await yieldTurn();
+    }
+    for (const _page of this.checkHistoryChains(sessionId, facts, auditedSteering, batchRows)) {
+      await yieldTurn();
+      assertOpen();
     }
     // Selection without a whole-history sort: the newest `maxRecent` complete
     // rounds under the synchronous order (createdAt localeCompare, then first
     // insertion order, as a stable sort would give).
     let completeRounds = 0;
+    let barrier: { fact: any; seq: number } | undefined;
     let recent: Array<{ fact: any; seq: number }> = [];
     let seq = 0;
     let processed = 0;
@@ -2435,21 +2552,25 @@ export class A9PersistenceManager {
       const entry = { fact, seq: seq += 1 };
       const generation = Number.isSafeInteger(fact.providerContextGeneration) ? fact.providerContextGeneration : 0;
       if (generation === options.providerContextGeneration
-          && fact.promptRef && fact.hasFinal) {
+          && fact.promptRef && fact.hasFinal && !fact.historyBarrier) {
         completeRounds += 1;
         let index = recent.length;
         while (index > 0 && after(recent[index - 1], entry)) index -= 1;
         recent.splice(index, 0, entry);
         if (recent.length > maxRecent) recent.shift();
+      } else if (generation === options.providerContextGeneration
+          && (fact.promptRef || fact.historyBarrier || fact.noteCount) && (!barrier || after(entry, barrier))) {
+        barrier = entry;
       }
       processed += 1;
       if (processed % batchRows === 0) { await yieldTurn(); assertOpen(); }
     }
     assertOpen();
+    if (barrier) recent = recent.filter(entry => after(entry, barrier!));
     const requestPayload = this.db.prepare('SELECT payload_json FROM a9_events WHERE session_id = ? AND id = ?');
     const checkpointPayload = this.db.prepare(`
       SELECT c.payload_json, c.created_at, t.status FROM a9_checkpoints c
-      LEFT JOIN a9_turns t ON t.turn_id = c.turn_id WHERE c.session_id = ? AND c.turn_id = ?`);
+      LEFT JOIN a9_turns t ON t.turn_id = c.turn_id AND t.session_id = c.session_id WHERE c.session_id = ? AND c.turn_id = ?`);
     const selected: ReturnType<A9PersistenceManager['listConversationFacts']> = [];
     for (const { fact } of recent) {
       assertOpen();
@@ -2459,20 +2580,51 @@ export class A9PersistenceManager {
         : checkpointPayload.get(sessionId, fact.promptRef.turnId) as any;
       if (!row || !promptRow) throw a9PersistenceError('A9_CONTEXT_RESTORE_INTERRUPTED', 'Conversation rows changed during context scan');
       const payload = safeParse(row.payload_json, { buffer: this.diagnosticBuffer, table: 'a9_checkpoints', rowId: fact.turnId }) as any;
+      if (!A9PersistenceManager.hasConversationAnswer(payload, row.status, unanswered.has(fact.turnId))) {
+        throw a9PersistenceError('A9_CONTEXT_RESTORE_INTERRUPTED', 'Conversation answer changed during context scan');
+      }
       const prompt = safeParse(promptRow.payload_json, { buffer: this.diagnosticBuffer,
         table: fact.promptRef.eventId !== undefined ? 'a9_events' : 'a9_checkpoints',
         rowId: fact.promptRef.eventId ?? fact.promptRef.turnId }) as any;
+      let steering = payload.appliedSteering;
+      if (steering === undefined && auditedSteering.has(fact.turnId)) {
+        // Legacy checkpoints may have only the event audit. Honour batchRows
+        // here too, including a single turn with many supplements.
+        const notes = this.db.prepare(`SELECT id, payload_json FROM a9_events
+          WHERE session_id = ? AND turn_id = ? AND event_type = 'turn_steering_applied'
+            AND id > ? ORDER BY id LIMIT ?`);
+        const texts: string[] = [];
+        let last = -1, chars = 0;
+        for (;;) {
+          const page = notes.all(sessionId, fact.turnId, last, batchRows) as any[];
+          for (const entry of page) {
+            last = entry.id;
+            const text = steeringEventText(safeParse(entry.payload_json, {
+              buffer: this.diagnosticBuffer, table: 'a9_events', rowId: entry.id }));
+            chars += text.length;
+            if (chars > A9_TASK_STEERING_LIMIT) throw a9PersistenceError('A9_RECOVERY_FACTS_LIMIT', '补充要求超出恢复窗口。');
+            texts.push(text);
+          }
+          if (page.length < batchRows) break;
+          await yieldTurn();
+          assertOpen();
+        }
+        steering = texts;
+      }
       selected.push({ taskId: fact.taskId, turnId: fact.turnId,
         requestPrompt: typeof prompt.requestPrompt === 'string' ? prompt.requestPrompt : '',
         outcome: payload.outcome || row.status || 'completed', verification: payload.verification || 'not_applicable',
         finalMessage: typeof payload.finalMessage === 'string' ? payload.finalMessage : '',
         createdAt: fact.createdAt, updatedAt: row.created_at,
-        ...this.checkpointSteering(sessionId, fact.turnId, payload, auditedSteering.has(fact.turnId)),
+        ...(steering?.length ? { appliedSteering: checkSteeringTexts(steering) } : {}),
         ...(Number.isSafeInteger(fact.providerContextGeneration) ? { providerContextGeneration: fact.providerContextGeneration } : {}) });
+      if (typeof prompt.userText === 'string') {
+        Object.defineProperty(selected[selected.length - 1], 'userText', { value: prompt.userText });
+      }
       if (selected.length % batchRows === 0) await yieldTurn();
     }
     assertOpen();
-    return { visibleRounds: facts.size, completeRounds, recent: selected };
+    return { visibleRounds: facts.size, completeRounds, barrier: Boolean(barrier), recent: selected };
   }
 
   /**

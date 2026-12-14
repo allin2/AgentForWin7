@@ -170,7 +170,12 @@ describe('Phase B2: agent loop integration', () => {
     const result = await loop.runTurn('继续');
     expect(result.outcome).toBe('completed');
     expect(requests).toHaveLength(2);
-    expect(requests[1].length).toBeLessThan(requests[0].length);
+    const costs = requests.map(ms => ms.reduce((n, m) => n + estimateMessageTokens(m), 0));
+    expect(costs[0]).toBeGreaterThan(25_500);
+    expect(costs[1]).toBeLessThanOrEqual(25_500);
+    const rows = requests.map(ms => JSON.parse(ms.find(m => m.role === 'assistant')!.content.split('\n')[1]));
+    expect(rows[1].length).toBeGreaterThan(0);
+    expect(rows[1]).toEqual(rows[0].slice(-rows[1].length));
   });
 
   it('retries on a bare HTTP 413 and fails readably when the retry also overflows', async () => {

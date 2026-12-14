@@ -86,7 +86,7 @@ describe('A9-26 request context budget', () => {
     expect(messages[messages.length - 1].content).toHaveLength(16 * 1024);
   });
 
-  it('R3-02 omits oldest complete rounds and retains current user plus last tool result', () => {
+  it('R3-02 keeps the complete suffix of requests plus the current user and last tool result', () => {
     const messages: A9LoopMessage[] = [{ role: 'system', content: 'fixed' }];
     for (let round = 0; round < 4; round += 1) {
       messages.push({ role: 'user', content: `user-${round}` });
@@ -94,8 +94,9 @@ describe('A9-26 request context budget', () => {
     }
     const selected = assembleWithinBudget(messages, { budgetChars: 130, fixedPrefixCount: 1 });
     expect(selected.messages.filter((message) => message.role === 'user').map((message) => message.content))
-      .toEqual(['user-2', 'user-3']);
-    expect(selected.stats.omittedRounds).toBe(2);
+      .toEqual(['user-3']);
+    expect(JSON.parse(selected.messages[1].content.split('\n')[1])).toEqual([[2, 0, 'user-1'], [3, 0, 'user-2']]);
+    expect(selected.stats).toMatchObject({ omittedRounds: 3, estimatedChars: 127 });
     const current: A9LoopMessage[] = [
       { role: 'system', content: 'fixed' }, { role: 'user', content: 'current' },
       { role: 'assistant', content: '', toolCalls: [{ id: 'one', name: 'read', arguments: '{}' }] },
@@ -129,7 +130,12 @@ describe('A9-26 request context budget', () => {
     const result = await loop.runTurn('current');
     expect(result.outcome).toBe('completed');
     expect(requests).toHaveLength(2);
-    expect(requests[1].length).toBeLessThan(requests[0].length);
+    const costs = requests.map(ms => ms.reduce((n, m) => n + m.content.length, 0));
+    expect(costs[0]).toBeGreaterThan(8_000);
+    expect(costs[1]).toBeLessThanOrEqual(8_000);
+    const rows = requests.map(ms => JSON.parse(ms.find(m => m.role === 'assistant')!.content.split('\n')[1]));
+    expect(rows[1].length).toBeGreaterThan(0);
+    expect(rows[1]).toEqual(rows[0].slice(-rows[1].length));
     expect(events.find((event) => event.type === 'turn_started').data.context.budgetChars).toBe(16_000);
   });
 

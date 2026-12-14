@@ -261,3 +261,132 @@ it('retention of the original request cannot promote a legacy generated prompt o
     for (const facts of [manager.listConversationFacts('c'), manager.listConversationFactPage('c').facts]) expect(facts[0].requestPrompt).toBe('');
   } finally { manager.db.close(); }
 });
+
+it.each(['failed', 'cancelled', 'interrupted', 'active'] as const)(
+  'keeps %s UI diagnostics local even for legacy checkpoints with no outcome', async status => {
+    const manager = open();
+    manager.createConversation('c', '/workspace');
+    manager.upsertTask('task', 'c', 'failed');
+    manager.upsertTurn('turn', 'task', 'c', status);
+    manager.saveCheckpoint({ sessionId: 'c', turnId: 'turn', payload: {
+      requestPrompt: '撤回', finalMessage: 'local diagnostic',
+    } });
+    const facts = manager.listConversationFacts('c');
+    expect(facts[0]).toMatchObject({ outcome: status, finalMessage: 'local diagnostic' });
+    expect(await manager.scanConversationFactsAsync('c', { providerContextGeneration: 0 }))
+      .toEqual({ visibleRounds: 1, completeRounds: 0, barrier: true, recent: [] });
+  });
+
+it('does not misread a legacy model answer starting with NUL as an empty terminal audit', async () => {
+  const manager = open();
+  manager.createConversation('c', '/workspace');
+  const finalMessage = '\u0000真实回答';
+  manager.saveCheckpoint({ sessionId: 'c', turnId: 't', payload: { requestPrompt: '问', outcome: 'completed', finalMessage } });
+  manager.recordToolEvent('c', 't', 'turn_completed', { data: { finalMessage } });
+  expect(A9PersistenceManager.hasConversationAnswer(manager.listConversationFacts('c')[0])).toBe(true);
+  const scan = await manager.scanConversationFactsAsync('c', { providerContextGeneration: 0 });
+  expect(scan).toMatchObject({ barrier: false, completeRounds: 1, recent: [{ finalMessage }] });
+});
+
+it.each(['empty stop', 'response_content_limit', 'tool_call_limit'])(
+  'binds legacy %s evidence to the same session and turn, leaving subsequent answers usable', async reason => {
+    const manager = open();
+    manager.createConversation('c', '/workspace');
+    manager.createConversation('other', '/elsewhere');
+    const truncated = reason !== 'empty stop';
+    const outcome = truncated ? 'completed_with_warnings' : 'completed';
+    const finalMessage = truncated ? 'local warning' : 'Task complete.';
+    for (const id of ['before', 'gap', 'after']) {
+      manager.upsertTask(id, 'c', 'completed');
+      manager.upsertTurn(id, id, 'c', outcome);
+      manager.saveCheckpoint({ sessionId: 'c', turnId: id, payload: { requestPrompt: id, outcome, finalMessage } });
+      if (id === 'gap' && truncated) {
+        manager.recordToolEvent('c', id, 'model_note', { data: { truncated: true, reason, content: finalMessage } });
+      }
+      manager.recordToolEvent('c', id, 'turn_completed', { data: {
+        outcome, finalMessage: id === 'gap' && !truncated ? '' : finalMessage, outputTruncated: truncated,
+      } });
+    }
+    // The same turn key in a different session must not invalidate the real answer.
+    manager.recordToolEvent('other', 'after', 'turn_completed', { data: { finalMessage: '' } });
+    manager.recordToolEvent('other', 'after', 'model_note', { data: { truncated: true, reason: 'response_content_limit' } });
+    const facts = manager.listConversationFacts('c');
+    expect(facts.map(f => f.finalMessage)).toEqual([finalMessage, finalMessage, finalMessage]);
+    expect(facts.map(f => A9PersistenceManager.hasConversationAnswer(f))).toEqual([true, false, true]);
+    expect(JSON.stringify(facts)).not.toContain('hasModelAnswer');
+    for (const batchRows of [1, 2, 256]) {
+      const scan = await manager.scanConversationFactsAsync('c', { providerContextGeneration: 0, batchRows });
+      expect(scan).toMatchObject({ barrier: true, completeRounds: 2, visibleRounds: 3 });
+      expect(scan.recent.map(f => f.turnId)).toEqual(['after']);
+    }
+  });
+
+it.each(['no answer', 'steering only', 'missing parent', 'pending continuation'])(
+  'keeps a body-free barrier after reopen with tied times and %s', async failure => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-history-state-'));
+    temporaryRoots.push(root);
+    const file = path.join(root, 'ledger.db');
+    let manager = open(file);
+    manager.createConversation('c', '/workspace');
+    function add(id: string, request: string, generation: number, answer?: string) {
+      manager.upsertTask(id, 'c', 'completed');
+      manager.recordModelEvent('c', null, 'conversation.request', { taskId: id, requestPrompt: request,
+        providerContextGeneration: generation });
+      manager.upsertTurn(id, id, 'c', 'completed', failure === 'missing parent' && id === 'b'
+        ? { continuation: { interruptedTurnId: 'absent' } } : {});
+      if (answer !== undefined) manager.saveCheckpoint({ turnId: id, sessionId: 'c',
+        payload: { finalMessage: answer, providerContextGeneration: generation } });
+    }
+    add('z', '允许覆盖原表', 3, '同意');
+    add('b', '源工作簿必须保持不变', 3, failure === 'no answer' ? '  ' : failure === 'steering only' ? undefined : '答复');
+    if (failure === 'steering only') {
+      manager.recordToolEvent('c', 'b', 'turn_steering_applied', { data: { schemaVersion: 1, content: '撤回', meteredChars: 2 } });
+    }
+    if (failure === 'pending continuation') manager.upsertTurn('next', 'b', 'c', 'interrupted', { interruptedTurnId: 'b' });
+    add('a', '继续', 3, '收到');
+    add('x', '其他代际', 4);
+    manager.db.exec("UPDATE a9_events SET created_at='2026-12-10'; UPDATE a9_checkpoints SET created_at='2026-12-10'");
+    manager.db.close();
+    manager = open(file);
+    const ledger = () => ['a9_events', 'a9_checkpoints', 'a9_turns'].map(table =>
+      manager.db.prepare('SELECT * FROM ' + table + ' ORDER BY rowid').all());
+    const before = ledger();
+    for (const batchRows of [1, 2, 256]) {
+      const summary = await manager.scanConversationFactsAsync('c', { providerContextGeneration: 3, batchRows });
+      expect(summary).toMatchObject({ visibleRounds: 4, completeRounds: 2, barrier: true });
+      expect(summary.recent.map(f => f.turnId)).toEqual(['a']);
+      expect(JSON.stringify(summary)).not.toMatch(/允许覆盖|源工作簿|其他代际|撤回/);
+    }
+    expect(ledger()).toEqual(before);
+  });
+
+it('merges a valid continuation once using the original goal and ordered duplicate applied notes', async () => {
+  const manager = open();
+  const original = seed(manager);
+  for (const turn of ['old', 'new']) {
+    if (turn === 'new') manager.requestTaskContinuation('/workspace', manager.getTaskRecovery('/workspace', 'c', 'task')!, 'new');
+    manager.recordToolEvent('c', turn, 'turn_steering_applied', { data: { schemaVersion: 1, content: '核对', meteredChars: 2 } });
+  }
+  manager.upsertTurn('new', 'task', 'c', 'completed', {
+    schemaVersion: 1, outcome: 'completed', continuation: { interruptedTurnId: 'old' },
+  });
+  manager.saveCheckpoint({ sessionId: 'c', turnId: 'new', payload: {
+    requestPrompt: 'generated wrapper', finalMessage: 'ok', appliedSteering: ['核对', '核对'],
+  } });
+  const summary = await manager.scanConversationFactsAsync('c', { providerContextGeneration: 0, batchRows: 1 });
+  expect(summary).toMatchObject({ barrier: false, completeRounds: 1 });
+  expect(summary.recent).toEqual([expect.objectContaining({ turnId: 'new', requestPrompt: original.originalGoal,
+    appliedSteering: ['核对', '核对'] })]);
+});
+
+it('keeps the uncut request outside the 2,000-character recovery card and IPC', () => {
+  const manager = open();
+  seed(manager);
+  const text = 'x'.repeat(2_000) + '源工作簿必须保持不变';
+  manager.db.prepare("UPDATE a9_events SET payload_json = ? WHERE event_type = 'conversation.request'")
+    .run(JSON.stringify({ taskId: 'task', requestPrompt: text + '\nattachment', userText: text }));
+  const recovery = manager.getTaskRecovery('/workspace', 'c', 'task')!;
+  expect(recovery.originalGoal).toHaveLength(2_000);
+  expect((recovery as any).historyRequest).toBe(text);
+  expect(JSON.stringify(recovery)).not.toContain('historyRequest');
+});

@@ -6,11 +6,13 @@ export const OFFICE_READ_TOOLS = [
   'office_workflow_help', 'workspace_scan_metadata', 'document_extract', 'document_diff', 'document_search', 'batch_organize_plan',
   'transfer_plan', 'transfer_reconcile', 'transfer_undo_plan',
   'archive_plan', 'template_inspect', 'mail_source_list', 'mail_source_read', 'mail_extract_plan', 'excel_reconcile_preview',
+  'knowledge_status', 'knowledge_sync', 'knowledge_search',
 ] as const;
 export const OFFICE_WRITE_TOOLS = [
   'batch_organize', 'transfer_execute', 'transfer_undo', 'archive_create_zip',
   'template_render_sample', 'batch_render_templates', 'presentation_create', 'html_report_create',
   'mail_extract_attachments', 'office_install_skills', 'excel_reconcile_write',
+  'knowledge_memory_save', 'knowledge_memory_supersede',
 ] as const;
 export const isOfficeRead = (name: string): boolean => (OFFICE_READ_TOOLS as readonly string[]).includes(name);
 export const isOfficeWrite = (name: string): boolean => (OFFICE_WRITE_TOOLS as readonly string[]).includes(name);
@@ -42,6 +44,11 @@ const descriptions: Record<string, string> = {
   office_install_skills: '批准后将内置办公指令样本复制到当前工作区技能目录，拒绝覆盖。',
   excel_reconcile_preview: '只读预览 XLS/XLSX 多表合并、筛选汇总与 Decimal 三方对账。拒绝公式重算与宏，返回精确 planSha256。',
   excel_reconcile_write: '使用原预览的输入与 planSha256 请求批准。批准后写入新 XLSX，支持保存点撤销，拒绝覆盖或源变更。',
+  knowledge_status: '只读返回本地知识库统计：已索引文件、切片与记忆数、上次同步时间和未覆盖清单。参数见 office_workflow_help。',
+  knowledge_sync: '按修改时间与字节量增量同步工作区资料进本地知识库并清理已删条目；只写应用数据缓存，不改原件。参数见 office_workflow_help。',
+  knowledge_search: '检索本地知识库的原始文档、知识卡与记忆，相关性排序，返回带来源标签、位置与哈希的不可信片段。参数见 office_workflow_help。',
+  knowledge_memory_save: '预览并请求批准后把一条记忆写入 .knowledge/memories，可替代旧记忆；留撤销记录并更新索引。',
+  knowledge_memory_supersede: '预览并请求批准后把指定记忆标为 superseded 并记录原因；留撤销记录并更新索引。',
 };
 
 export function officeWorkflowToolSpecs(mode: PermissionMode, supported: readonly string[]): ToolSpec[] {

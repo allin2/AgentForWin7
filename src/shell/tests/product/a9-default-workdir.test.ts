@@ -55,6 +55,60 @@ describe('A9-55 default workdir real State/runtime/IPC', () => {
   }
   function tool(name: string, args: any) { steps.push({ id: 'tool', content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'call', name, arguments: JSON.stringify(args) }] }, done); }
 
+  it.each(['knowledge_status', 'knowledge_sync', 'knowledge_search'])('A9-81 Read Only audit and %s leave the reservation absent', async name => {
+    const { workdir } = await start();
+    runtime().setMode('read_only');
+    await runtime().configureProvider({ baseUrl: 'https://fixture.invalid', model: 'fixture', skipProbe: true });
+    tool(name, { request: name === 'knowledge_search' ? '{"query":"规则"}' : '{}' });
+    const mkdir = jest.spyOn(require('fs'), 'mkdirSync');
+    try {
+      expect((await runtime().submitTurn('检查知识库', { toolScenario: 'knowledge' })).ok).toBe(true);
+      const events = runtime().queryEvents({ conversationId: scope().conversationId }).events
+        .map((event: any) => event.payload).filter((event: any) => event.data?.toolName === name);
+      expect(events.map((event: any) => event.type)).toEqual(['tool_start', 'tool_end']);
+      expect(mkdir.mock.calls.some(([target]) => target === workdir.path)).toBe(false);
+      expect(fs.existsSync(workdir.path)).toBe(false);
+      expect(JSON.parse(events[1].data.result)).toMatchObject({ status: 'uninitialized' });
+    } finally { mkdir.mockRestore(); }
+  });
+
+  it.each(['close', 'restart'])('lists the closed default directory after %s and reopens its original conversation by workspace ID', async (transition) => {
+    const { scope: original, workdir } = await start('继续旧对话');
+    expect(fs.existsSync(workdir.path)).toBe(false);
+    expect(await call('workspace.close', { workspaceId: original.workspaceId, confirmed: true }, null)).toMatchObject({ ok: true });
+    if (transition === 'restart') {
+      await registry.shutdown();
+      for (const db of databases) if (db.open) db.close();
+      make();
+    }
+    expect(registry.getActive()).toBeNull();
+    const expected = { workspaceId: original.workspaceId, workspaceRoot: workdir.path, opened: false, workdir: { origin: 'auto' } };
+    expect(registry.directory()).toContainEqual(expect.objectContaining(expected));
+    expect(await call('workspace.list', {}, null)).toMatchObject({ ok: true, workspaces: [expected] });
+    expect(await call('workspace.activate', { workspaceId: original.workspaceId }, null)).toMatchObject({ ok: true, scope: original });
+    expect(store.listConversations(workdir.path)).toHaveLength(1);
+    expect(fs.existsSync(workdir.path)).toBe(false);
+    expect((await call('workspace.activate', { workspaceId: original.workspaceId, createConversation: true }, null)).error.code)
+      .toBe('A9_WORKDIR_CONVERSATION_BOUND');
+  });
+
+  it('reopens a closed linked workspace at its last active conversation', async () => {
+    const { scope: original } = await start();
+    chosen = path.join(root, '关联 项目');
+    fs.mkdirSync(chosen);
+    const linked = await call('workdir.link');
+    expect(linked).toMatchObject({ ok: true, scope: { conversationId: original.conversationId }, workdir: { origin: 'linked' } });
+    const { scope: lastActive } = await call('workspace.activate', { workspaceId: linked.scope.workspaceId, createConversation: true }, null);
+    expect(lastActive.conversationId).not.toBe(original.conversationId);
+    expect(await call('workspace.close', { workspaceId: lastActive.workspaceId, confirmed: true }, null)).toMatchObject({ ok: true });
+    const listed = await call('workspace.list', {}, null);
+    expect(listed.workspaces).toHaveLength(1);
+    expect(listed.workspaces[0]).toMatchObject({ workspaceId: lastActive.workspaceId, opened: false });
+    expect(listed.workspaces[0].workdir?.origin).not.toBe('auto');
+    expect(await call('workspace.activate', { workspaceId: lastActive.workspaceId }, null)).toMatchObject({ ok: true, scope: lastActive });
+    expect(store.listConversations(chosen)).toHaveLength(2);
+  });
+
   it('keeps ordinary workspace snapshots and directory management outside the default conversation feature', async () => {
     const ordinary = path.join(root, '普通项目'); fs.mkdirSync(ordinary);
     registry.activate(ordinary); const original = scope();

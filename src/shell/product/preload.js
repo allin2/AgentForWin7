@@ -13,6 +13,8 @@ const intentionalWaits = new Map([
     'a9.provider.configure', 'a9.provider.probe', 'a9.shell.configure', 'a9.workdir.link',
     'a9.turn.submit', 'a9.task.continue', 'a9.turn.resumeApproval', 'a9.question.reply',
     'a9.turn.stop', 'a9.workspace.close', 'a9.workdir.rename', 'a9.attachment.choose',
+    // A9-81 阶段 2：手动同步与面板检索可能跑满一个批次；进度在面板内显示，不提示「无响应」。
+    'a9.knowledge.sync', 'a9.knowledge.search',
   ])],
   ['desktop:request', new Set(['workspace.select'])],
 ]);
@@ -82,9 +84,10 @@ function a8Request(action, sessionId, payload) {
   });
 }
 
+// ADR-0414：模型设置是全应用设置；未选工作区时不带作用域的配置与测试连接按 v9 发出，由主进程的全局设置执行。
 function a9Request(action, payload, scope) {
   return invokeObserved('product:a9-request', {
-    schemaVersion: scope || ['a9.workspace.list', 'a9.workspace.activate', 'a9.workspace.close', 'a9.workdir.start', 'a9.conversation.browse', 'a9.history.search', 'a9.history.locate', 'a9.delivery.get', 'a9.link.open', 'a9.preview.layout', 'a9.preview.close'].includes(action) || action === 'a9.snapshot.get' ? 9 : action === 'a9.queue.update' ? 8 : 7,
+    schemaVersion: scope || ['a9.workspace.list', 'a9.workspace.activate', 'a9.workspace.close', 'a9.workdir.start', 'a9.conversation.browse', 'a9.history.search', 'a9.history.locate', 'a9.delivery.get', 'a9.link.open', 'a9.preview.layout', 'a9.preview.close', 'a9.provider.configure', 'a9.provider.probe'].includes(action) || action === 'a9.snapshot.get' || action.indexOf('a9.knowledge.') === 0 ? 9 : action === 'a9.queue.update' ? 8 : 7,
     action,
     payload: payload || {},
     ...(scope ? { scope } : {}),
@@ -123,6 +126,16 @@ function createA9Api(scope) {
     searchHistory: values => boundRequest('a9.history.search', values),
     locateHistory: values => boundRequest('a9.history.locate', values),
     getDelivery: values => boundRequest('a9.delivery.get', values),
+    // A9-81 阶段 2：知识库只经过这些窄请求；渲染层不读 .knowledge/ 或索引库，写入必须先预览再按摘要确认。
+    getKnowledgeStatus: values => boundRequest('a9.knowledge.status', values || {}),
+    syncKnowledge: () => boundRequest('a9.knowledge.sync', {}),
+    cancelKnowledgeSync: () => boundRequest('a9.knowledge.syncCancel', {}),
+    searchKnowledge: values => boundRequest('a9.knowledge.search', values),
+    listKnowledgeMemories: values => boundRequest('a9.knowledge.memories', values || {}),
+    getKnowledgeMemory: id => boundRequest('a9.knowledge.memory', { id }),
+    previewKnowledgeMemory: values => boundRequest('a9.knowledge.preview', values),
+    confirmKnowledgeMemory: (planId, bindingSha256) => boundRequest('a9.knowledge.confirm', { planId, bindingSha256, confirmed: true }),
+    discardKnowledgePreview: planId => boundRequest('a9.knowledge.discard', { planId }),
     // ADR-0410：autoApprove 只随 full_access 传入（完全访问 / 请求审批）。省略时权限模式若变化则清除该范围的完全访问。
     setMode: (mode, autoApprove) => boundRequest('a9.mode.set', autoApprove === undefined ? { mode } : { mode, autoApprove }),
     configureProvider: (values) => boundRequest('a9.provider.configure', values),

@@ -53,6 +53,11 @@
     mail_extract_plan: '预览附件提取清单',
     mail_extract_attachments: '提取邮件附件',
     office_install_skills: '安装内置办公技能',
+    knowledge_status: '查看知识库状态',
+    knowledge_sync: '同步知识库',
+    knowledge_search: '检索知识库',
+    knowledge_memory_save: '保存知识库记忆',
+    knowledge_memory_supersede: '标记记忆已替代',
   });
 
   function toolHeadline(data) {

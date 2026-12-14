@@ -155,3 +155,219 @@ describe('Office Worker lifecycle', () => {
     } finally { await clock.close(service); }
   }));
 });
+
+describe('Office publication checks', () => {
+  let root: string, workspaceService: any, office: OfficeService;
+  beforeEach(() => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'office-checked-')));
+    workspaceService = new realWorkspace.A9WorkspaceService(root);
+  });
+  afterEach(async () => {
+    try { await office?.close(); }
+    finally { fs.rmSync(root, { force: true, recursive: true }); }
+  });
+
+  function tamperAfterCheckpoint() {
+    const manager = workspaceService.getCheckpointManager();
+    const post = manager.recordPostMutation.bind(manager);
+    return jest.spyOn(manager, 'recordPostMutation').mockImplementation((...args: any[]) => {
+      post(...args);
+      fs.writeFileSync(path.join(root, args[1]), 'other content');
+    });
+  }
+
+  it.each(['docx', 'xlsx'])('rejects altered published %s bytes despite successful semantic read-back', async format => {
+    office = createOfficeService({ workspaceRoot: root, workspace: realWorkspace, workspaceService });
+    const data = format === 'docx' ? { blocks: [{ type: 'paragraph', text: '内容' }] } :
+      { sheets: [{ name: '数据', rows: [[12, null]] }] };
+    const post = tamperAfterCheckpoint();
+    const result = await office.writeCopy({ path: 'copy.' + format,
+      content: JSON.stringify({ schemaVersion: 1, format, ...data }) }, 'copy');
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ created: true, artifactCheck: { kind: 'document_write_copy', matched: false,
+      units: 1, sha256Matched: false, limitation: expect.stringContaining('sha256_mismatch') } });
+    expect(workspaceService.getCheckpointManager().undoTurn('copy').drifted).toHaveLength(1);
+  });
+
+  it('keeps semantic read-back rejection explicit before publication', async () => {
+    office = createOfficeService({ workspaceRoot: root, workspace: realWorkspace, workspaceService });
+    // DOCX XML normalizes CRLF to LF, which fails the exact semantic comparison.
+    const content = JSON.stringify({ schemaVersion: 1, format: 'docx', blocks: [{ type: 'paragraph', text: 'a\r\nb' }] });
+    await expect(office.writeCopy({ path: 'mismatch.docx', content }, 'no-copy')).rejects.toMatchObject({
+      code: 'A9_OFFICE_READBACK_MISMATCH', published: false, artifactCheck: {
+        kind: 'document_write_copy', matched: false, limitation: expect.stringContaining('不一致'),
+      },
+    });
+    expect(fs.existsSync(path.join(root, 'mismatch.docx'))).toBe(false);
+  });
+
+  it('refuses to promote a partial worker response even when the published bytes match', async () => {
+    const workerPath = path.join(root, 'partial.js');
+    fs.writeFileSync(workerPath, `require('worker_threads').parentPort.postMessage({ok:true,result:{
+      schemaVersion:1,format:'docx',fidelity:'content_only',partial:true,unitCount:1,buffer:Buffer.from('fixture')
+    }});`, 'utf8');
+    office = createOfficeService({ workspaceRoot: root, workspace: realWorkspace, workspaceService, workerPath });
+    const result = await office.writeCopy({ path: 'partial.docx', content: '{}' }, 'partial');
+    expect(result.artifactCheck).toMatchObject({ matched: false, sha256Matched: true, limitation: expect.stringContaining('不完整') });
+  });
+
+  // Exercise the real job-file protocol, host checks, authority and checkpoint.
+  // Only the packaged Python process is replaced with deterministic fixture bytes.
+  async function reconciliation(onRender?: () => void) {
+    const { createOfficeWorkflow, createOfficeApprovalAuthority } = require('../../product/a9-office-workflow');
+    const sha = (bytes: Buffer) => require('crypto').createHash('sha256').update(bytes).digest('hex');
+    const sources = ['A', 'B', 'C'].map(role => ({ path: role + '.xlsx', role, sheets: ['sheet'], keyColumn: 'K', amountColumn: 'V' }));
+    sources.forEach(source => fs.writeFileSync(path.join(root, source.path), source.role));
+    const output = 'out/result.xlsx';
+    fs.mkdirSync(path.join(root, 'out'));
+    const bytes = Buffer.from('fixture output');
+    const planSha256 = 'a'.repeat(64);
+    office = createOfficeService({ workspaceRoot: root, workspace: realWorkspace, workspaceService,
+      async executePython(_script: string, cwd: string) {
+        const { action } = JSON.parse(fs.readFileSync(path.join(cwd, 'request.json'), 'utf8'));
+        const summary = action === 'preview' ? { sample: [], sources: sources.map((source, i) => ({
+          label: source.path, sha256: sha(fs.readFileSync(path.join(cwd, i + '.workbook'))),
+        })) } : { outputSha256: sha(bytes) };
+        if (action === 'render') {
+          fs.writeFileSync(path.join(cwd, 'result.xlsx'), bytes);
+          onRender?.();
+        }
+        fs.writeFileSync(path.join(cwd, 'result.json'), JSON.stringify({ schemaVersion: 1, planSha256, ...summary }));
+        return { status: 'exited', exitCode: 0, processTreeReaped: true };
+      },
+    });
+    const authority = createOfficeApprovalAuthority();
+    const consume = jest.spyOn(authority.port, 'consume');
+    const workflow = createOfficeWorkflow({ authority, service: workspaceService, identity: (turnId: string) => ({ turnId }),
+      reconcileExcel: (input: any, signal: AbortSignal, publish: any) => office.reconcileExcel(input, signal,
+        publish ? (result: any) => publish(result, () => realWorkspace.officePath(root, output, true)) : undefined),
+    });
+    const form = { request: JSON.stringify({ sources, planSha256, output }) };
+    const tool = 'excel_reconcile_write';
+    const { bindingSha256 } = await workflow.prepare(tool, form, 'turn');
+    const grant = { approvalId: 'approved', bindingSha256 };
+    return { workflow, form, execute: () => workflow.execute(tool, form, 'turn', grant), consume, bytes, target: path.join(root, output) };
+  }
+
+  it.each(['document_write_copy', 'excel_reconcile_write', 'checkpoint_failure'])(
+    'settles the real mixed Workspace and Office loop for %s', async scenario => {
+      const { A9AgentLoop } = require('../../../core/dist');
+      const doc = scenario === 'document_write_copy';
+      const fixture = doc ? undefined : await reconciliation();
+      if (doc) office = createOfficeService({ workspaceRoot: root, workspace: realWorkspace, workspaceService });
+      const form = fixture?.form ?? { path: 'copy.docx', content: JSON.stringify({
+        schemaVersion: 1, format: 'docx', blocks: [{ type: 'paragraph', text: '内容' }],
+      }) };
+      const name = doc ? scenario : 'excel_reconcile_write';
+      const sendStreamRequest = jest.fn().mockResolvedValueOnce({
+        id: 'batch', content: '', finishReason: 'tool_calls', toolCalls: [
+          { id: 'code', name: 'write', arguments: JSON.stringify({ path: 'code.js', content: '1' }) },
+          { id: 'office', name, arguments: JSON.stringify(form) },
+          { id: 'test', name: 'shell', arguments: JSON.stringify({ command: 'npm test' }) },
+        ],
+      }).mockResolvedValue({ id: 'end', content: 'done', finishReason: 'stop' });
+      const execute = jest.fn().mockResolvedValue({ status: 'exited', exitCode: 0, timedOut: false, stdout: 'ok', stderr: '', durationMs: 1 });
+      const loop = new A9AgentLoop({ workspaceRoot: root, workspaceService, externalChangePort: workspaceService, office, officeWorkflow: fixture?.workflow,
+        provider: { sendStreamRequest }, runner: { execute }, autoApprove: () => true });
+      let result = await loop.runTurn('write and test');
+      const failed = scenario === 'checkpoint_failure';
+      if (fixture) {
+        expect(result.outcome).toBe('needs_approval');
+        if (failed) jest.spyOn(workspaceService.getCheckpointManager(), 'recordPostMutation').mockImplementationOnce(() => {
+          throw new Error('injected failure');
+        });
+        const { approvalId, bindingDigest } = result.pendingApproval;
+        result = await loop.resumeAfterApproval({ approvalId, bindingDigest, decision: 'approved' });
+        if (failed) await expect(loop.resumeAfterApproval({ approvalId, bindingDigest, decision: 'approved' }))
+          .rejects.toMatchObject({ code: 'RUNTIME_INPUT_INVALID' });
+        expect(fixture.consume).toHaveBeenCalledTimes(1);
+        expect(fs.readFileSync(fixture.target)).toEqual(fixture.bytes);
+      }
+      expect(fs.readFileSync(path.join(root, 'code.js'), 'utf8')).toBe('1');
+      expect(execute).toHaveBeenCalledTimes(failed ? 0 : 1);
+      expect(result).toMatchObject({ outcome: 'completed_with_warnings', verification: 'unverified' });
+      expect(result.verificationEvidence).toBeUndefined();
+      const tools = loop.getConversationHistory().filter((m: any) => m.role === 'tool');
+      expect(tools.map((m: any) => m.toolCallId)).toEqual(['code', 'office', 'test']);
+      expect(JSON.parse(tools[1].content)).toMatchObject({ artifactCheck: {
+        kind: name, matched: !failed, limitation: expect.stringContaining('不证明'),
+      } });
+      if (failed) {
+        expect(JSON.parse(tools[1].content).published).toBe(true);
+        expect(tools[2].content).toContain('未执行');
+        expect(sendStreamRequest).toHaveBeenCalledTimes(1);
+      }
+    });
+
+  it('binds preview, fresh sources and final output, consumes once and preserves undo', async () => {
+    const fixture = await reconciliation();
+    const written = await fixture.execute();
+    expect(fixture.consume).toHaveBeenCalledTimes(1);
+    expect(written.artifactCheck).toMatchObject({ kind: 'excel_reconcile_write', matched: true, sha256Matched: true,
+      limitation: expect.stringMatching(/预览绑定.*源文件未变.*发布字节.*不证明业务列选择正确.*公式重算.*WPS 版式/) });
+    expect(fs.readFileSync(fixture.target)).toEqual(fixture.bytes);
+    expect(new realWorkspace.A9WorkspaceService(root).getCheckpointManager().undoTurn('turn').errors).toEqual([]);
+    expect(fs.existsSync(fixture.target)).toBe(false);
+  });
+
+  it('does not trust the temporary render hash after final publication changes', async () => {
+    const fixture = await reconciliation();
+    tamperAfterCheckpoint();
+    expect(await fixture.execute()).toMatchObject({ created: true, artifactCheck: { matched: false, sha256Matched: false } });
+    expect(fixture.consume).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains the Office check and published flag on checkpoint rejection', async () => {
+    const fixture = await reconciliation();
+    jest.spyOn(workspaceService.getCheckpointManager(), 'recordPostMutation').mockImplementationOnce(() => {
+      throw new Error('injected failure');
+    });
+    await expect(fixture.execute()).rejects.toMatchObject({ published: true, artifactCheck: {
+      kind: 'excel_reconcile_write', matched: false, sha256Matched: true, limitation: expect.stringContaining('checkpoint_failed'),
+    } });
+    expect(fixture.consume).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(fixture.target)).toEqual(fixture.bytes);
+  });
+
+  it('reports drift during publication without losing the published reconciliation', async () => {
+    const fixture = await reconciliation();
+    const manager = workspaceService.getCheckpointManager();
+    const post = manager.recordPostMutation.bind(manager);
+    jest.spyOn(manager, 'recordPostMutation').mockImplementationOnce((...args: any[]) => {
+      post(...args);
+      fs.appendFileSync(path.join(root, 'B.xlsx'), 'changed');
+    });
+    expect(await fixture.execute()).toMatchObject({ created: true, artifactCheck: {
+      matched: false, sha256Matched: true, limitation: expect.stringContaining('发布后无法确认源文件'),
+    } });
+    expect(fixture.consume).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(fixture.target)).toEqual(fixture.bytes);
+  });
+
+  it('rejects source drift during render before consuming approval', async () => {
+    const fixture = await reconciliation(() => fs.appendFileSync(path.join(root, 'A.xlsx'), 'changed'));
+    await expect(fixture.execute()).rejects.toHaveProperty('code', 'A9_EXCEL_PREVIEW_CHANGED');
+    expect(fixture.consume).not.toHaveBeenCalled();
+    expect(fs.existsSync(fixture.target)).toBe(false);
+  });
+
+  it.each(['parent', 'target', 'source'])('blocks %s replacement during approval consumption', async change => {
+    const fixture = await reconciliation();
+    const consume = fixture.consume.getMockImplementation()!;
+    fixture.consume.mockImplementationOnce(async (...args) => {
+      const result = await consume(...args);
+      if (change === 'target') fs.writeFileSync(fixture.target, 'other');
+      if (change === 'source') fs.appendFileSync(path.join(root, 'A.xlsx'), 'changed');
+      if (change === 'parent') {
+        fs.renameSync(path.join(root, 'out'), path.join(root, 'moved'));
+        fs.mkdirSync(path.join(root, 'out'));
+      }
+      return result;
+    });
+    await expect(fixture.execute()).rejects.toHaveProperty('code', change === 'parent' ? 'A9_OFFICE_APPROVAL_STALE' :
+      change === 'source' ? 'A9_EXCEL_PREVIEW_CHANGED' : 'A9_OFFICE_TARGET_EXISTS_OR_LINK');
+    expect(fixture.consume).toHaveBeenCalledTimes(1);
+    if (change === 'target') expect(fs.readFileSync(fixture.target, 'utf8')).toBe('other');
+    else expect(fs.existsSync(fixture.target)).toBe(false);
+  });
+});

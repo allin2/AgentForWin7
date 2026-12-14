@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +20,7 @@ assert.equal(calls.filter((args) => args[0].endsWith('/verify_integration.mjs'))
 assert.ok(!calls.some((args) => args.includes('--quick')));
 assert.deepEqual(success.groups.map((result) => result.status), ['PASS', 'PASS', 'PASS', 'PASS']);
 assert.ok(calls[calls.length - 1].includes('--test'));
-for (const stdout of ['', tap.replace('# pass 1', '# pass 0').replace('# skipped 0', '# skipped 1'),
+for (const stdout of ['', tap + '# tests 2\n', tap.replace('# fail 0\n', ''), tap + '# todo 0\n', tap.replace('# pass 1', '# pass 0').replace('# skipped 0', '# skipped 1'),
   tap.replace('# tests 1', '# tests 0'), tap.replace('# pass 1', '# pass 0').replace('# todo 0', '# todo 1')]) {
   const result = verifyGroups(['release'], { log() {}, run: () => ({ status: 0, stdout }) });
   assert.equal(result.status, 'FAIL');
@@ -76,6 +76,23 @@ try {
   }
   const skipped = join(directory, 'skipped.test.mjs');
   writeFileSync(skipped, "import test from 'node:test';\ntest('missing required runtime', { skip: true }, () => {});\n", 'utf8');
+  mkdirSync(join(root, 'scripts/lib'));
+  for (const file of ['verify_project.mjs', 'lib/verify_process.mjs']) {
+    copyFileSync(new URL('./' + file, import.meta.url), join(root, 'scripts', file));
+  }
+  const runCli = () => spawnSync(process.execPath, [realpathSync(join(root, 'scripts/verify_project.mjs')), '--group', 'release'], {
+    cwd: root, encoding: 'utf8', timeout: 15000,
+  });
+  const failedCli = runCli();
+  assert.equal(failedCli.status, 1);
+  assert.equal(failedCli.stdout.match(/^\[verify-project-summary\]/gm)?.length, 1);
+  assert.match(failedCli.stderr, /release start/);
+  writeFileSync(skipped, "import test from 'node:test'; test('ran', () => {});\n");
+  const passedCli = runCli();
+  assert.equal(passedCli.status, 0, passedCli.stdout);
+  assert.equal(passedCli.stdout.match(/^# tests /gm)?.length, 1);
+  assert.equal(passedCli.stdout.match(/^\[verify-project-summary\]/gm)?.length, 1);
+  writeFileSync(skipped, "import test from 'node:test';\ntest('missing required runtime', { skip: true }, () => {});\n", 'utf8');
   const partial = verifyGroups(['release'], {
     log() {}, commands: () => [[process.execPath, ['--test', skipped]]],
   });
@@ -94,6 +111,7 @@ console.log('PASS: groups, real CLI, release discovery, single build, failure an
 const repositoryRoot = fileURLToPath(new URL('..', import.meta.url));
 const packageScripts = JSON.parse(readFileSync(join(repositoryRoot, 'package.json'), 'utf8')).scripts;
 assert.equal(packageScripts['verify:tools'], 'node scripts/verify_project.mjs --group tools');
+assert.ok(commandsFor('tools').some(([, args]) => args[0].endsWith('test_verify_pr.mjs')));
 assert.ok(commandsFor('tools').some(([, args]) => args[0].endsWith('test_module_graph.mjs')));
 assert.deepEqual(commandsFor('tools').filter(([, args]) => args[0] === '--test'), [
   [process.execPath, ['--test', ...[

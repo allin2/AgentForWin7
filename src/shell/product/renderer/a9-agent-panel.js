@@ -313,10 +313,10 @@
 
   async function runProbe() {
     const response = await a9.probeProvider();
-    text('a9-provider-probe-state', response && response.ok === true
+    await refreshSnapshot();
+    text('a9-provider-probe-state', response?.ok === true && response.probe?.ok === true
       ? (response.probe.hasToolCalling ? 'tool_calling' : 'chat_only')
       : 'unavailable');
-    await refreshSnapshot();
     return response;
   }
 

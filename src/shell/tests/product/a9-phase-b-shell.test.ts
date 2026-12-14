@@ -53,6 +53,72 @@ describe('B3 model failure guidance', () => {
     expect(describeModelFailure(undefined)).toBeNull();
   });
 
+  it.each([
+    ['reasoning-only stop', 'Gateway stream finished with stop after reasoning only, without visible content or tool calls [A9_GW_REASONING_ONLY_COMPLETION]',
+      'A9_ERR_REASONING_ONLY', '思考', '降低思考强度'],
+    ['empty stop', 'Gateway stream finished with stop without visible content or tool calls [A9_GW_EMPTY_COMPLETION]',
+      'A9_ERR_EMPTY_COMPLETION', '空答复', '模型 ID'],
+    ['HTTP 200 error frame', 'Gateway stream returned an in-band provider error frame [A9_GW_PROVIDER_ERROR_FRAME]',
+      'A9_ERR_PROVIDER_STREAM_ERROR', '报告了错误', '稍后重试'],
+    ['tool slot id conflict', 'Gateway stream changed the id of an existing tool call slot [A9_GW_TOOL_CALL_ID_CONFLICT]',
+      'A9_ERR_TOOL_CALL_PROTOCOL', '工具调用', '未执行'],
+    ['invalid tool item', 'Gateway stream returned a tool_calls item that is not an object [A9_GW_TOOL_CALL_INVALID]',
+      'A9_ERR_TOOL_CALL_PROTOCOL', '工具调用', '未执行'],
+    ['non-string arguments', 'Gateway stream returned invalid tool call arguments [A9_GW_TOOL_CALL_INVALID]',
+      'A9_ERR_TOOL_CALL_PROTOCOL', '工具调用', '未执行'],
+    ['unclosed think', 'Gateway stream ended inside an unclosed <think> block [A9_GW_THINK_PROTOCOL]',
+      'A9_ERR_THINK_PROTOCOL', '思考段', '重试'],
+  ])('ADR-0418 maps Gateway stream protocol failure %s ahead of generic truncation', (_label, raw, code, reasonText, adviceText) => {
+    const guidance = describeModelFailure(raw);
+    expect(guidance.code).toBe(code);
+    expect(guidance.title).toContain(reasonText);
+    expect(guidance.advice).toContain(adviceText);
+    // 指引文案是固定中文，不回显原始错误中的标记或协议细节。
+    expect(`${guidance.title}${guidance.advice}`).not.toMatch(/A9_GW_|type=|code=|<think>|Gateway/);
+    const [head, detail] = presentModelFailureText(raw).split('\n\n原始错误：');
+    expect(head).toContain('下一步：');
+    expect(detail).toBe(raw);
+  });
+
+  it('ADR-0418 never surfaces provider error fields or the API key from a live HTTP 200 error frame', async () => {
+    // 新规则只认方括号标识，通用截断文案仍归既有分类。
+    expect(describeModelFailure('Gateway stream returned unsupported finish_reason').code).toBe('A9_ERR_STREAM_TRUNCATED');
+    const { OpenAICompatibleProvider } = require('../../../gateway/dist');
+    const key = 'sk-SENTINEL-0418-shell-abcdefghijklmnop';
+    const frames = [
+      { error: { code: key } },
+      { error: { type: key } },
+      { error: { message: `upstream rejected ${key}`, type: 'context_length_exceeded', code: 'status:413' } },
+    ];
+    for (const frame of frames) {
+      const server = http.createServer((req, res) => {
+        req.resume();
+        req.on('end', () => {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.end(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`);
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      try {
+        const provider = new OpenAICompatibleProvider({
+          baseUrl: `http://127.0.0.1:${(server.address() as any).port}`, model: 'm', apiKey: key,
+          retryConfig: { maxRetries: 0, initialDelayMs: 1, maxDelayMs: 1, backoffMultiplier: 1 },
+        });
+        const error: any = await provider.sendStreamRequest({ id: 'r', messages: [{ role: 'user', content: 'x' }] }, () => undefined)
+          .then(() => undefined, (err: any) => err);
+        expect(error.message).toBe('Gateway stream returned an in-band provider error frame [A9_GW_PROVIDER_ERROR_FRAME]');
+        const shown = presentModelFailureText(error.message);
+        expect(describeModelFailure(error.message).code).toBe('A9_ERR_PROVIDER_STREAM_ERROR');
+        for (const text of [error.message, String(error.stack), shown]) {
+          expect(text).not.toContain(key);
+          expect(text).not.toMatch(/status[:\s]*4\d\d|context_length|maximum context|too many tokens/i);
+        }
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    }
+  });
+
   it('prefers the specific TLS/status classification over the generic timeout or truncation wording', () => {
     expect(describeModelFailure('Network request failed: certificate has expired (CERT_HAS_EXPIRED) after timed out retry').code)
       .toBe('A9_ERR_TLS_EXPIRED');

@@ -34,6 +34,8 @@ function fixture({ initGit = true } = {}) {
   const root = mkdtempSync(join(temporaryRoot, 'check-docs-'));
   created.push(root);
   mkdirSync(join(root, 'scripts'));
+  mkdirSync(join(root, 'scripts/lib'));
+  copyFileSync(join(dirname(checker), 'lib/adr_sections.mjs'), join(root, 'scripts/lib/adr_sections.mjs'));
   copyFileSync(checker, join(root, 'scripts', 'check_docs.mjs'));
   write(root, 'docs/tasks/README.md', '# Tasks\n');
   write(root, 'docs/DECISIONS.md', '# Decisions\n');
@@ -260,6 +262,15 @@ try {
     return { root, body, index };
   }
 
+  // Identical second section would otherwise disappear when building the Map.
+  {
+    const { root, body } = adrFixture();
+    write(root, 'docs/DECISIONS.md', body + '\n' + body.slice(body.indexOf('## ADR-')));
+    const { status, report } = check(root);
+    assert.equal(status, 1);
+    assert.ok(report.failures.some(f => f.kind === 'adr' && f.reason === 'duplicate ADR-0001'));
+  }
+
   // Both existing status languages must protect Accepted bodies.
   for (const label of ['状态', 'Status']) {
     const { root, body } = adrFixture(label);
@@ -340,7 +351,7 @@ try {
     assert.ok(report.failures.some(({ kind, file }) => kind === 'encoding-eol' && file === 'docs/crlf.md'), JSON.stringify(report));
   }
 
-  console.log('check_docs tests: 32/32 PASS');
+  console.log('check_docs tests: 33/33 PASS');
 } finally {
   for (const root of created) rmSync(root, { recursive: true, force: true });
 }

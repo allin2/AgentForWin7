@@ -66,6 +66,34 @@
   const VISION_MODEL_PATTERN = /(gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-4-vision|gpt-5|(?:^|[^a-z0-9])o[134](?:-|$)|claude|gemini|vision|[-_.]vl(?:[-_.]|$)|qwen-?vl|qwen-?omni|glm-4v|glm-4\.[15]v|internvl|minicpm-v|llava|pixtral|step-1v|moondream)/i;
   function modelSupportsVision(model) { return VISION_MODEL_PATTERN.test(String(model || '')); }
   const TAB_IDS = ['files', 'changes', 'activity', 'environment'];
+  // A9-81 阶段 2（ADR-0400、ADR-0416）：检查器第五页「知识库」。TAB_IDS 保持原四页，选页与方向键切换使用完整列表。
+  const INSPECTOR_TAB_IDS = TAB_IDS.concat(['knowledge']);
+  const KNOWLEDGE_PAGE = 20;
+  const KNOWLEDGE_CONTENT_BYTES = 16384;
+  const KNOWLEDGE_SOURCES = ['all', 'memory', 'wiki', 'document'];
+  const KNOWLEDGE_MEMORY_FILTERS = ['active', 'superseded', 'all'];
+  const KNOWLEDGE_SOURCE_LABELS = Object.freeze({ memory: '已确认记忆', wiki: '知识卡', document: '原始文档' });
+  const KNOWLEDGE_SOURCE_FILTER_LABELS = Object.freeze({ all: '全部', memory: '已确认记忆', wiki: '知识卡', document: '原始文档' });
+  const KNOWLEDGE_REASON_LABELS = Object.freeze({
+    FORMAT_UNSUPPORTED: '格式暂不支持', LEGACY_DOC_UNSUPPORTED: '旧版 .doc 暂不支持', FILE_TOO_LARGE: '文件过大',
+    CONTENT_LIMIT: '内容超出索引上限', SENSITIVE_DATA_BLOCKED: '疑似含敏感信息', ENCRYPTED_OR_PROTECTED: '已加密或受保护',
+    SCANNED_PDF_NO_TEXT: '扫描版 PDF 没有文字', PARSE_FAILED: '解析失败', PARSE_TIMEOUT: '解析超时', FILE_LOCKED: '文件被占用',
+    ACCESS_DENIED: '无权读取', LINK_OR_SPECIAL_FILE: '链接或特殊文件', PATH_TOO_LONG: '路径过长', FILE_COUNT_LIMIT: '超出文件数上限',
+    FILE_CHANGED_DURING_SYNC: '同步时文件发生变化', RUNTIME_UNAVAILABLE: '解析组件不可用', ENCODING_UNSUPPORTED: '编码无法识别',
+    ACTIVE_CONTENT_UNSUPPORTED: '含宏等活动内容', EXTERNAL_RELATION_UNSUPPORTED: '含外部链接关系', MEMORY_FORMAT_INVALID: '记忆格式无效',
+    MEMORY_ID_MISMATCH: '记忆 ID 与文件名不符', MEMORY_UNREADABLE: '记忆无法读取', DIRECTORY_IDENTITY_CHANGED: '目录在同步时发生变化',
+  });
+  const KNOWLEDGE_ACCESS_TEXT = Object.freeze({
+    no_workspace: '还没有打开工作区。打开一个本地工作区后，这里显示知识库的索引状态、检索和已存记忆。',
+    unavailable: '运行环境暂时不可用，知识库暂不能读取；可打开诊断查看原因。',
+    browse: '只读查看历史期间不能修改知识库；返回执行对话后可继续。',
+    read_only: '当前为只读分析：可以查看状态、同步索引和检索；新增、编辑与废弃记忆需要先点顶部「权限」切换为可写模式。',
+  });
+  // ADR-0414：设置抽屉三页。模型连接是全应用设置，始终可用；工作区相关项在没有工作区时禁用并说明原因。
+  const SETTINGS_TAB_IDS = ['model', 'workspace', 'environment'];
+  const SKILLS_WORKSPACE_REQUIRED = '请先打开一个本地工作区后再安装内置办公技能。';
+  const SHELL_WORKSPACE_REQUIRED = '命令行环境按工作区保存，请先打开一个本地工作区后再修改。';
+  const PROVIDER_SCOPE_CHANGED = '工作区状态刚刚变化，请关闭设置后重新打开，再保存或测试模型连接。';
   const NOTE_LIMIT = 16 * 1024;
   // B3：运行时把中文“原因 + 下一步”放在前面，原始（英文）错误跟在该标记之后，这里折叠为“详情”。
   const DETAIL_MARKER = '\n\n原始错误：';
@@ -91,6 +119,9 @@
 
   const state = {
     snapshot: null,
+    // ADR-0414：未打开工作区时的全局模型设置（随 A9_WORKSPACE_REQUIRED 返回）；打开工作区后以快照为准。
+    globalProvider: null,
+    settingsTab: 'model',
     // A9-82（ADR-0405）分屏：只在本窗口内存中。richSide 为焦点栏所在侧；other 为另一栏的只读快照（null 时显示选择器）。
     split: { open: false, richSide: 'left', ratio: 50, maximized: false, rich: null, other: null, move: null, capture: null, layoutKey: 'closed',
       restoreRail: false, pickerQuery: '', pickerSignature: '', dragging: false, flashTimer: null, live: null, liveBusy: null },
@@ -128,6 +159,8 @@
     questionReplies: new Map(),
     lastFocused: null,
     providerHydratedSignature: null,
+    savedProviderFields: null,
+    providerRevision: 0,
     conversationSignature: null,
     continuingTasks: new Map(),
     managedRenderSignature: null,
@@ -201,7 +234,6 @@
     attachments: new Map(),
     attachmentBusy: 0,
     attachmentRenderKey: '',
-    autoApprove: false,
     // A9-83 Batch 2（ADR-0409）：信息面板中的本地预览（宿主 BrowserView）；previewId 为空表示正在打开。
     localPreview: null,
     localPreviewRequest: 0,
@@ -232,6 +264,22 @@
   function text(id, value) { const node = el(id); if (node) node.textContent = String(value == null ? '' : value); }
   function setHidden(id, hidden) { const node = el(id); if (node) node.hidden = Boolean(hidden); }
   function modeLabel(mode) { return MODE_LABELS[mode] || String(mode || '-'); }
+  function permissionPresentation(snapshot) {
+    const { mode, modeScope, autoApprove } = snapshot;
+    if (mode === 'read_only') {
+      return { label: modeScope === 'conversation' ? '只读并行' : modeLabel(mode),
+        consequence: MODE_CONSEQUENCES.read_only, changeHint: '点击可更改。', auto: false };
+    }
+    if (mode === 'full_access' && autoApprove === true) {
+      return { label: '完全访问', consequence: MODE_CONSEQUENCES.auto,
+        changeHint: '点击可改为请求审批或只读分析。', auto: true };
+    }
+    if (mode === 'full_access') {
+      return { label: modeLabel(mode), consequence: MODE_CONSEQUENCES.full_access,
+        changeHint: '点击可改为只读分析或完全访问。', auto: false };
+    }
+    return { label: modeLabel(mode), consequence: '', changeHint: '点击选择权限', auto: false };
+  }
   function pathName(value) {
     const parts = String(value || '').split(/[\\/]+/).filter(Boolean);
     return parts[parts.length - 1] || '已连接工作区';
@@ -241,6 +289,14 @@
     return error && (error.message || error.detail || error.reason)
       ? String(error.message || error.detail || error.reason)
       : fallback;
+  }
+  /** ADR-0414：设置抽屉不向用户显示作用域错误码；工作区相关失败改为中文的下一步。 */
+  function settingsErrorMessage(response, fallback, workspaceText) {
+    const error = response && response.error ? response.error : response;
+    const code = error && typeof error.code === 'string' ? error.code : '';
+    if (code === 'A9_SCOPE_REQUIRED' || code === 'A9_WORKSPACE_REQUIRED') return workspaceText;
+    if (code === 'A9_SCOPE_STALE' || code === 'A9_SCOPE_INVALID') return '工作区或对话刚刚发生变化，请关闭设置后重新打开再试。';
+    return errorMessage(response, fallback);
   }
   /** ADR-0114 显示上限：截断必须明示，不静默吞内容。 */
   /** 渲染含“原始错误：”标记的失败说明：主文案直接显示，原始错误折叠在可展开的详情里。 */
@@ -290,10 +346,13 @@
     const diagnostic = snapshot && snapshot.diagnostics ? snapshot.diagnostics : {};
     const code = String(diagnostic.code || (snapshot && snapshot.status) || 'A9_RUNTIME_RESTRICTED').slice(0, 100);
     const rawDetail = String(diagnostic.detail || diagnostic.hint || diagnostic.error || '').slice(0, 500);
-    const detail = rawDetail
+    const detail = redactDiagnostic(rawDetail);
+    return detail ? `${code}: ${detail}` : code;
+  }
+  function redactDiagnostic(detail) {
+    return detail
       .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1***redacted***@')
       .replace(/((?:authorization|api[-_]?key|password|secret|access[-_]?token)\s*[:=]\s*)(?:bearer\s+)?[^\s,;&]+/gi, '$1***redacted***');
-    return detail ? `${code}: ${detail}` : code;
   }
   /**
    * A9-75：设置抽屉用一句中文解释探测结果。#a9-provider-probe-state 继续保留机器可读的原分类值
@@ -311,8 +370,7 @@
   }
   /**
    * UX2：已打开工作区但模型未就绪时，欢迎区换成三步引导（填写模型信息 → 测试连接 → 描述第一个任务），
-   * 就绪后恢复任务示例。发送门槛不变；权限沿用 ADR-0362 的默认模式（ADR-0410 称请求审批），这里只说明后果和更改入口。
-   * 未打开工作区时读不到模型状态，不显示引导。
+   * 就绪后恢复任务示例。引导说明当前对话的实际权限和更改入口；未打开工作区时隐藏引导。
    */
   function setupStep(id, stepState) {
     const step = el(id);
@@ -321,7 +379,7 @@
     if (stepState === 'current' || stepState === 'failed') step.setAttribute('aria-current', 'step');
     else step.removeAttribute('aria-current');
   }
-  function renderSetupGuide(snapshot) {
+  function renderSetupGuide(snapshot, permission) {
     const guide = el('a9-setup-guide');
     const welcome = el('a9-empty-state');
     if (!guide || !welcome) return;
@@ -359,8 +417,9 @@
       editButton.className = classification === 'chat_only' ? 'primary' : 'secondary';
     }
     const draft = el('task-prompt') && el('task-prompt').value.trim();
-    text('a9-setup-start-detail', `${draft ? '你的消息已保留在下方输入框，连接成功后点「发送」即可。' : '连接成功后，在下方输入框描述任务即可。'}${
-      snapshot.mode === 'read_only' ? MODE_CONSEQUENCES.read_only : `默认使用${MODE_CONSEQUENCES.full_access}只需阅读时，可在顶部「权限」改为只读分析。`}`);
+    const permissions = permission.consequence ? `${permission.consequence}可在顶部「权限」更改。`
+      : '请先在顶部「权限」选择当前对话的权限。';
+    text('a9-setup-start-detail', `${draft ? '你的消息已保留在下方输入框，连接成功后点「发送」即可。' : '连接成功后，在下方输入框描述任务即可。'}${permissions}`);
   }
   function openModelSettings() {
     openDrawer('settings-drawer');
@@ -377,6 +436,7 @@
     setButtonBusy(button, true, '正在测试…', label);
     try {
       const response = await probeProvider();
+      if (response?.error?.code === 'A9_PROVIDER_PROBE_STALE') return;
       if (!response || response.ok !== true) setFieldError('a9-setup-note', errorMessage(response, '连接测试没有完成，请稍后重试。'));
     } finally {
       setButtonBusy(button, false);
@@ -1929,12 +1989,31 @@
       body.className = 'outcome-body';
       card.appendChild(head);
       card.appendChild(body);
+      // A9-81 阶段 2：回复可一键存入知识库；只打开预填的预览表单，核对完整内容并确认后才写入。
+      if (!block.local && typeof captureMessageToKnowledge === 'function') {
+        const actions = document.createElement('div');
+        actions.className = 'outcome-actions';
+        const save = document.createElement('button');
+        save.type = 'button';
+        save.className = 'outcome-knowledge';
+        save.textContent = '存入知识库';
+        save.addEventListener('click', () => captureMessageToKnowledge(block));
+        actions.appendChild(save);
+        card.appendChild(actions);
+        block.knowledgeButton = save;
+        block.knowledgeActionsEl = actions;
+      }
       block.root.appendChild(card);
       block.outcomeEl = card;
       block.outcomeLabelEl = label;
       block.outcomeMetaEl = meta;
       block.outcomeBodyEl = body;
     }
+    block.outcomeMessage = message || '';
+    block.outcomeRequest = fact && typeof fact.requestPrompt === 'string' ? fact.requestPrompt : '';
+    if (block.knowledgeActionsEl) block.knowledgeActionsEl.hidden = !block.outcomeMessage.trim();
+    // 按名称取用：契约测试只截取部分函数时，知识库按钮保持默认状态。
+    if (block.knowledgeButton && typeof syncKnowledgeCaptureButton === 'function') syncKnowledgeCaptureButton(block, knowledgeAccess(state.snapshot));
     const variant = outcomeTone(outcome);
     block.outcomeEl.className = `outcome-card ${variant}`.trim();
     block.outcomeLabelEl.textContent = OUTCOME_LABELS[outcome] || outcome;
@@ -3930,7 +4009,83 @@
     renderRowMenu(item);
   }
 
+  function matchesWorkspace(workspace, query) {
+    return !query || String(workspace.displayName).toLocaleLowerCase().includes(query)
+      || String(workspace.workspaceRoot).toLocaleLowerCase().includes(query);
+  }
+
+  function appendRecentClosedWorkspaces(list, focused) {
+    const id = 'recent-closed';
+    const query = state.searchQuery;
+    const recent = (state.workspaceDirectory || []).filter((workspace) => workspace.opened === false && matchesWorkspace(workspace, query));
+    if (!recent.length) return 0;
+    const open = inboxOpenState(id, false);
+    const head = document.createElement('li');
+    head.className = 'conversation-group-head';
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'conversation-group-toggle';
+    toggle.dataset.inboxGroup = id;
+    head.dataset.recentClosed = 'true';
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.disabled = Boolean(query);
+    toggle.appendChild(Object.assign(document.createElement('span'), { textContent: '最近关闭' }));
+    toggle.appendChild(Object.assign(document.createElement('span'), { textContent: String(recent.length) }));
+    toggle.addEventListener('click', () => {
+      setInboxOpen(id, !open);
+      renderConversationDirectory(state.snapshot);
+    });
+    head.appendChild(toggle);
+    list.appendChild(head);
+    if (focused?.dataset?.inboxGroup === id) toggle.focus();
+    if (!open) return recent.length;
+    const shown = query ? recent : recent.slice(0, 5);
+    for (const workspace of shown) {
+      const row = document.createElement('li');
+      row.dataset.recentClosed = 'true';
+      const reopen = document.createElement('button');
+      const isDefault = workspace.workdir?.origin === 'auto';
+      const kind = isDefault ? '默认目录对话' : '本地工作区';
+      reopen.type = 'button';
+      reopen.className = 'recent-closed-workspace';
+      reopen.dataset.workspaceId = workspace.workspaceId;
+      reopen.title = `重新打开${kind} · ${workspace.workspaceRoot}`;
+      reopen.setAttribute('aria-label', `重新打开${kind} ${workspace.displayName}`);
+      reopen.disabled = state.workspaceOperation === true;
+      const name = document.createElement('span');
+      name.className = 'recent-closed-name';
+      name.appendChild(workspaceBadgeNode(isDefault ? { ...workspace, displayName: '默认' } : workspace));
+      name.appendChild(Object.assign(document.createElement('strong'), { textContent: workspace.displayName }));
+      reopen.appendChild(name);
+      reopen.appendChild(Object.assign(document.createElement('small'), { textContent: isDefault ? '默认目录' : kind }));
+      reopen.addEventListener('click', () => { void activateWorkspace({ workspaceId: workspace.workspaceId }); });
+      row.appendChild(reopen);
+      list.appendChild(row);
+      if (focused?.classList?.contains('recent-closed-workspace') && focused.dataset.workspaceId === workspace.workspaceId) {
+        (reopen.disabled ? toggle : reopen).focus();
+      }
+    }
+    if (recent.length > shown.length) {
+      const note = document.createElement('li');
+      note.dataset.recentClosed = 'true';
+      note.className = 'conversation-empty-note';
+      note.textContent = `还有 ${recent.length - shown.length} 条，输入关键词搜索全部`;
+      list.appendChild(note);
+    }
+    return recent.length;
+  }
+
   function renderConversationDirectory(snapshot) {
+    const activeList = el('conversation-list');
+    const focused = document.activeElement;
+    if (!snapshot) {
+      // 起草默认目录对话时保留已有对话行，只更新最近关闭分组。
+      if (state.defaultConversationPending) {
+        Array.from(activeList.children).filter((row) => row.dataset.recentClosed).forEach((row) => row.remove());
+      } else activeList.textContent = '';
+      appendRecentClosedWorkspaces(activeList, focused);
+      return;
+    }
     const conversations = snapshot.conversations || [];
     const query = state.searchQuery;
     const controls = snapshot.conversationControls || { canSwitch: false, maxActive: 16 };
@@ -3955,10 +4110,8 @@
     const archived = (!filter || filter === currentId) ? conversations.filter((item) => item.state === 'archived'
       && (!query || String(item.title || '').toLocaleLowerCase().includes(query))) : [];
     const allActive = conversations.filter((item) => item.state === 'active');
-    const activeList = el('conversation-list');
     const archivedList = el('conversation-archive-list');
     // A9-57：轮询会重建行节点；焦点原在某行时，重建后回到同一身份的新行，不丢给页面。
-    const focused = document.activeElement;
     const inList = (list) => Boolean(focused && list && typeof list.contains === 'function' && list.contains(focused));
     const focusedRow = inList(activeList) || inList(archivedList)
       ? (focused.dataset && focused.dataset.conversationId ? focused
@@ -3979,7 +4132,8 @@
       appendConversationGroup(activeList, '已结束', settled, snapshot, true);
     }
     archived.forEach((item) => appendConversationRow(archivedList, { ...item, workspace: { workspaceId: currentId, displayName: pathName(snapshot.workspaceRoot), workdir: snapshot.workdir } }, snapshot, true));
-    if (query && visible.length === 0 && archived.length === 0) {
+    const recentClosedCount = appendRecentClosedWorkspaces(activeList, focused);
+    if (query && visible.length === 0 && archived.length === 0 && recentClosedCount === 0) {
       const empty = document.createElement('li');
       empty.className = 'conversation-empty-note';
       empty.textContent = '没有匹配的对话。';
@@ -4000,7 +4154,7 @@
     // A9-75：数量只在接近上限时提示（此前常驻）；搜索结果数与锁定原因照常显示，空文本时整行收起。
     const nearLimit = allActive.length >= Math.max(1, controls.maxActive - 3);
     text('conversation-directory-note', query
-      ? `找到 ${visible.length + archived.length} 个匹配的对话（含当前工作区已归档）`
+      ? `找到 ${visible.length + archived.length} 个匹配的对话（含当前工作区已归档）${recentClosedCount ? `，${recentClosedCount} 条最近关闭` : ''}`
       : !controls.canSwitch
         ? `当前工作区已锁定：${controls.reason || '当前任务尚未结束'}`
         : nearLimit
@@ -4531,98 +4685,11 @@
     }
     syncShellExplicitFields();
     const provider = snapshot.provider || {};
-    const modelPicker = el('a9-quick-model');
-    const quickModels = Array.isArray(provider.quickModels) ? provider.quickModels : [];
-    if (modelPicker) {
-      modelPicker.hidden = !provider.configured || quickModels.length < 2;
-      const signature = JSON.stringify(quickModels);
-      if (modelPicker.dataset.options !== signature) {
-        modelPicker.textContent = '';
-        for (const id of quickModels) {
-          const option = document.createElement('option');
-          option.value = id;
-          option.textContent = id;
-          modelPicker.appendChild(option);
-        }
-        modelPicker.dataset.options = signature;
-      }
-      if (!state.quickModelSwitch) modelPicker.value = provider.model || '';
-    }
-    const promptInput = el('task-prompt');
-    if (promptInput) promptInput.maxLength = Number.isSafeInteger(provider.composerMaxChars) ? provider.composerMaxChars : 128000;
-    text('a9-provider-value', provider.configured ? `${provider.model} · ${provider.baseUrl}` : '未配置');
-    renderSetupGuide(snapshot);
-    // A9-19 L02：Provider 分类属于诊断信息；探测通过时头部不再显示，异常时显示可操作的中文提示。
-    const providerHealthy = provider.configured && provider.probe && provider.probe.classification === 'tool_calling';
-    el('a9-provider-open').hidden = Boolean(providerHealthy);
-    // 顶栏胶囊只在真实异常时用琥珀点；未配置属于“尚未设置”，用中性色，
-    // 避免与“检查中”并列时出现两个琥珀点、读起来像两处故障。
-    el('a9-provider-open').dataset.tone = provider.configured ? 'error' : 'unset';
-    const probeClass = provider.probe && provider.probe.classification;
-    text('a9-provider-chip', !provider.configured ? '模型未配置'
-      : probeClass ? `模型不可用：${probeLabel(probeClass)}` : '模型待检测');
-    // 只在已配置时显示状态行；未配置、未检测时不显示“未探测”这类占位。
-    setHidden('a9-provider-status', !provider.configured);
-    const apiKey = provider.apiKey || {};
-    text('a9-provider-key-state', !provider.configured ? ''
-      : apiKey.remembered ? '密钥：已在本机加密保存'
-        : apiKey.available ? '密钥：仅本次运行有效（未保存）' : '密钥：未提供');
-    // a9-provider-probe-state 是隐藏的机器可读值（自动化与诊断使用）；界面只显示中文标签。
-    text('a9-provider-probe-state', provider.probe ? provider.probe.classification : '');
-    text('a9-provider-probe-label', provider.probe ? `连接：${probeLabel(provider.probe.classification)}` : '');
-    text('a9-provider-probe-hint', providerProbeHint(provider));
-    const probeGuidance = provider.probe && provider.probe.guidance;
-    setFieldError('a9-provider-diagnostics', provider.diagnostics
-      ? `模型设置需要检查：${provider.diagnostics.detail || '请核对服务地址、模型和密钥后点「保存并连接」。'}（${provider.diagnostics.code || 'A9_PROVIDER_DIAGNOSTICS'}）`
-      : probeGuidance && typeof probeGuidance.title === 'string' && typeof probeGuidance.advice === 'string'
-        ? `${probeGuidance.title}。下一步：${probeGuidance.advice}` : '');
-    const providerHydratedSignature = JSON.stringify({
-      configured: provider.configured === true,
-      baseUrl: provider.baseUrl || '',
-      model: provider.model || '',
-      quickModels,
-      contextBudgetChars: provider.contextBudgetChars || snapshot.contextWindow && snapshot.contextWindow.budgetChars || 400000,
-      composerMaxChars: provider.composerMaxChars || 128000,
-      contextWindowTokens: provider.contextWindowTokens || null,
-      requestTimeoutMs: provider.requestTimeoutMs || null,
-      idleTimeoutMs: provider.idleTimeoutMs || null,
-      thinkingEnabled: provider.thinkingEnabled ?? null,
-      reasoningEffort: provider.reasoningEffort || '',
-      imageInputEnabled: provider.imageInputEnabled === true,
-      remembered: Boolean(provider.apiKey && provider.apiKey.remembered),
-      caBundle: provider.caBundle || '',
-      customHeaderNames: provider.customHeaderNames || [],
-      customHeaderValuesAvailable: provider.customHeaderValuesAvailable === true,
-      proxy: provider.proxy || null,
-    });
-    if (state.providerHydratedSignature !== providerHydratedSignature) {
-      el('a9-provider-url').value = provider.baseUrl || '';
-      el('a9-provider-model').value = provider.model || '';
-      if (el('a9-provider-quick-models')) el('a9-provider-quick-models').value = quickModels.filter(id => id !== provider.model).join('\n');
-      el('a9-provider-budget').value = String(provider.contextBudgetChars || snapshot.contextWindow && snapshot.contextWindow.budgetChars || 400000);
-      el('a9-provider-composer-max').value = String(provider.composerMaxChars || 128000);
-      el('a9-provider-window').value = provider.contextWindowTokens ? String(provider.contextWindowTokens) : '';
-      el('a9-provider-request-timeout').value = provider.requestTimeoutMs ? String(Math.round(provider.requestTimeoutMs / 1000)) : '';
-      el('a9-provider-idle-timeout').value = provider.idleTimeoutMs ? String(Math.round(provider.idleTimeoutMs / 1000)) : '';
-      el('a9-provider-thinking').value = provider.thinkingEnabled === undefined
-        ? 'auto'
-        : provider.thinkingEnabled ? 'enabled' : 'disabled';
-      el('a9-provider-effort').value = provider.reasoningEffort || 'auto';
-      const imagesMode = el('a9-provider-images-mode');
-      if (imagesMode) {
-        const visionDefault = modelSupportsVision(provider.model);
-        imagesMode.value = !provider.configured || (provider.imageInputEnabled === true) === visionDefault
-          ? 'auto' : provider.imageInputEnabled === true ? 'on' : 'off';
-      }
-      syncVisionNote();
-      el('a9-provider-remember').checked = Boolean(provider.apiKey && provider.apiKey.remembered);
-      el('a9-provider-ca').value = provider.caBundle || '';
-      el('a9-provider-header-name').value = (provider.customHeaderNames || [])[0] || '';
-      el('a9-provider-header-value').value = '';
-      el('a9-provider-proxy-host').value = provider.proxy && provider.proxy.host ? provider.proxy.host : '';
-      el('a9-provider-proxy-port').value = provider.proxy && provider.proxy.port ? String(provider.proxy.port) : '';
-      state.providerHydratedSignature = providerHydratedSignature;
-    }
+    state.globalProvider = null;
+    const permission = permissionPresentation(snapshot);
+    renderSetupGuide(snapshot, permission);
+    renderProviderSettings(provider, snapshot.contextWindow && snapshot.contextWindow.budgetChars, true);
+    renderSettingsWorkspace(snapshot);
     text('a9-lock-value', snapshot.lock ? (snapshot.lock.held ? '本窗口可写入' : `${snapshot.lock.holder || '其他窗口'}正在写入`) : '-');
     text('a9-agent-value', AGENT_STATUS_LABELS[snapshot.agentStatus || 'idle'] || '准备就绪');
     const runtimeStatus = el('runtime-status');
@@ -4637,19 +4704,15 @@
     const modeButton = el('a9-mode-open');
     modeButton.hidden = !ready || !workspace;
     modeButton.disabled = !ready || !workspace;
-    state.autoApprove = snapshot.autoApprove === true;
-    const fullAuto = snapshot.mode === 'full_access' && state.autoApprove;
-    modeButton.textContent = `权限：${snapshot.modeScope === 'conversation' && snapshot.mode === 'read_only' ? '只读并行'
-      : fullAuto ? '完全访问' : modeLabel(snapshot.mode)}`;
-    modeButton.title = fullAuto ? `${MODE_CONSEQUENCES.auto}点击可改为请求审批或只读分析。`
-      : snapshot.mode === 'full_access' ? `${MODE_CONSEQUENCES.full_access}点击可改为只读分析或完全访问。`
-      : snapshot.mode === 'read_only' ? `${MODE_CONSEQUENCES.read_only}点击可更改。` : '点击选择权限';
-    modeButton.dataset.auto = fullAuto ? 'true' : 'false';
+    modeButton.textContent = `权限：${permission.label}`;
+    modeButton.title = permission.consequence + permission.changeHint;
+    modeButton.dataset.auto = permission.auto ? 'true' : 'false';
     // ADR-0401：可写模式用警示色提示后果；只读保持平静色。内部模式值只作样式钩子，不显示。
     modeButton.dataset.mode = SUPPORTED_MODES.has(snapshot.mode) ? snapshot.mode : '';
     renderManagedProcesses(snapshot);
     renderTemplateSamples(snapshot);
     renderOfficeSkills(snapshot);
+    if (typeof renderKnowledgeAvailability === 'function') renderKnowledgeAvailability(snapshot);
     renderApproval(snapshot);
     renderQuestion(snapshot);
     state.running = root.win7AgentStatus.isActive(snapshot.agentStatus);
@@ -4688,6 +4751,109 @@
     }
     renderNoticeEntry(snapshot);
     locatePendingCard(snapshot);
+  }
+
+  /**
+   * 设置抽屉的模型连接页与顶栏模型状态。ADR-0414：未打开工作区时用 a9.snapshot.get 随 A9_WORKSPACE_REQUIRED
+   * 返回的全局模型设置渲染（workspaceOpen=false），表单、密钥保存状态与最近一次测试结果与工作区内一致。
+   */
+  function renderProviderSettings(provider, budgetFallback, workspaceOpen) {
+    const modelPicker = el('a9-quick-model');
+    const quickModels = Array.isArray(provider.quickModels) ? provider.quickModels : [];
+    if (modelPicker) {
+      // 输入栏快捷模型只在有执行对话时可用；未打开工作区时由设置抽屉修改模型。
+      modelPicker.hidden = !workspaceOpen || !provider.configured || quickModels.length < 2;
+      const signature = JSON.stringify(quickModels);
+      if (modelPicker.dataset.options !== signature) {
+        modelPicker.textContent = '';
+        for (const id of quickModels) {
+          const option = document.createElement('option');
+          option.value = id;
+          option.textContent = id;
+          modelPicker.appendChild(option);
+        }
+        modelPicker.dataset.options = signature;
+      }
+      if (!state.quickModelSwitch) modelPicker.value = provider.model || '';
+    }
+    const promptInput = el('task-prompt');
+    if (promptInput) promptInput.maxLength = Number.isSafeInteger(provider.composerMaxChars) ? provider.composerMaxChars : 128000;
+    text('a9-provider-value', provider.configured ? `${provider.model} · ${provider.baseUrl}` : '未配置');
+    // A9-19 L02：Provider 分类属于诊断信息；探测通过时头部不再显示，异常时显示可操作的中文提示。
+    const providerHealthy = provider.configured && provider.probe && provider.probe.classification === 'tool_calling';
+    el('a9-provider-open').hidden = Boolean(providerHealthy);
+    // 顶栏胶囊只在真实异常时用琥珀点；未配置属于“尚未设置”，用中性色，
+    // 避免与“检查中”并列时出现两个琥珀点、读起来像两处故障。
+    el('a9-provider-open').dataset.tone = provider.configured ? 'error' : 'unset';
+    const probeClass = provider.probe && provider.probe.classification;
+    text('a9-provider-chip', !provider.configured ? '模型未配置'
+      : probeClass ? `模型不可用：${probeLabel(probeClass)}` : '模型待检测');
+    // 只在已配置时显示状态行；未配置、未检测时不显示“未探测”这类占位。
+    setHidden('a9-provider-status', !provider.configured);
+    const apiKey = provider.apiKey || {};
+    let keyState = '密钥：未提供';
+    if (apiKey.available) keyState = apiKey.remembered ? '密钥：已在本机加密保存' : '密钥：仅本次运行有效（未保存）';
+    else if (apiKey.source === 'dpapi') keyState = '凭据：已在本机加密保存';
+    else if (apiKey.remembered) keyState = '密钥：已保存的凭据不可用，请重新输入后保存';
+    text('a9-provider-key-state', provider.configured ? keyState : '');
+    // a9-provider-probe-state 是隐藏的机器可读值（自动化与诊断使用）；界面只显示中文标签。
+    text('a9-provider-probe-state', provider.probe ? provider.probe.classification : '');
+    text('a9-provider-probe-label', provider.probe ? `连接：${probeLabel(provider.probe.classification)}` : '');
+    text('a9-provider-probe-hint', providerProbeHint(provider));
+    const probeGuidance = provider.probe && provider.probe.guidance;
+    setFieldError('a9-provider-diagnostics', provider.diagnostics
+      ? `模型设置需要检查：${provider.diagnostics.detail || '请核对服务地址、模型和密钥后点「保存并连接」。'}（${provider.diagnostics.code || 'A9_PROVIDER_DIAGNOSTICS'}）`
+      : probeGuidance && typeof probeGuidance.title === 'string' && typeof probeGuidance.advice === 'string'
+        ? `${probeGuidance.title}。下一步：${probeGuidance.advice}` : '');
+    const providerHydratedSignature = JSON.stringify({
+      configured: provider.configured === true,
+      baseUrl: provider.baseUrl || '',
+      model: provider.model || '',
+      quickModels,
+      contextBudgetChars: provider.contextBudgetChars || budgetFallback || 400000,
+      composerMaxChars: provider.composerMaxChars || 128000,
+      contextWindowTokens: provider.contextWindowTokens || null,
+      requestTimeoutMs: provider.requestTimeoutMs || null,
+      idleTimeoutMs: provider.idleTimeoutMs || null,
+      thinkingEnabled: provider.thinkingEnabled ?? null,
+      reasoningEffort: provider.reasoningEffort || '',
+      imageInputEnabled: provider.imageInputEnabled === true,
+      remembered: Boolean(provider.apiKey && provider.apiKey.remembered),
+      caBundle: provider.caBundle || '',
+      customHeaderNames: provider.customHeaderNames || [],
+      customHeaderValuesAvailable: provider.customHeaderValuesAvailable === true,
+      proxy: provider.proxy || null,
+    });
+    if (state.providerHydratedSignature !== providerHydratedSignature) {
+      el('a9-provider-url').value = provider.baseUrl || '';
+      el('a9-provider-model').value = provider.model || '';
+      if (el('a9-provider-quick-models')) el('a9-provider-quick-models').value = quickModels.filter(id => id !== provider.model).join('\n');
+      el('a9-provider-budget').value = String(provider.contextBudgetChars || budgetFallback || 400000);
+      el('a9-provider-composer-max').value = String(provider.composerMaxChars || 128000);
+      el('a9-provider-window').value = provider.contextWindowTokens ? String(provider.contextWindowTokens) : '';
+      el('a9-provider-request-timeout').value = provider.requestTimeoutMs ? String(Math.round(provider.requestTimeoutMs / 1000)) : '';
+      el('a9-provider-idle-timeout').value = provider.idleTimeoutMs ? String(Math.round(provider.idleTimeoutMs / 1000)) : '';
+      el('a9-provider-thinking').value = provider.thinkingEnabled === undefined
+        ? 'auto'
+        : provider.thinkingEnabled ? 'enabled' : 'disabled';
+      el('a9-provider-effort').value = provider.reasoningEffort || 'auto';
+      const imagesMode = el('a9-provider-images-mode');
+      if (imagesMode) {
+        const visionDefault = modelSupportsVision(provider.model);
+        imagesMode.value = !provider.configured || (provider.imageInputEnabled === true) === visionDefault
+          ? 'auto' : provider.imageInputEnabled === true ? 'on' : 'off';
+      }
+      syncVisionNote();
+      el('a9-provider-remember').checked = Boolean(provider.apiKey && provider.apiKey.remembered);
+      el('a9-provider-ca').value = provider.caBundle || '';
+      el('a9-provider-header-name').value = (provider.customHeaderNames || [])[0] || '';
+      el('a9-provider-header-value').value = '';
+      el('a9-provider-proxy-host').value = provider.proxy && provider.proxy.host ? provider.proxy.host : '';
+      el('a9-provider-proxy-port').value = provider.proxy && provider.proxy.port ? String(provider.proxy.port) : '';
+      state.providerHydratedSignature = providerHydratedSignature;
+      state.savedProviderFields = providerFormSignature();
+      state.providerRevision += 1;
+    }
   }
 
   async function refreshSnapshot(isCurrent = () => true) {
@@ -4754,11 +4920,18 @@
             el('conversation-new').disabled = false;
             text('conversation-directory-note', '还没有打开工作区。点上方「新建对话」（Ctrl+N）或「打开目录」开始。');
             setTaskState('准备就绪', 'idle', '选择一个工作区开始。');
+            // ADR-0414：没有工作区也显示已保存的全局模型设置、密钥保存方式与最近一次测试结果。
+            state.globalProvider = response.provider && typeof response.provider === 'object' ? response.provider : null;
+            renderProviderSettings(state.globalProvider || {}, null, false);
+            renderSettingsWorkspace(null);
+            renderOfficeSkills(null);
+            if (typeof renderKnowledgeAvailability === 'function') renderKnowledgeAvailability(null);
             if (typeof a9.listWorkspaces === 'function') {
               const directory = await a9.listWorkspaces();
               if (!isFresh()) return null;
-              if (directory?.ok) { state.workspaceDirectory = directory.workspaces; renderWorkspaceDirectory(); }
+              if (directory?.ok) state.workspaceDirectory = directory.workspaces;
             }
+            renderWorkspaceDirectory();
             const surface = el('a9-surface');
             surface.hidden = false;
             surface.dataset.a9Status = 'workspace_required';
@@ -4911,6 +5084,7 @@
     button.setAttribute('aria-selected', 'false');
     button.dataset.index = String(index);
     button.dataset.value = options.value;
+    if (options.shortcut) button.dataset.shortcut = options.shortcut;
     if (options.workspace) button.appendChild(workspaceBadgeNode(options.workspace));
     else { const plus = document.createElement('span'); plus.className = 'ws-badge project-picker-plus'; plus.setAttribute('aria-hidden', 'true'); plus.textContent = '+'; button.appendChild(plus); }
     const main = document.createElement('span');
@@ -4955,44 +5129,48 @@
     if (typeof current.scrollIntoView === 'function') current.scrollIntoView({ block: 'nearest' });
   }
 
-  /** 命令面板：已打开工作区按当前优先，其后是最近使用但未打开的目录，最后是“打开其他文件夹”。 */
+  /** 两个新建入口固定在顶部，当前工作区优先，未搜索时仅显示部分历史目录。 */
   function renderProjectPicker() {
     const list = el('conversation-workspace-list');
     if (!list) return;
     const query = String(el('conversation-workspace-search').value || '').trim().toLocaleLowerCase();
-    const match = (workspace) => !query || String(workspace.displayName).toLocaleLowerCase().includes(query)
-      || String(workspace.workspaceRoot).toLocaleLowerCase().includes(query);
-    const opened = state.workspaceDirectory.filter((workspace) => workspace.opened !== false && match(workspace))
+    const local = state.workspaceDirectory.filter((workspace) => workspace.workdir?.origin !== 'auto');
+    const opened = local.filter((workspace) => workspace.opened !== false && matchesWorkspace(workspace, query))
       .sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)));
-    const recent = state.workspaceDirectory.filter((workspace) => workspace.opened === false && match(workspace));
+    const recent = local.filter((workspace) => workspace.opened === false && matchesWorkspace(workspace, query));
     list.textContent = '';
     let index = 0;
     pickerOption(list, index++, { value: '__default__', title: '不选目录，直接开始', meta: '需要文件或命令工具时才创建默认目录', shortcut: 'Ctrl 1' });
+    pickerOption(list, index++, { other: true, value: '__choose__', title: '打开其他文件夹…', meta: '从系统对话框选择本地目录', shortcut: 'Ctrl O' });
     pickerSection(list, '已打开的工作区');
     if (!opened.length) {
       const empty = document.createElement('li');
       empty.className = 'project-picker-empty';
       empty.textContent = query ? '没有匹配的工作区。'
-        : state.workspaceDirectory.length ? '当前没有打开的工作区。' : '还没有工作区，选择下方“打开其他文件夹…”。';
+        : local.length ? '当前没有打开的本地工作区。' : '还没有本地工作区，可选择上方“打开其他文件夹…”。';
       list.appendChild(empty);
     }
-    opened.forEach((workspace) => {
-      pickerOption(list, index, { workspace, value: workspace.workspaceId, title: workspace.displayName,
+    opened.forEach((workspace, position) => {
+      pickerOption(list, index++, { workspace, value: workspace.workspaceId, title: workspace.displayName,
         meta: `本地 · ${workspace.workspaceRoot}${workspace.active ? ' · 正在查看' : ''}`,
-        summary: workspaceSummary(workspace), shortcut: index < 9 ? `Ctrl ${index + 1}` : '' });
-      index += 1;
+        summary: workspaceSummary(workspace), shortcut: position < 8 ? `Ctrl ${position + 2}` : '' });
     });
     if (recent.length) {
       pickerSection(list, '最近使用（未打开）');
-      recent.forEach((workspace) => {
-        pickerOption(list, index, { workspace, value: workspace.workspaceId, title: workspace.displayName,
+      const shown = query ? recent : recent.slice(0, 5);
+      shown.forEach((workspace) => {
+        pickerOption(list, index++, { workspace, value: workspace.workspaceId, title: workspace.displayName,
           meta: `选择即打开 · ${workspace.workspaceRoot}` });
-        index += 1;
       });
+      if (recent.length > shown.length) {
+        const note = document.createElement('li');
+        note.className = 'project-picker-empty';
+        note.setAttribute('role', 'presentation');
+        note.textContent = `还有 ${recent.length - shown.length} 个历史工作区，输入关键词可搜索全部`;
+        list.appendChild(note);
+      }
     }
-    pickerSection(list, '其他');
-    pickerOption(list, index, { other: true, value: '__choose__', title: '打开其他文件夹…', meta: '从系统对话框选择本地目录', shortcut: 'Ctrl O' });
-    highlightPickerOption(Math.min(state.pickerIndex || 0, index));
+    highlightPickerOption(Math.min(state.pickerIndex || 0, index - 1));
   }
 
   function createConversation() {
@@ -5010,7 +5188,11 @@
   function handlePickerKey(event) {
     const options = Array.from(el('conversation-workspace-list').querySelectorAll('.project-picker-item'));
     const key = String(event.key || '');
-    if (key === 'ArrowDown' || key === 'ArrowUp') {
+    if (key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeDialog(el('conversation-new-dialog'));
+    } else if (key === 'ArrowDown' || key === 'ArrowUp') {
       event.preventDefault();
       highlightPickerOption((state.pickerIndex || 0) + (key === 'ArrowDown' ? 1 : -1));
     } else if (key === 'Enter' && !event.isComposing) {
@@ -5019,8 +5201,7 @@
       if (option && !option.disabled) option.click();
     } else if (event.ctrlKey && /^[1-9]$/.test(key)) {
       event.preventDefault();
-      const option = options[Number(key) - 1];
-      if (option && !option.classList.contains('project-picker-other') && option.querySelector('kbd')) option.click();
+      options.find((option) => option.dataset.shortcut === `Ctrl ${key}`)?.click();
     } else if (event.ctrlKey && key.toLowerCase() === 'o') {
       event.preventDefault();
       void chooseWorkspaceFromPicker('__choose__');
@@ -5029,7 +5210,7 @@
 
   /** 筛选与管理菜单：按工作区筛选对话列表；关闭入口只针对已打开的工作区。 */
   function renderWorkspaceDirectory() {
-    if (state.snapshot) renderConversationDirectory(state.snapshot);
+    renderConversationDirectory(state.snapshot);
     const menu = el('workspace-menu');
     if (!menu || menu.hidden) return;
     menu.textContent = '';
@@ -6246,6 +6427,7 @@
         targets: el('a9-office-skills-targets'),
         confirmBtn: el('a9-office-skills-confirm-btn'),
         unreadyText: '',
+        noWorkspaceText: '',
       },
       {
         bar: null,
@@ -6254,7 +6436,9 @@
         confirmBox: el('a9-settings-skills-confirm'),
         targets: el('a9-settings-skills-targets'),
         confirmBtn: el('a9-settings-skills-confirm-btn'),
-        unreadyText: '请先打开本地工作区，并改为请求审批或完全访问后再安装。',
+        unreadyText: '当前工作区运行环境受限，暂时不能安装；请打开诊断查看原因。',
+        // ADR-0414：没有工作区时按钮禁用并直接说明下一步，不发出注定被拒的请求。
+        noWorkspaceText: SKILLS_WORKSPACE_REQUIRED,
       },
     ].filter(s => s.button || s.status || s.confirmBox);
   }
@@ -6271,7 +6455,8 @@
     const resultShown = ready && state.officeSkillsResultRoot !== null && state.officeSkillsResultRoot !== undefined
       && state.officeSkillsResultRoot === String(snapshot.workspaceRoot || '');
     for (const surface of surfaces) {
-      const { bar, button, status, confirmBox, confirmBtn, unreadyText } = surface;
+      const { bar, button, status, confirmBox, confirmBtn } = surface;
+      const unreadyText = snapshot ? surface.unreadyText : surface.noWorkspaceText;
       if (bar) bar.hidden = !(actionable || state.officeSkillsBusy || resultShown);
       if (!button || !status) continue;
       if (!ready) {
@@ -6309,7 +6494,7 @@
         confirmBox.hidden = true;
         delete confirmBox.dataset.workspaceRoot;
       }
-      if (!state.officeSkillsBusy && (!status.textContent || status.textContent === unreadyText)) {
+      if (!state.officeSkillsBusy && (!status.textContent || status.textContent === surface.unreadyText || status.textContent === surface.noWorkspaceText)) {
         status.textContent = '先预览将写入的 .agents/skills/ 目标路径再确认安装（不覆盖已有文件）。';
       }
     }
@@ -6356,6 +6541,10 @@
     if (state.browse && browseBlocked('安装内置办公技能')) return null;
     if (state.officeSkillsBusy || typeof a9.installOfficeSkills !== 'function') return null;
     const surfaces = officeSkillsSurfaces();
+    if (!state.snapshot) {
+      for (const surface of surfaces) if (surface.status) surface.status.textContent = SKILLS_WORKSPACE_REQUIRED;
+      return null;
+    }
     state.officeSkillsBusy = true;
     for (const surface of surfaces) {
       if (surface.button) surface.button.disabled = true;
@@ -6365,7 +6554,7 @@
     try {
       const response = await a9.installOfficeSkills();
       if (!response || response.ok !== true) {
-        const msg = errorMessage(response, '安装失败；若工作区已存在同名技能文件，已拒绝覆盖。');
+        const msg = settingsErrorMessage(response, '安装失败；若工作区已存在同名技能文件，已拒绝覆盖。', SKILLS_WORKSPACE_REQUIRED);
         for (const surface of surfaces) if (surface.status) surface.status.textContent = msg;
         return response;
       }
@@ -6377,7 +6566,7 @@
       await refreshSnapshot();
       return response;
     } catch (error) {
-      const errMsg = errorMessage(error, '内置办公技能安装失败。');
+      const errMsg = settingsErrorMessage(error, '内置办公技能安装失败。', SKILLS_WORKSPACE_REQUIRED);
       for (const surface of surfaces) if (surface.status) surface.status.textContent = errMsg;
       return null;
     } finally {
@@ -6827,8 +7016,15 @@
       : `分支 ${git.branch || '-'} · ${git.clean ? '无改动' : `${count} 处变更`}${mechanisms ? ` · 外部机制：${mechanisms}` : ''}${actions.length ? `。${actions.join('；')}。` : ''}`));
   }
 
+  // 只记录回填后的非秘密控件。空白的密钥和请求头值表示沿用已保存的凭据。
+  function providerFormSignature() {
+    const fields = ['url', 'model', 'quick-models', 'thinking', 'effort', 'images-mode', 'budget',
+      'composer-max', 'window', 'request-timeout', 'idle-timeout', 'ca', 'header-name', 'proxy-host', 'proxy-port'];
+    return JSON.stringify([el('a9-provider-remember').checked, ...fields.map(id => el('a9-provider-' + id)?.value)]);
+  }
+
   function providerValues() {
-    const provider = state.snapshot && state.snapshot.provider ? state.snapshot.provider : {};
+    const provider = currentProvider();
     const values = {
       baseUrl: el('a9-provider-url').value.trim(),
       model: el('a9-provider-model').value.trim(),
@@ -6896,6 +7092,11 @@
       values.proxy = null;
     }
     return values;
+  }
+
+  /** 当前模型设置：有工作区时来自快照；没有工作区时来自全局设置（ADR-0414）。 */
+  function currentProvider() {
+    return state.snapshot && state.snapshot.provider ? state.snapshot.provider : state.globalProvider || {};
   }
 
   /**
@@ -6991,46 +7192,56 @@
     if (state.browse && browseBlocked('修改模型设置')) return null;
     const values = providerValues();
     setFieldError('a9-provider-error', '');
+    // 错误统一显示在「保存并连接」旁；字段在收起的「高级连接参数 / 企业网络」里时自动展开并聚焦，并在文案中指明位置。
+    const fail = (message, fieldId, section) => {
+      setFieldError('a9-provider-error', section ? `${message}（见「${section}」）` : message);
+      if (fieldId) revealProviderField(fieldId);
+    };
     if (!values.baseUrl || !values.model) {
-      setFieldError('a9-provider-error', '请填写服务地址和模型 ID。');
+      fail('请填写服务地址和模型 ID。', !values.baseUrl ? 'a9-provider-url' : 'a9-provider-model');
       return;
     }
     if (Object.prototype.hasOwnProperty.call(values, 'contextBudgetChars')
       && (!Number.isSafeInteger(values.contextBudgetChars) || values.contextBudgetChars < 16000 || values.contextBudgetChars > 1000000)) {
-      setFieldError('a9-provider-error', '上下文预算必须是 16000～1000000 的整数。');
+      fail('上下文预算必须是 16000～1000000 的整数。', 'a9-provider-budget', '高级连接参数');
       return;
     }
     if (Object.prototype.hasOwnProperty.call(values, 'composerMaxChars')
       && (!Number.isSafeInteger(values.composerMaxChars) || values.composerMaxChars < 1000 || values.composerMaxChars > 1000000)) {
-      setFieldError('a9-provider-error', '输入框上限必须是 1000～1000000 的整数。');
+      fail('输入框上限必须是 1000～1000000 的整数。', 'a9-provider-composer-max', '高级连接参数');
       return;
     }
     const rangeChecks = [
-      ['contextWindowTokens', 8000, 2000000, '模型上下文窗口必须是 8000～2000000 的整数 Token。'],
-      ['requestTimeoutMs', 60000, 1800000, '总超时必须在 60～1800 秒之间。'],
-      ['idleTimeoutMs', 60000, 1800000, '空闲超时必须在 60～1800 秒之间。'],
+      ['contextWindowTokens', 8000, 2000000, '模型上下文窗口必须是 8000～2000000 的整数 Token。', 'a9-provider-window'],
+      ['requestTimeoutMs', 60000, 1800000, '总超时必须在 60～1800 秒之间。', 'a9-provider-request-timeout'],
+      ['idleTimeoutMs', 60000, 1800000, '空闲超时必须在 60～1800 秒之间。', 'a9-provider-idle-timeout'],
     ];
-    for (const [key, min, max, message] of rangeChecks) {
+    for (const [key, min, max, message, fieldId] of rangeChecks) {
       if (Object.prototype.hasOwnProperty.call(values, key) && values[key] !== null
         && (!Number.isSafeInteger(values[key]) || values[key] < min || values[key] > max)) {
-        setFieldError('a9-provider-error', message);
+        fail(message, fieldId, '高级连接参数');
         return;
       }
     }
     const headerName = el('a9-provider-header-name').value.trim();
     const headerValue = el('a9-provider-header-value').value;
-    const existingHeaderName = state.snapshot && state.snapshot.provider &&
-      Array.isArray(state.snapshot.provider.customHeaderNames)
-      ? state.snapshot.provider.customHeaderNames[0] || ''
-      : '';
+    const savedHeaderNames = currentProvider().customHeaderNames;
+    const existingHeaderName = Array.isArray(savedHeaderNames) ? savedHeaderNames[0] || '' : '';
     if ((!headerName && headerValue) || (headerName && !headerValue && headerName !== existingHeaderName)) {
-      setFieldError('a9-provider-error', '新的自定义 Header 名和值必须同时填写；已保存的同名值可留空以保留。');
+      fail('新的自定义 Header 名和值必须同时填写；已保存的同名值可留空以保留。',
+        headerName ? 'a9-provider-header-value' : 'a9-provider-header-name', '高级连接参数 › 企业网络');
       return;
     }
     const proxyHost = el('a9-provider-proxy-host').value.trim();
-    const proxyPortText = el('a9-provider-proxy-port').value;
+    const proxyPort = el('a9-provider-proxy-port');
+    const proxyPortText = proxyPort.value.trim();
+    const port = Number(proxyPortText);
+    if (proxyPort.validity?.badInput || (proxyPortText && (!Number.isSafeInteger(port) || port < 1 || port > 65535))) {
+      fail('代理端口必须是 1～65535 的整数。', 'a9-provider-proxy-port', '高级连接参数 › 企业网络');
+      return;
+    }
     if ((proxyHost && !proxyPortText) || (!proxyHost && proxyPortText)) {
-      setFieldError('a9-provider-error', '代理主机与端口必须同时填写，或同时清空。');
+      fail('代理主机与端口必须同时填写，或同时清空。', proxyHost ? 'a9-provider-proxy-port' : 'a9-provider-proxy-host', '高级连接参数 › 企业网络');
       return;
     }
     const button = el('a9-provider-apply');
@@ -7039,17 +7250,24 @@
     try {
       const response = await a9.configureProvider(values);
       if (!response || response.ok !== true) {
-        setFieldError('a9-provider-error', errorMessage(response, '模型设置保存失败，请检查服务地址、模型和密钥后重试。'));
+        const message = settingsErrorMessage(response, '模型设置保存失败，请检查服务地址、模型和密钥后重试。', PROVIDER_SCOPE_CHANGED);
+        setFieldError('a9-provider-error', message);
+        revealProviderErrorSection(message, response?.error?.code);
         return;
       }
+      state.providerRevision += 1;
       el('a9-provider-key').value = '';
       el('a9-provider-header-value').value = '';
       const snapshot = await refreshSnapshot();
-      const probe = snapshot && snapshot.provider && snapshot.provider.probe;
+      // 未打开工作区时没有执行快照：以全局设置（已随刷新更新）或本次保存回执中的测试结果为准。
+      const probe = snapshot && snapshot.provider ? snapshot.provider.probe
+        : state.globalProvider && state.globalProvider.probe || response.probe;
       setSettingsResult('a9-provider-result', probe && probe.classification === 'tool_calling'
         ? '已保存，模型连接正常，可以开始了。' : '已保存。连接检测未通过，请查看上方提示。', probe && probe.classification === 'tool_calling' ? 'ok' : 'warn');
     } catch (error) {
-      setFieldError('a9-provider-error', errorMessage(error, '模型设置保存失败，请检查服务地址、模型和密钥后重试。'));
+      const message = settingsErrorMessage(error, '模型设置保存失败，请检查服务地址、模型和密钥后重试。', PROVIDER_SCOPE_CHANGED);
+      setFieldError('a9-provider-error', message);
+      revealProviderErrorSection(message, error?.code);
     } finally {
       setButtonBusy(button, false);
     }
@@ -7059,36 +7277,52 @@
     if (state.browse && browseBlocked('修改模型设置')) return null;
     setFieldError('a9-provider-error', '');
     setSettingsResult('a9-provider-result', '');
+    if (!currentProvider().configured || el('a9-provider-key').value || el('a9-provider-header-value').value
+      || providerFormSignature() !== state.savedProviderFields) {
+      const message = '测试连接使用已保存的配置。请先点「保存并连接」测试当前填写的设置。';
+      setFieldError('a9-provider-error', message);
+      return { ok: false, error: { message } };
+    }
+    const revision = state.providerRevision;
+    const generation = state.snapshotGeneration;
+    const scope = state.snapshot?.scope;
+    const isCurrent = () => revision === state.providerRevision && (!scope || (
+      generation === state.snapshotGeneration && scope.workspaceId === state.snapshot?.scope?.workspaceId
+      && scope.conversationId === state.snapshot?.scope?.conversationId));
+    const stale = { ok: false, error: { code: 'A9_PROVIDER_PROBE_STALE' } };
     const button = el('a9-provider-probe');
     setButtonBusy(button, true, '正在测试…', '测试连接');
     try {
       const response = await a9.probeProvider();
-      const classification = response && response.ok === true
-        ? (response.probe && response.probe.hasToolCalling ? 'tool_calling' : 'chat_only')
+      const rejectedCode = response && response.ok !== true && response.error && response.error.code;
+      if (!isCurrent() || rejectedCode === 'A9_PROVIDER_PROBE_STALE') return stale;
+      if (rejectedCode === 'A9_SCOPE_REQUIRED' || rejectedCode === 'A9_SCOPE_STALE' || rejectedCode === 'A9_SCOPE_INVALID') {
+        // 请求没有到达模型服务：不改写连接状态，只说明下一步。
+        setFieldError('a9-provider-error', settingsErrorMessage(response, '', PROVIDER_SCOPE_CHANGED));
+        return { ok: false, error: { code: rejectedCode } };
+      }
+      const probe = response?.probe;
+      const classification = response?.ok === true && probe?.ok === true
+        ? (probe.hasToolCalling ? 'tool_calling' : 'chat_only')
         : 'unavailable';
-      text('a9-provider-probe-state', classification);
-      text('a9-provider-probe-label', `连接：${probeLabel(classification)}`);
-      setHidden('a9-provider-status', false);
-      if (!response || response.ok !== true) {
-        const message = errorMessage(response, '连接测试失败，请稍后重试。');
+      await refreshSnapshot(isCurrent);
+      if (!isCurrent() || (response?.ok === true && currentProvider().probe?.classification !== classification)) return stale;
+      if (classification === 'unavailable') {
+        const message = redactDiagnostic(probe?.error || errorMessage(response, '连接测试失败，请稍后重试。')).slice(0, 500);
         setFieldError('a9-provider-error', message);
-        setSettingsResult('a9-provider-result', '连接失败。请检查服务地址、密钥和网络（企业网络可在下方设置代理或证书）。', 'warn');
-        await refreshSnapshot();
-        return response;
+        setSettingsResult('a9-provider-result', '连接失败。请检查服务地址、密钥和网络（企业网络可在下方「高级连接参数 › 企业网络」设置代理或证书）。', 'warn');
+        return { ok: false, error: { message } };
       }
       setSettingsResult('a9-provider-result', classification === 'tool_calling' ? '连接正常，可以开始了。'
         : '已连通，但这个模型不支持工具调用，无法读写文件或运行命令。请换用支持工具调用的模型。',
       classification === 'tool_calling' ? 'ok' : 'warn');
-      await refreshSnapshot();
       return response;
     } catch (error) {
-      // A9-75：IPC 异常不再静默；原分类值记 unavailable，原因写进错误区和结果提示。
-      text('a9-provider-probe-state', 'unavailable');
-      text('a9-provider-probe-label', `连接：${probeLabel('unavailable')}`);
-      const message = errorMessage(error, '连接测试没有完成，请稍后重试。');
+      if (!isCurrent() || error?.code === 'A9_PROVIDER_PROBE_STALE') return stale;
+      const message = redactDiagnostic(errorMessage(error, '连接测试没有完成，请稍后重试。')).slice(0, 500);
       setFieldError('a9-provider-error', message);
       setSettingsResult('a9-provider-result', `连接测试没有完成：${message}`, 'warn');
-      return null;
+      return { ok: false, error: { message } };
     } finally {
       setButtonBusy(button, false);
     }
@@ -7113,6 +7347,10 @@
     if (state.browse && browseBlocked('修改 Shell 设置')) return null;
     setFieldError('a9-shell-settings-error', '');
     setSettingsResult('a9-shell-result', '');
+    if (!state.snapshot) {
+      setFieldError('a9-shell-settings-error', SHELL_WORKSPACE_REQUIRED);
+      return null;
+    }
     const button = el('a9-shell-apply');
     setButtonBusy(button, true, '正在保存…', '保存命令行设置');
     try {
@@ -7120,7 +7358,7 @@
       const response = await a9.configureShell(values);
       if (response && response.cancelled === true) { setSettingsResult('a9-shell-result', '已取消选择，设置没有改变。'); return; }
       if (!response || response.ok !== true) {
-        setFieldError('a9-shell-settings-error', errorMessage(response, '命令行设置保存失败，请稍后重试。'));
+        setFieldError('a9-shell-settings-error', settingsErrorMessage(response, '命令行设置保存失败，请稍后重试。', SHELL_WORKSPACE_REQUIRED));
         return;
       }
       // 环境值不通过 snapshot/回执重新展示；再次修改时需输入完整覆盖。
@@ -7129,17 +7367,1046 @@
       await refreshSnapshot();
       if (typeof showActionToast === 'function') showActionToast('命令行与工作区环境设置已保存');
     } catch (error) {
-      setFieldError('a9-shell-settings-error', errorMessage(error, '命令行设置保存失败，请稍后重试。'));
+      setFieldError('a9-shell-settings-error', settingsErrorMessage(error, '命令行设置保存失败，请稍后重试。', SHELL_WORKSPACE_REQUIRED));
     } finally {
       setButtonBusy(button, false);
     }
   }
 
+  /** ADR-0414：设置抽屉三页（WAI-ARIA tabs：左右方向键、Home/End 切换，只有当前页可 Tab 聚焦）。 */
+  function selectSettingsTab(name, focus) {
+    if (!SETTINGS_TAB_IDS.includes(name)) return;
+    SETTINGS_TAB_IDS.forEach((tabName) => {
+      const tab = el(`settings-tab-${tabName}`);
+      const panel = el(`settings-panel-${tabName}`);
+      const active = tabName === name;
+      if (tab) {
+        tab.setAttribute('aria-selected', String(active));
+        tab.tabIndex = active ? 0 : -1;
+      }
+      if (panel) panel.hidden = !active;
+    });
+    state.settingsTab = name;
+    const tab = el(`settings-tab-${name}`);
+    if (focus && tab && typeof tab.focus === 'function') tab.focus();
+  }
+
+  /** 折叠区里的字段出错时展开它并把焦点移到该字段，避免错误藏在收起的区域里。 */
+  function revealProviderField(id) {
+    const field = el(id);
+    if (!field) return;
+    selectSettingsTab('model');
+    const network = ['a9-provider-ca', 'a9-provider-header-name', 'a9-provider-header-value', 'a9-provider-proxy-host', 'a9-provider-proxy-port'];
+    const advanced = ['a9-provider-composer-max', 'a9-provider-window', 'a9-provider-budget', 'a9-provider-request-timeout',
+      'a9-provider-idle-timeout', 'a9-provider-images-mode'].concat(network);
+    if (advanced.includes(id) && el('a9-provider-advanced')) el('a9-provider-advanced').open = true;
+    if (network.includes(id) && el('a9-provider-network')) el('a9-provider-network').open = true;
+    if (typeof field.focus === 'function') field.focus();
+  }
+  function revealProviderErrorSection(message, code) {
+    if (String(code) === '103') return revealProviderField('a9-provider-ca');
+    const fields = [
+      [/proxy.*port|代理.*端口/i, 'proxy-port'],
+      [/proxy|代理/i, 'proxy-host'],
+      [/caBundle|\bCA\b|证书|TLS|certificate/i, 'ca'],
+      [/(header|请求头).*值|header value/i, 'header-value'],
+      [/header|请求头/i, 'header-name'],
+      [/idleTimeout|空闲超时/i, 'idle-timeout'],
+      [/timeout|超时/i, 'request-timeout'],
+      [/budget|预算/i, 'budget'],
+      [/context|上下文/i, 'window'],
+      [/composer|输入框/i, 'composer-max'],
+      [/image|图片/i, 'images-mode'],
+    ];
+    const match = fields.find(([pattern]) => pattern.test(message));
+    if (match) revealProviderField('a9-provider-' + match[1]);
+  }
+
+  /** 工作区与技能页、命令行环境：没有工作区时禁用并说明下一步；模型连接页不受影响。 */
+  function renderSettingsWorkspace(snapshot) {
+    const workspace = snapshot && snapshot.workspaceRoot ? String(snapshot.workspaceRoot) : '';
+    const ready = Boolean(snapshot && snapshot.status === 'ready');
+    const status = el('settings-workspace-state');
+    if (status) {
+      status.dataset.state = !snapshot ? 'none' : ready ? 'ready' : 'restricted';
+      status.textContent = !snapshot
+        ? '尚未打开工作区。模型连接不受影响，可在「模型连接」中配置和测试；内置办公技能和命令行环境需要先打开工作区。'
+        : ready
+          ? `当前工作区：${workspace || '-'}（权限：${snapshot.modeScope === 'conversation' && snapshot.mode === 'read_only' ? '只读并行'
+            : snapshot.mode === 'full_access' && snapshot.autoApprove === true ? '完全访问' : modeLabel(snapshot.mode)}）`
+          : `当前工作区：${workspace || '-'}。运行环境受限，暂时只能查看；请打开诊断查看原因。`;
+    }
+    setHidden('settings-open-workspace', Boolean(snapshot));
+    const shellLocked = !snapshot;
+    // 只在“有 / 无工作区”切换时改禁用状态，避免轮询刷新把正在保存的按钮重新启用。
+    if (state.settingsShellLocked !== shellLocked) {
+      state.settingsShellLocked = shellLocked;
+      ['a9-shell-kind', 'a9-shell-env', 'a9-shell-apply'].forEach((id) => {
+        const node = el(id);
+        if (node) node.disabled = shellLocked;
+      });
+    }
+    setHidden('a9-shell-workspace-note', !shellLocked);
+    if (shellLocked) {
+      text('a9-shell-settings-state', '打开工作区后自动识别（安装包自带 BusyBox ash 时优先使用），无需设置。');
+      text('a9-shell-summary', '打开工作区后可用');
+      setFieldError('a9-shell-settings-error', '');
+      setSettingsResult('a9-shell-result', '');
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // A9-81 阶段 2（ADR-0400、ADR-0416）：检查器「知识库」页与消息「存入知识库」。
+  // 只经过 a9.knowledge.* 窄请求，渲染层从不读取 .knowledge/ 或索引库。写入分两步：主进程先生成
+  // 完整预览（每个拟写入文件的全部字节），用户核对后按预览摘要确认；未确认的内容不会写入。
+  // 只读分析下新增、编辑与废弃全部禁用（主进程同样拒绝），状态、同步与检索照常可用。
+  // ------------------------------------------------------------------
+  function knowledgeState() {
+    if (!state.knowledge) {
+      state.knowledge = {
+        key: '', generation: 0, loaded: false,
+        status: null, statusLoading: false, statusError: '', statusToken: 0, uncoveredStart: 0, uncoveredStarts: [],
+        syncing: false, syncRunId: 0, cancelling: false, syncNote: '', syncTone: 'info',
+        search: { query: '', sources: 'all', includeSuperseded: false, items: [], nextStart: null, total: 0, loading: false, ran: false, note: '', token: 0 },
+        memories: { filter: 'active', items: [], nextStart: null, total: 0, counts: null, loading: false, error: '', token: 0 },
+        detail: null, detailToken: 0, write: null,
+      };
+    }
+    return state.knowledge;
+  }
+  function knowledgeAccess(snapshot) {
+    if (!snapshot || !snapshot.workspaceRoot) return 'no_workspace';
+    if (snapshot.status !== 'ready') return 'unavailable';
+    if (state.browse) return 'browse';
+    return snapshot.mode === 'full_access' ? 'writable' : 'read_only';
+  }
+  function knowledgeReadable() {
+    const access = knowledgeAccess(state.snapshot);
+    return access === 'writable' || access === 'read_only' || access === 'browse';
+  }
+  function knowledgeApi(name) {
+    const method = a9 ? a9[name] : undefined;
+    return typeof method === 'function' ? method : null;
+  }
+  async function knowledgeRequest(name, args) {
+    const method = knowledgeApi(name);
+    if (!method) return { ok: false, error: { code: 'A9_ACTION_UNAVAILABLE', message: '当前版本不支持知识库面板。' } };
+    try { return await method(...args); }
+    catch (error) { return { ok: false, transportError: true, error: { code: error && error.code, message: error && error.message } }; }
+  }
+  /** 作用域与权限错误换成中文的下一步，不显示裸错误码。 */
+  function knowledgeErrorText(response, fallback) {
+    const error = response && response.error ? response.error : response;
+    const code = error && typeof error.code === 'string' ? error.code : '';
+    if (code === 'A9_SCOPE_REQUIRED' || code === 'A9_WORKSPACE_REQUIRED') return '请先打开一个本地工作区。';
+    if (code === 'A9_SCOPE_STALE' || code === 'A9_SCOPE_INVALID') return '工作区或对话刚刚发生变化，请稍后重试。';
+    if (code === 'A9_MODE_READ_ONLY') return '当前为只读分析，不能写入知识库；请点顶部「权限」切换为可写模式后重试。';
+    if (code === 'A9_CONVERSATION_BUSY') return '当前对话正在运行任务，请等本轮结束后再写入知识库。';
+    if (code === 'A9_AUDIT_PERSISTENCE_FAILED') return '必需记录保存失败，后续写入已暂停。请核对「改动」和记忆列表，修复持久化问题后重新打开工作区。';
+    if (code === 'A9_OFFICE_BUSY') return '知识库索引正被其他任务使用，请稍后再试。';
+    if (code === 'A9_PAYLOAD_INVALID') return '填写的内容不符合要求，请检查标题、正文与标签后重试。';
+    return errorMessage(response, fallback);
+  }
+  function knowledgeTime(value) {
+    const time = Date.parse(value);
+    return Number.isFinite(time) ? new Date(time).toLocaleString() : '';
+  }
+  function knowledgeElement(tag, className, value) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (value !== undefined) node.textContent = String(value);
+    return node;
+  }
+  /** 与主进程一致的 UTF-8 字节数（单独的代理项按替换字符 3 字节计）。 */
+  function utf8Length(value) {
+    let bytes = 0;
+    for (let index = 0; index < value.length; index += 1) {
+      const code = value.charCodeAt(index);
+      if (code < 0x80) bytes += 1;
+      else if (code < 0x800) bytes += 2;
+      else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length && (value.charCodeAt(index + 1) & 0xfc00) === 0xdc00) {
+        bytes += 4;
+        index += 1;
+      } else bytes += 3;
+    }
+    return bytes;
+  }
+  function knowledgeLocationText(location) {
+    if (!location || typeof location !== 'object') return '';
+    const parts = [];
+    if (location.kind === 'memory' && location.id) parts.push(`记忆 ${location.id}`);
+    if (location.sheet !== undefined) parts.push(`工作表「${location.sheet}」`);
+    if (location.page !== undefined) parts.push(`第 ${location.page} 页`);
+    if (location.slide !== undefined) parts.push(`第 ${location.slide} 张幻灯片`);
+    if (location.row !== undefined) parts.push(`第 ${location.row} 行`);
+    if (location.line !== undefined) parts.push(`第 ${location.line} 行`);
+    if (location.paragraph !== undefined) parts.push(`第 ${location.paragraph} 段`);
+    if (location.part !== undefined) parts.push(`第 ${location.part} 部分`);
+    if (location.kind === 'mail_subject') parts.push('邮件主题');
+    if (Array.isArray(location.headingPath) && location.headingPath.length) parts.push(location.headingPath.join(' › '));
+    if (!parts.length) {
+      Object.keys(location).filter(key => key !== 'kind' && ['string', 'number'].includes(typeof location[key])).slice(0, 4)
+        .forEach(key => parts.push(`${key} ${location[key]}`));
+    }
+    return parts.join(' · ');
+  }
+  function knowledgeSourceLabel(entry) {
+    const label = typeof entry.label === 'string' ? entry.label.replace(/^\[|\]$/g, '') : '';
+    return label || KNOWLEDGE_SOURCE_LABELS[entry.category] || '资料';
+  }
+  function notifyKnowledgeAccess(access) {
+    if (access === 'browse') { browseBlocked('写入知识库'); return; }
+    if (access === 'read_only') {
+      showToast('当前为只读分析', '只读分析下不能写入知识库。切换为可写权限后再试。',
+        state.snapshot ? { label: '切换权限', run: () => configureModeDialog(state.snapshot, true) } : null, 'info');
+      return;
+    }
+    showToast(access === 'no_workspace' ? '请先打开工作区' : '运行环境暂不可用', KNOWLEDGE_ACCESS_TEXT[access] || '', null, 'info');
+  }
+
+  /** 快照变化时：空态、只读态、写入入口与消息按钮的可用性；工作区变化时清空旧工作区的面板数据。 */
+  function renderKnowledgeAvailability(snapshot) {
+    const access = knowledgeAccess(snapshot);
+    const known = access === 'writable' || access === 'read_only' || access === 'browse';
+    const ks = knowledgeState();
+    const key = known ? String(snapshot.workspaceRoot) : '';
+    // 快照轮询会频繁调用本函数：只在工作区或权限变化时重绘面板，避免反复重建列表。
+    const changed = ks.key !== key || ks.renderedAccess !== access;
+    if (ks.key !== key) resetKnowledge(key);
+    text('knowledge-empty', known ? '' : KNOWLEDGE_ACCESS_TEXT[access]);
+    setHidden('knowledge-empty', known);
+    setHidden('knowledge-body', !known);
+    const writable = access === 'writable';
+    text('knowledge-readonly-note', writable || !known ? '' : KNOWLEDGE_ACCESS_TEXT[access]);
+    setHidden('knowledge-readonly-note', writable || !known);
+    const newButton = el('knowledge-memory-new');
+    if (newButton) {
+      newButton.disabled = !writable;
+      newButton.title = writable ? '新增一条已确认记忆（先预览再确认）' : (KNOWLEDGE_ACCESS_TEXT[access] || '');
+    }
+    renderKnowledgeDetailActions();
+    syncKnowledgeCaptureButtons(access);
+    const write = ks.write;
+    if (write && !write.busy && changed) {
+      // 表单打开期间权限变化：改为只读时禁用预览与确认并说明原因；恢复可写时还原按钮。
+      const reason = KNOWLEDGE_ACCESS_TEXT[access] || KNOWLEDGE_ACCESS_TEXT.read_only;
+      const errorNode = el('knowledge-write-error');
+      if (!writable) setFieldError('knowledge-write-error', reason);
+      else if (errorNode && Object.values(KNOWLEDGE_ACCESS_TEXT).includes(errorNode.textContent)) setFieldError('knowledge-write-error', '');
+      showKnowledgeWriteStep(write.preview ? 'preview' : 'edit');
+    }
+    if (changed) {
+      ks.renderedAccess = access;
+      renderKnowledgeStatus();
+      renderKnowledgeSearch();
+    }
+  }
+  function resetKnowledge(key) {
+    const ks = knowledgeState();
+    ks.key = key;
+    ks.generation += 1;
+    ks.loaded = false;
+    ks.status = null;
+    ks.statusLoading = false;
+    ks.statusError = '';
+    ks.uncoveredStart = 0;
+    ks.uncoveredStarts = [];
+    ks.syncing = false;
+    ks.cancelling = false;
+    ks.syncNote = '';
+    ks.syncTone = 'info';
+    const input = el('knowledge-search-input');
+    if (input) input.value = '';
+    clearKnowledgeSearch();
+    Object.assign(ks.memories, { items: [], nextStart: null, total: 0, counts: null, loading: false, error: '', truncated: false });
+    ks.detail = null;
+    clearKnowledgeWrite();
+    renderKnowledgeMemories();
+    renderKnowledgeDetail();
+  }
+  function loadKnowledgePanel() {
+    if (!knowledgeReadable()) return;
+    const ks = knowledgeState();
+    ks.loaded = true;
+    void loadKnowledgeStatus(ks.uncoveredStart);
+    void loadKnowledgeMemories(true);
+  }
+
+  async function loadKnowledgeStatus(start, previousStarts = knowledgeState().uncoveredStarts) {
+    const ks = knowledgeState();
+    if (!knowledgeReadable() || ks.syncing) return;
+    const generation = ks.generation;
+    const token = ++ks.statusToken;
+    ks.statusLoading = true;
+    renderKnowledgeStatus();
+    const response = await knowledgeRequest('getKnowledgeStatus', [{ uncoveredStart: start || 0, uncoveredLimit: KNOWLEDGE_PAGE }]);
+    if (generation !== ks.generation || token !== ks.statusToken) return;
+    ks.statusLoading = false;
+    if (response && response.ok && response.status) {
+      ks.status = response.status;
+      ks.statusError = '';
+      ks.uncoveredStart = start || 0;
+      ks.uncoveredStarts = previousStarts;
+    } else {
+      ks.statusError = `知识库状态读取失败：${knowledgeErrorText(response, '请稍后重试')}`;
+    }
+    renderKnowledgeStatus();
+  }
+  function knowledgeReasonSummary(uncovered) {
+    const byReason = uncovered.byReason || {};
+    return Object.keys(byReason).filter(reason => byReason[reason] > 0)
+      .map(reason => `${KNOWLEDGE_REASON_LABELS[reason] || reason} ${byReason[reason]}`).join(' · ');
+  }
+  function renderKnowledgeStatus() {
+    const ks = knowledgeState();
+    const status = ks.status;
+    const initialized = Boolean(status && status.initialized);
+    let badge = '未读取';
+    if (ks.syncing) badge = ks.cancelling ? '正在取消…' : '同步中…';
+    else if (ks.statusLoading) badge = '读取中…';
+    else if (status && !initialized) badge = '尚未建立';
+    else if (status) badge = status.lastSyncAt ? '已同步' : '尚未同步';
+    text('knowledge-sync-state', badge);
+    const badgeNode = el('knowledge-sync-state');
+    if (badgeNode && badgeNode.dataset) badgeNode.dataset.state = ks.syncing ? 'syncing' : '';
+    const files = initialized ? status.indexedFiles : null;
+    const memories = initialized ? status.memories || {} : null;
+    text('knowledge-stat-files', files ? files.total : '-');
+    text('knowledge-stat-files-detail', files ? `文档 ${files.document} · 知识卡 ${files.wiki} · 记忆 ${files.memory}` : '');
+    text('knowledge-stat-chunks', initialized ? status.chunks : '-');
+    text('knowledge-stat-memories', memories ? memories.active || 0 : '-');
+    text('knowledge-stat-memories-detail', memories ? `已废止 ${memories.superseded || 0}` : '');
+    text('knowledge-stat-synced', initialized ? (knowledgeTime(status.lastSyncAt) || '尚未同步') : '-');
+    let freshness = '';
+    if (status && !initialized) freshness = '工作目录尚未创建，暂无可索引的文件。首次在此工作区保存文件后再同步。';
+    else if (initialized && status.freshness) {
+      const changed = status.freshness.changedFiles || 0;
+      const removed = status.freshness.removedFiles || 0;
+      freshness = changed || removed
+        ? `有 ${changed} 个文件变更、${removed} 个文件移除尚未进入索引；点「立即同步」更新。` : '索引与工作区文件一致。';
+      if (status.freshness.scanComplete === false) freshness += '文件数量超过单次检查上限，部分文件未检查。';
+    }
+    text('knowledge-freshness', freshness);
+    setHidden('knowledge-freshness', !freshness);
+    setFieldError('knowledge-error', ks.statusError);
+    const sync = el('knowledge-sync');
+    if (sync) {
+      sync.disabled = ks.syncing || !knowledgeReadable();
+      sync.textContent = ks.syncing ? '同步中…' : '立即同步';
+      if (typeof sync.setAttribute === 'function') sync.setAttribute('aria-busy', ks.syncing ? 'true' : 'false');
+    }
+    const cancel = el('knowledge-sync-cancel');
+    if (cancel) {
+      cancel.hidden = !ks.syncing;
+      cancel.disabled = ks.cancelling;
+    }
+    const result = el('knowledge-sync-result');
+    if (result) {
+      result.textContent = ks.syncNote;
+      result.hidden = !ks.syncNote;
+      if (result.dataset) result.dataset.tone = ks.syncTone;
+    }
+    renderKnowledgeUncovered();
+  }
+  function renderKnowledgeUncovered() {
+    const ks = knowledgeState();
+    const uncovered = ks.status && ks.status.initialized ? ks.status.uncovered : null;
+    const total = uncovered ? uncovered.total : 0;
+    text('knowledge-uncovered-count', total);
+    const parts = [];
+    if (uncovered) {
+      parts.push(total ? `共 ${total} 个文件没有进入索引。` : '所有可识别的文件都已进入索引。');
+      const reasons = knowledgeReasonSummary(uncovered);
+      if (reasons) parts.push(`原因：${reasons}。`);
+      if (uncovered.redacted) parts.push(`其中 ${uncovered.redacted} 个文件疑似含敏感信息，路径已隐藏。`);
+    }
+    text('knowledge-uncovered-summary', parts.join(''));
+    const list = el('knowledge-uncovered-list');
+    if (list && typeof list.replaceChildren === 'function') {
+      list.replaceChildren();
+      for (const item of uncovered ? uncovered.items : []) {
+        const row = knowledgeElement('li', 'knowledge-uncovered-item');
+        const redacted = item.redacted || item.reason === 'SENSITIVE_DATA_BLOCKED' || String(item.path).startsWith('[redacted]:');
+        const path = knowledgeElement('span', 'knowledge-uncovered-path', redacted ? '已隐藏的路径（疑似含敏感信息）' : item.path);
+        if (!redacted) path.title = item.path;
+        row.appendChild(path);
+        row.appendChild(knowledgeElement('span', 'knowledge-reason', KNOWLEDGE_REASON_LABELS[item.reason] || item.reason));
+        list.appendChild(row);
+      }
+    }
+    const start = ks.uncoveredStart;
+    const hasPrevious = ks.uncoveredStarts.length > 0;
+    const hasNext = Number.isSafeInteger(uncovered?.nextStart) && uncovered.nextStart > start;
+    const shown = uncovered ? uncovered.items.length : 0;
+    text('knowledge-uncovered-page', shown ? `显示 ${start + 1}–${start + shown} / ${total}` : '');
+    const prev = el('knowledge-uncovered-prev');
+    if (prev) prev.disabled = ks.statusLoading || !hasPrevious;
+    const next = el('knowledge-uncovered-next');
+    if (next) next.disabled = ks.statusLoading || !hasNext;
+    setHidden('knowledge-uncovered-pager', !hasPrevious && !hasNext);
+  }
+  function pageKnowledgeUncovered(direction) {
+    const ks = knowledgeState();
+    const uncovered = ks.status && ks.status.initialized ? ks.status.uncovered : null;
+    if (!uncovered || ks.statusLoading || ks.syncing) return;
+    if (direction > 0 && Number.isSafeInteger(uncovered.nextStart) && uncovered.nextStart > ks.uncoveredStart) {
+      void loadKnowledgeStatus(uncovered.nextStart, [...ks.uncoveredStarts, ks.uncoveredStart]);
+    } else if (direction < 0 && ks.uncoveredStarts.length) {
+      const previous = ks.uncoveredStarts.slice(0, -1);
+      void loadKnowledgeStatus(ks.uncoveredStarts[previous.length], previous);
+    }
+  }
+
+  function knowledgeSyncSummary(sync) {
+    if (sync.status === 'uninitialized') return '工作目录尚未创建，没有可同步的文件。';
+    const facts = [];
+    if (sync.scannedFiles !== undefined) facts.push(`检查 ${sync.scannedFiles} 个文件`);
+    if (sync.processedFiles !== undefined) facts.push(`新处理 ${sync.processedFiles} 个`);
+    if (sync.unchangedFiles !== undefined) facts.push(`未变化 ${sync.unchangedFiles} 个`);
+    if (sync.removedFiles) facts.push(`移除 ${sync.removedFiles} 个`);
+    if (sync.totalChunks !== undefined) facts.push(`切片共 ${sync.totalChunks} 个`);
+    facts.push(`未覆盖 ${sync.uncoveredTotal || 0} 个`);
+    if (Number.isFinite(sync.durationMs)) facts.push(`用时 ${(sync.durationMs / 1000).toFixed(1)} 秒`);
+    const lead = sync.status === 'partial'
+      ? `本次同步未处理完全部文件${sync.pendingFiles ? `（还剩 ${sync.pendingFiles} 个）` : ''}，可再次点「立即同步」继续：`
+      : '同步完成：';
+    return `${lead}${facts.join('，')}。只更新了应用数据中的索引缓存，没有改动工作区文件。`;
+  }
+  async function runKnowledgeSync() {
+    const ks = knowledgeState();
+    if (ks.syncing || !knowledgeReadable()) return;
+    const generation = ks.generation;
+    const syncRunId = ++ks.syncRunId;
+    ks.syncing = true;
+    ks.cancelling = false;
+    ks.statusToken += 1;
+    ks.statusLoading = false;
+    ks.syncNote = '正在同步知识库索引…只更新应用数据中的索引缓存，不改动工作区文件。';
+    ks.syncTone = 'info';
+    renderKnowledgeStatus();
+    const response = await knowledgeRequest('syncKnowledge', []);
+    if (generation !== ks.generation || syncRunId !== ks.syncRunId) return;
+    ks.syncing = false;
+    ks.cancelling = false;
+    if (response && response.ok && response.sync) {
+      ks.syncNote = knowledgeSyncSummary(response.sync);
+      ks.syncTone = response.sync.status === 'partial' ? 'warn' : 'success';
+    } else if (response && response.cancelled) {
+      ks.syncNote = errorMessage(response, '已取消同步。');
+      ks.syncTone = 'warn';
+    } else {
+      ks.syncNote = `同步失败：${knowledgeErrorText(response, '请稍后重试')}`;
+      ks.syncTone = 'error';
+    }
+    invalidateKnowledgeSearch();
+    renderKnowledgeStatus();
+    void loadKnowledgeStatus(0, []);
+    void loadKnowledgeMemories(true);
+  }
+  async function cancelKnowledgeSync() {
+    const ks = knowledgeState();
+    if (!ks.syncing || ks.cancelling) return;
+    const { generation, syncRunId } = ks;
+    ks.cancelling = true;
+    renderKnowledgeStatus();
+    const response = await knowledgeRequest('cancelKnowledgeSync', []);
+    if (generation !== ks.generation || syncRunId !== ks.syncRunId || !ks.syncing) return;
+    if (!response || !response.ok || !response.cancelled) {
+      ks.cancelling = false;
+      ks.syncNote = response && response.ok ? '同步已经结束，无需取消。' : `取消失败：${knowledgeErrorText(response, '请稍后重试')}`;
+      ks.syncTone = 'warn';
+    }
+    renderKnowledgeStatus();
+  }
+
+  function clearKnowledgeSearch(note = '') {
+    const search = knowledgeState().search;
+    search.token += 1;
+    Object.assign(search, { query: '', items: [], nextStart: null, total: 0, loading: false, ran: false, note });
+    renderKnowledgeSearch();
+  }
+  function invalidateKnowledgeSearch() {
+    const search = knowledgeState().search;
+    const query = String(el('knowledge-search-input')?.value || '').trim();
+    clearKnowledgeSearch(query && (search.loading || search.ran) ? '知识库可能已更新，请重新检索。' : '');
+  }
+
+  async function runKnowledgeSearch(more) {
+    const ks = knowledgeState();
+    const search = ks.search;
+    if (!knowledgeReadable()) return;
+    if (!more) {
+      const input = el('knowledge-search-input');
+      const query = input ? String(input.value || '').trim() : '';
+      if (!query) {
+        clearKnowledgeSearch('请输入要检索的关键词。');
+        return;
+      }
+      const source = el('knowledge-search-source');
+      const superseded = el('knowledge-search-superseded');
+      search.query = query.slice(0, 256);
+      search.sources = source && KNOWLEDGE_SOURCES.includes(source.value) ? source.value : 'all';
+      search.includeSuperseded = Boolean(superseded && superseded.checked);
+      search.items = [];
+      search.nextStart = null;
+    } else if (search.nextStart === null || search.nextStart === undefined || search.loading) return;
+    const generation = ks.generation;
+    const token = ++search.token;
+    const payload = { query: search.query, sources: search.sources, includeSuperseded: search.includeSuperseded, limit: 10,
+      ...(more ? { start: search.nextStart } : {}) };
+    search.loading = true;
+    search.note = '正在检索…';
+    renderKnowledgeSearch();
+    const response = await knowledgeRequest('searchKnowledge', [payload]);
+    if (generation !== ks.generation || token !== search.token) return;
+    search.loading = false;
+    search.ran = true;
+    if (!response || !response.ok || !response.search) {
+      search.note = `检索失败：${knowledgeErrorText(response, '请稍后重试')}`;
+      renderKnowledgeSearch();
+      return;
+    }
+    const result = response.search;
+    search.items = more ? search.items.concat(result.items || []) : (result.items || []);
+    search.total = result.total || 0;
+    search.nextStart = result.nextStart === undefined ? null : result.nextStart;
+    const scope = `${KNOWLEDGE_SOURCE_FILTER_LABELS[search.sources] || '全部'}${search.includeSuperseded ? '（含已废止）' : ''}`;
+    if (!result.initialized) search.note = '工作目录尚未创建，暂无可检索的内容。';
+    else if (!search.items.length) search.note = `在「${scope}」中没有找到相关内容。`;
+    else search.note = `在「${scope}」中找到 ${search.total} 条结果，显示 ${search.items.length} 条。`;
+    if (result.freshness && result.freshness.status === 'partial') search.note += '仍有变更文件未进入索引，需要完整结果时先点「立即同步」。';
+    renderKnowledgeSearch();
+  }
+  function renderKnowledgeSearch() {
+    const search = knowledgeState().search;
+    text('knowledge-search-state', search.note);
+    const go = el('knowledge-search-go');
+    if (go) go.disabled = search.loading || !knowledgeReadable();
+    const list = el('knowledge-search-results');
+    if (list && typeof list.replaceChildren === 'function') {
+      list.replaceChildren();
+      for (const entry of search.items) {
+        const item = knowledgeElement('li', 'knowledge-hit');
+        if (item.dataset) item.dataset.category = String(entry.category || '');
+        const head = knowledgeElement('div', 'knowledge-hit-head');
+        head.appendChild(knowledgeElement('span', 'knowledge-source', knowledgeSourceLabel(entry)));
+        head.appendChild(knowledgeElement('span', 'knowledge-hit-path', entry.path));
+        if (entry.memory && entry.memory.status === 'superseded') head.appendChild(knowledgeElement('span', 'knowledge-superseded', '已废止'));
+        item.appendChild(head);
+        const location = knowledgeLocationText(entry.location);
+        if (location) item.appendChild(knowledgeElement('p', 'knowledge-hit-location', `位置：${location}`));
+        item.appendChild(knowledgeElement('p', 'knowledge-hit-text', entry.text));
+        const meta = [];
+        if (entry.indexedAt) meta.push(`索引于 ${knowledgeTime(entry.indexedAt)}`);
+        if (entry.fileSha256) meta.push(`文件 SHA-256 ${String(entry.fileSha256).slice(0, 12)}…`);
+        if (meta.length) item.appendChild(knowledgeElement('p', 'knowledge-hit-meta', meta.join(' · ')));
+        const memoryId = entry.location && entry.location.kind === 'memory' ? entry.location.id : '';
+        if (memoryId) {
+          const open = knowledgeElement('button', 'knowledge-link', '查看记忆');
+          open.type = 'button';
+          open.addEventListener('click', () => { void openKnowledgeMemory(memoryId); });
+          item.appendChild(open);
+        }
+        list.appendChild(item);
+      }
+    }
+    const more = el('knowledge-search-more');
+    if (more) {
+      more.hidden = search.nextStart === null || search.nextStart === undefined || search.nextStart > 199;
+      more.disabled = search.loading;
+    }
+  }
+
+  async function loadKnowledgeMemories(reset) {
+    const ks = knowledgeState();
+    const list = ks.memories;
+    if (!knowledgeReadable()) return;
+    const filter = el('knowledge-memory-filter');
+    if (filter && KNOWLEDGE_MEMORY_FILTERS.includes(filter.value)) list.filter = filter.value;
+    const start = reset ? 0 : list.nextStart;
+    if (!reset && (start === null || start === undefined || list.loading)) return;
+    const generation = ks.generation;
+    const token = ++list.token;
+    list.loading = true;
+    renderKnowledgeMemories();
+    const response = await knowledgeRequest('listKnowledgeMemories', [{ status: list.filter, start, limit: KNOWLEDGE_PAGE }]);
+    if (generation !== ks.generation || token !== list.token) return;
+    list.loading = false;
+    if (!response || !response.ok || !response.memories) {
+      list.error = `记忆列表读取失败：${knowledgeErrorText(response, '请稍后重试')}`;
+      renderKnowledgeMemories();
+      return;
+    }
+    const page = response.memories;
+    list.items = reset ? (page.items || []) : list.items.concat(page.items || []);
+    list.nextStart = page.nextStart === undefined ? null : page.nextStart;
+    list.total = page.total || 0;
+    list.counts = page.counts || null;
+    list.truncated = page.truncated === true;
+    list.error = '';
+    renderKnowledgeMemories();
+  }
+  function renderKnowledgeMemories() {
+    const list = knowledgeState().memories;
+    const counts = list.counts;
+    text('knowledge-memory-count', counts ? (counts.active || 0) : 0);
+    setHidden('knowledge-memory-count', !counts);
+    const host = el('knowledge-memory-list');
+    if (host && typeof host.replaceChildren === 'function') {
+      host.replaceChildren();
+      for (const memory of list.items) {
+        const item = knowledgeElement('li', 'knowledge-memory');
+        if (item.dataset) item.dataset.status = String(memory.status || '');
+        const head = knowledgeElement('div', 'knowledge-memory-head');
+        const open = knowledgeElement('button', 'knowledge-memory-open', memory.title);
+        open.type = 'button';
+        open.setAttribute('aria-label', `查看记忆：${memory.title}`);
+        open.addEventListener('click', () => { void openKnowledgeMemory(memory.id); });
+        head.appendChild(open);
+        head.appendChild(knowledgeElement('span', 'knowledge-memory-status', memory.status === 'superseded' ? '已废止' : '有效'));
+        item.appendChild(head);
+        const meta = [knowledgeTime(memory.updatedAt), Array.isArray(memory.tags) && memory.tags.length ? `标签：${memory.tags.join('、')}` : '']
+          .filter(Boolean).join(' · ');
+        if (meta) item.appendChild(knowledgeElement('p', 'knowledge-memory-meta', meta));
+        if (memory.excerpt) item.appendChild(knowledgeElement('p', 'knowledge-memory-excerpt', memory.excerpt));
+        host.appendChild(item);
+      }
+    }
+    let empty = '';
+    if (list.error) empty = list.error;
+    else if (list.loading && !list.items.length) empty = '正在读取已存记忆…';
+    else if (!list.items.length) empty = list.filter === 'superseded' ? '没有已废止的记忆。' : '还没有已存记忆。可以在对话回复下点「存入知识库」，或点「新增记忆」。';
+    text('knowledge-memory-empty', empty);
+    setHidden('knowledge-memory-empty', !empty);
+    const unavailable = counts ? counts.unavailable || 0 : 0;
+    const notes = [];
+    if (unavailable) notes.push(`有 ${unavailable} 个记忆文件无法读取（格式无效或疑似含敏感信息），已从列表中隐藏。`);
+    if (list.truncated) notes.push('记忆文件较多。此列表只读取按文件名排序的最后 500 个记忆文件。');
+    text('knowledge-memory-note', notes.join(''));
+    setHidden('knowledge-memory-note', !notes.length);
+    const more = el('knowledge-memory-more');
+    if (more) {
+      more.hidden = list.nextStart === null || list.nextStart === undefined;
+      more.disabled = list.loading;
+    }
+  }
+
+  async function openKnowledgeMemory(id) {
+    const ks = knowledgeState();
+    if (!knowledgeReadable() || typeof id !== 'string') return;
+    const generation = ks.generation;
+    const token = ++ks.detailToken;
+    ks.detail = { id, loading: true };
+    renderKnowledgeDetail();
+    const response = await knowledgeRequest('getKnowledgeMemory', [id]);
+    if (generation !== ks.generation || token !== ks.detailToken) return;
+    ks.detail = response && response.ok && response.memory
+      ? { id, memory: response.memory, chain: Array.isArray(response.chain) ? response.chain : [] }
+      : { id, error: `读取记忆失败：${knowledgeErrorText(response, '请稍后重试')}` };
+    renderKnowledgeDetail();
+    const heading = el('knowledge-detail-title');
+    if (heading && typeof heading.focus === 'function' && ks.detail.memory) heading.focus();
+  }
+  function renderKnowledgeDetail() {
+    const detail = knowledgeState().detail;
+    setHidden('knowledge-memory-detail', !detail);
+    const memory = detail?.memory;
+    text('knowledge-detail-title', memory ? memory.title : detail ? (detail.loading ? '正在读取记忆…' : '无法读取记忆') : '');
+    const meta = [];
+    if (memory) {
+      meta.push(`ID ${memory.id}`, memory.status === 'superseded' ? '已废止' : '有效');
+      if (memory.createdAt) meta.push(`创建于 ${knowledgeTime(memory.createdAt)}`);
+      if (memory.updatedAt) meta.push(`更新于 ${knowledgeTime(memory.updatedAt)}`);
+      if (Array.isArray(memory.tags) && memory.tags.length) meta.push(`标签：${memory.tags.join('、')}`);
+      if (memory.sourceSessionId) meta.push(`来源对话 ${memory.sourceSessionId}`);
+      if (memory.supersedes) meta.push(`替代 ${memory.supersedes}`);
+      if (memory.supersededBy) meta.push(`已被 ${memory.supersededBy} 替代`);
+      if (memory.supersededReason) meta.push(`废止原因：${memory.supersededReason}`);
+    }
+    text('knowledge-detail-meta', memory ? meta.join(' · ') : (detail?.error || ''));
+    const chain = el('knowledge-detail-chain');
+    if (chain && typeof chain.replaceChildren === 'function') {
+      chain.replaceChildren();
+      const links = memory && detail.chain.length > 1 ? detail.chain : [];
+      for (const link of links) {
+        const item = knowledgeElement('li', link.current ? 'knowledge-chain-item current' : 'knowledge-chain-item');
+        if (link.unavailable) item.textContent = `${link.id}（无法读取）`;
+        else if (link.current) item.textContent = `${link.title}（当前查看 · ${link.status === 'superseded' ? '已废止' : '有效'}）`;
+        else {
+          const open = knowledgeElement('button', 'knowledge-link', `${link.title}（${link.status === 'superseded' ? '已废止' : '有效'}）`);
+          open.type = 'button';
+          open.addEventListener('click', () => { void openKnowledgeMemory(link.id); });
+          item.appendChild(open);
+        }
+        chain.appendChild(item);
+      }
+      chain.hidden = !links.length;
+    }
+    text('knowledge-detail-body', memory ? memory.markdown : '');
+    setHidden('knowledge-detail-body', !memory);
+    renderKnowledgeDetailActions();
+  }
+  function renderKnowledgeDetailActions() {
+    const detail = knowledgeState().detail;
+    const memory = detail && detail.memory;
+    const access = knowledgeAccess(state.snapshot);
+    const editable = Boolean(memory && memory.status === 'active');
+    const reason = access === 'writable' ? '' : (KNOWLEDGE_ACCESS_TEXT[access] || '');
+    for (const id of ['knowledge-detail-edit', 'knowledge-detail-retire']) {
+      const button = el(id);
+      if (!button) continue;
+      button.hidden = !editable;
+      button.disabled = !editable || access !== 'writable';
+      button.title = reason;
+    }
+  }
+
+  function syncKnowledgeCaptureButtons(access) {
+    if (!state.streamDom || typeof state.streamDom.forEach !== 'function') return;
+    state.streamDom.forEach(block => syncKnowledgeCaptureButton(block, access));
+  }
+  function syncKnowledgeCaptureButton(block, access) {
+    const button = block && block.knowledgeButton;
+    if (!button) return;
+    const writable = access === 'writable';
+    button.setAttribute('aria-disabled', writable ? 'false' : 'true');
+    button.title = writable ? '把这条回复存为知识库记忆：先核对完整预览，确认后才写入，可在「改动」中撤销。'
+      : (access === 'read_only' ? '只读分析下不能写入知识库，请先点顶部「权限」切换为可写模式。' : (KNOWLEDGE_ACCESS_TEXT[access] || ''));
+  }
+  function knowledgeFirstLine(value) {
+    const line = String(value || '').split(/\r?\n/).map(item => item.replace(/^[\s#>*\-\d.、]+/, '').replace(/\s+/g, ' ').trim()).find(Boolean) || '';
+    const chars = Array.from(line);
+    return chars.length > 60 ? `${chars.slice(0, 60).join('')}…` : line;
+  }
+  function captureMessageToKnowledge(block) {
+    const access = knowledgeAccess(state.snapshot);
+    if (access !== 'writable') { notifyKnowledgeAccess(access); return; }
+    const message = String(block.outcomeMessage || '');
+    const marker = message.indexOf(DETAIL_MARKER);
+    const content = (marker < 0 ? message : message.slice(0, marker)).trim();
+    openKnowledgeWrite({ mode: 'save', origin: 'message', content,
+      title: knowledgeFirstLine(block.outcomeRequest) || knowledgeFirstLine(content) || '对话结论' });
+  }
+
+  /** 写入表单：save（新增，或带 supersedes 的新版本）/ retire（废弃）。两步：生成预览 → 核对后确认。 */
+  function openKnowledgeWrite(options) {
+    const access = knowledgeAccess(state.snapshot);
+    if (access !== 'writable') { notifyKnowledgeAccess(access); return; }
+    const dialog = el('knowledge-write-dialog');
+    if (!dialog) return;
+    const ks = knowledgeState();
+    if (ks.write) closeKnowledgeWrite();
+    const mode = options.mode === 'retire' ? 'retire' : 'save';
+    ks.write = { mode, origin: options.origin || 'panel', supersedes: options.supersedes || '', memoryId: options.memoryId || '',
+      preview: null, busy: false, generation: ks.generation };
+    const title = mode === 'retire' ? '废弃这条记忆' : options.supersedes ? '编辑为新版本' : '存入知识库';
+    text('knowledge-write-title', title);
+    text('knowledge-write-intro', mode === 'retire'
+      ? '废弃只把这条记忆标记为已废止并记录原因，正文保留，不删除文件。先生成预览，核对将写入工作区的完整内容后再确认。'
+      : '先生成预览，核对将写入工作区的完整内容后再确认；确认前不会写入任何文件。写入后可在「改动」中撤销。');
+    const source = [];
+    if (ks.write.origin === 'message') source.push(`来源：当前对话的一条回复（对话 ${state.activeConversationId || '-'}）。标题与正文已按回复填好，可先修改。`);
+    if (options.supersedes) source.push(`新版本会替代 ${options.supersedes}，旧版本标记为已废止，正文保留。`);
+    if (mode === 'retire') source.push(`将废弃：${options.memoryTitle || options.memoryId}（${options.memoryId}）`);
+    text('knowledge-write-source', source.join(''));
+    setHidden('knowledge-write-source', !source.length);
+    const name = el('knowledge-write-name');
+    if (name) name.value = options.title || '';
+    const content = el('knowledge-write-content');
+    if (content) content.value = options.content || '';
+    const tags = el('knowledge-write-tags');
+    if (tags) tags.value = Array.isArray(options.tags) ? options.tags.join('，') : '';
+    const reason = el('knowledge-write-reason');
+    if (reason) reason.value = '';
+    setHidden('knowledge-write-fields', mode === 'retire');
+    setHidden('knowledge-write-reason-field', mode !== 'retire');
+    setFieldError('knowledge-write-error', '');
+    showKnowledgeWriteStep('edit');
+    openDialog(dialog);
+    const focus = el(mode === 'retire' ? 'knowledge-write-reason' : 'knowledge-write-name');
+    if (focus && typeof focus.focus === 'function') focus.focus();
+  }
+  function showKnowledgeWriteStep(step) {
+    const write = knowledgeState().write;
+    const previewing = step === 'preview';
+    setHidden('knowledge-write-edit', previewing);
+    setHidden('knowledge-write-preview', !previewing);
+    setHidden('knowledge-write-back', !previewing);
+    setHidden('knowledge-write-preview-button', previewing);
+    setHidden('knowledge-write-confirm', !previewing);
+    const writable = knowledgeAccess(state.snapshot) === 'writable';
+    const confirm = el('knowledge-write-confirm');
+    if (confirm) {
+      confirm.textContent = write && write.mode === 'retire' ? '确认废弃' : '确认写入';
+      confirm.disabled = !previewing || !writable || !(write && write.preview);
+    }
+    updateKnowledgeDraftBytes();
+  }
+  function updateKnowledgeDraftBytes() {
+    const write = knowledgeState().write;
+    const content = el('knowledge-write-content');
+    const bytes = content ? utf8Length(String(content.value || '')) : 0;
+    const over = bytes > KNOWLEDGE_CONTENT_BYTES;
+    text('knowledge-write-bytes', `正文 ${bytes} / ${KNOWLEDGE_CONTENT_BYTES} 字节${over ? '：超过单条记忆上限，请删减后再预览。' : ''}`);
+    const counter = el('knowledge-write-bytes');
+    if (counter && counter.dataset) counter.dataset.tone = over ? 'error' : '';
+    const previewButton = el('knowledge-write-preview-button');
+    if (previewButton && write && !write.busy) {
+      previewButton.disabled = knowledgeAccess(state.snapshot) !== 'writable' || (write.mode !== 'retire' && over);
+    }
+  }
+  function knowledgeDraftPayload() {
+    const write = knowledgeState().write;
+    if (write.mode === 'retire') {
+      const reason = String((el('knowledge-write-reason') || {}).value || '').trim();
+      if (!reason) return { error: '请填写废弃原因。' };
+      if (reason.length > 500) return { error: '废弃原因不能超过 500 字。' };
+      return { payload: { operation: 'supersede', id: write.memoryId, reason } };
+    }
+    const title = String((el('knowledge-write-name') || {}).value || '').replace(/\s+/g, ' ').trim();
+    const content = String((el('knowledge-write-content') || {}).value || '');
+    if (!title) return { error: '请填写标题。' };
+    if (title.length > 120) return { error: '标题不能超过 120 字。' };
+    if (!content.trim()) return { error: '请填写正文。' };
+    const bytes = utf8Length(content);
+    if (bytes > KNOWLEDGE_CONTENT_BYTES) return { error: `正文 ${bytes} 字节，超过 ${KNOWLEDGE_CONTENT_BYTES} 字节上限，已拒绝；请删减后再预览。` };
+    const tags = [];
+    for (const tag of String((el('knowledge-write-tags') || {}).value || '').split(/[,，;；\n]/)) {
+      const value = tag.trim();
+      if (value && !tags.includes(value)) tags.push(value);
+    }
+    if (tags.length > 16) return { error: '标签最多 16 个。' };
+    if (tags.some(tag => tag.length > 32)) return { error: '每个标签不能超过 32 字。' };
+    return { payload: { operation: 'save', title, content, ...(tags.length ? { tags } : {}), ...(write.supersedes ? { supersedes: write.supersedes } : {}) } };
+  }
+  /** 渲染层再核一次：每个文件都带完整正文，且字节数与主进程声明一致；否则不允许确认。 */
+  function knowledgePreviewComplete(preview) {
+    return Boolean(preview && typeof preview.planId === 'string' && /^[a-f0-9]{64}$/.test(String(preview.bindingSha256 || ''))
+      && Array.isArray(preview.writes) && preview.writes.length
+      && preview.writes.every(write => typeof write.content === 'string' && utf8Length(write.content) === write.bytes));
+  }
+  async function previewKnowledgeWrite() {
+    const ks = knowledgeState();
+    const write = ks.write;
+    if (!write || write.busy || write.preview) return;
+    if (knowledgeAccess(state.snapshot) !== 'writable') { setFieldError('knowledge-write-error', KNOWLEDGE_ACCESS_TEXT.read_only); return; }
+    const draft = knowledgeDraftPayload();
+    if (draft.error) { setFieldError('knowledge-write-error', draft.error); return; }
+    const generation = ks.generation;
+    setFieldError('knowledge-write-error', '');
+    const button = el('knowledge-write-preview-button');
+    write.busy = true;
+    setButtonBusy(button, true, '正在生成预览…');
+    const response = await knowledgeRequest('previewKnowledgeMemory', [draft.payload]);
+    if (ks.write !== write) {
+      if (generation === ks.generation && response?.ok && response.preview) {
+        void knowledgeRequest('discardKnowledgePreview', [response.preview.planId]);
+      }
+      return;
+    }
+    write.busy = false;
+    setButtonBusy(button, false);
+    if (!response || !response.ok || !response.preview) {
+      setFieldError('knowledge-write-error', `无法生成预览：${knowledgeErrorText(response, '请稍后重试')}`);
+      updateKnowledgeDraftBytes();
+      return;
+    }
+    if (!knowledgePreviewComplete(response.preview)) {
+      void knowledgeRequest('discardKnowledgePreview', [response.preview.planId]);
+      setFieldError('knowledge-write-error', '预览没有包含全部拟写入内容，已拒绝；请重新生成预览。');
+      return;
+    }
+    write.preview = response.preview;
+    renderKnowledgePreview(response.preview);
+    showKnowledgeWriteStep('preview');
+    const summary = el('knowledge-write-summary');
+    if (summary && typeof summary.focus === 'function') summary.focus();
+  }
+  function renderKnowledgePreview(preview) {
+    const write = knowledgeState().write;
+    const memory = preview.memory || {};
+    const total = preview.writes.reduce((sum, item) => sum + item.bytes, 0);
+    const facts = [
+      ['操作', write.mode === 'retire' ? '废弃记忆（标记为已废止，正文保留）' : memory.supersedes ? '保存新版本并替代旧记忆' : '新增记忆'],
+      ['标题', memory.title || '-'],
+      ['记忆 ID', memory.id || '-'],
+      ['记忆文件', memory.path || '-'],
+    ];
+    if (memory.supersedes) facts.push(['替代关系', `新版本 ${memory.id} 替代 ${memory.supersedes}；旧版本标记为已废止`]);
+    if (write.mode === 'retire') facts.push(['替代关系', `${memory.id} 将标记为已废止${memory.supersededBy ? `，由 ${memory.supersededBy} 替代` : ''}`]);
+    if (Array.isArray(memory.tags) && memory.tags.length) facts.push(['标签', memory.tags.join('、')]);
+    facts.push(['来源对话', preview.sourceConversationId || '-']);
+    facts.push(['拟写入', `${preview.writes.length} 个文件，共 ${total} 字节（下方为全部内容）`]);
+    facts.push(['预览摘要', `${String(preview.bindingSha256).slice(0, 16)}…（确认时须一致）`]);
+    const summary = el('knowledge-write-summary');
+    if (summary && typeof summary.replaceChildren === 'function') {
+      summary.replaceChildren();
+      for (const [label, value] of facts) {
+        const row = knowledgeElement('div');
+        row.appendChild(knowledgeElement('dt', '', label));
+        row.appendChild(knowledgeElement('dd', '', value));
+        summary.appendChild(row);
+      }
+    }
+    const files = el('knowledge-write-files');
+    if (files && typeof files.replaceChildren === 'function') {
+      files.replaceChildren();
+      for (const item of preview.writes) {
+        const section = knowledgeElement('section', 'knowledge-preview-file');
+        section.appendChild(knowledgeElement('h3', '', `${item.kind === 'create' ? '新建' : '修改'} ${item.path}`));
+        section.appendChild(knowledgeElement('p', 'knowledge-preview-meta', `${item.bytes} 字节 · SHA-256 ${String(item.sha256).slice(0, 16)}…`));
+        const body = knowledgeElement('pre', 'knowledge-preview-content', item.content);
+        body.tabIndex = 0;
+        body.setAttribute('aria-label', `${item.path} 的完整拟写入内容`);
+        section.appendChild(body);
+        files.appendChild(section);
+      }
+    }
+  }
+  function backToKnowledgeDraft() {
+    const write = knowledgeState().write;
+    if (!write || write.busy) return;
+    if (write.preview) void knowledgeRequest('discardKnowledgePreview', [write.preview.planId]);
+    write.preview = null;
+    setFieldError('knowledge-write-error', '');
+    showKnowledgeWriteStep('edit');
+  }
+  async function confirmKnowledgeWrite() {
+    const ks = knowledgeState();
+    const write = ks.write;
+    if (!write || write.busy || !write.preview) return;
+    if (knowledgeAccess(state.snapshot) !== 'writable') { setFieldError('knowledge-write-error', KNOWLEDGE_ACCESS_TEXT.read_only); return; }
+    const { planId, bindingSha256 } = write.preview;
+    const button = el('knowledge-write-confirm');
+    write.busy = true;
+    setButtonBusy(button, true, '正在写入…');
+    const response = await knowledgeRequest('confirmKnowledgeMemory', [planId, bindingSha256]);
+    if (ks.write !== write) return;
+    write.busy = false;
+    setButtonBusy(button, false);
+    if (!response || !response.result) {
+      const code = response?.error?.code;
+      // 只有已收到的执行前拒绝才证明这次确认没有写入文件。
+      const refused = !response?.transportError && [
+        'A9_ACTION_UNAVAILABLE', 'A9_SCOPE_REQUIRED', 'A9_SCOPE_INVALID', 'A9_SCOPE_STALE', 'A9_WORKSPACE_REQUIRED',
+        'A9_PAYLOAD_INVALID', 'A9_MODE_READ_ONLY', 'A9_CONVERSATION_BUSY', 'A9_KNOWLEDGE_UNAVAILABLE',
+        'A9_KNOWLEDGE_PREVIEW_STALE', 'KNOWLEDGE_TARGET_CHANGED', 'A9_AUDIT_PERSISTENCE_FAILED',
+      ].includes(code);
+      void knowledgeRequest('discardKnowledgePreview', [planId]);
+      write.preview = null;
+      showKnowledgeWriteStep('edit');
+      if (refused) {
+        setFieldError('knowledge-write-error', `${code === 'A9_KNOWLEDGE_PREVIEW_STALE' ? '' : '写入失败：'}${knowledgeErrorText(response, '请稍后重试')}`
+          + '没有写入任何文件。');
+      } else {
+        setFieldError('knowledge-write-error', '无法确认写入结果。请先核对「改动」和记忆列表，再决定是否重新预览。');
+        refreshKnowledgeAfterWrite(ks.detail?.memory?.id);
+      }
+      return;
+    }
+    write.preview = null;
+    closeKnowledgeWrite();
+    const result = response.result;
+    const memory = result.memory || {};
+    const index = response.index;
+    const indexText = !index ? '' : index.status === 'completed' ? '索引已更新。' : '索引稍后更新，可点「立即同步」。';
+    const openChanges = { label: '查看改动', run: () => openInspector('changes') };
+    const canUndo = result.turnRecorded === true && result.checkpointStatus === 'recorded' && result.recovery === 'recorded';
+    const undoText = canUndo ? '可在「改动」中撤销本次写入。' : '';
+    if (response.ok) {
+      showToast(write.mode === 'retire' ? '已废弃这条记忆' : '已存入知识库',
+        `${memory.title ? `「${memory.title}」已更新。` : ''}${undoText}${indexText}`, openChanges, 'info');
+    } else if (response.error?.code === 'A9_AUDIT_PERSISTENCE_FAILED') {
+      const written = result.writes.filter(item => item.status === 'succeeded').length;
+      showToast('知识库持久化失败', `已写入 ${written} 个文件。${knowledgeErrorText(response)}`, openChanges, 'error');
+    } else {
+      showToast('写入没有全部完成', `状态：${result.status}${result.code ? `（${result.code}）` : ''}。${undoText || '请先核对「改动」和记忆列表。'}`, openChanges, 'error');
+    }
+    refreshKnowledgeAfterWrite(memory.id);
+  }
+  function refreshKnowledgeAfterWrite(memoryId) {
+    const ks = knowledgeState();
+    invalidateKnowledgeSearch();
+    if (ks.loaded) {
+      void loadKnowledgeStatus(0, []);
+      void loadKnowledgeMemories(true);
+      if (ks.detail && memoryId) void openKnowledgeMemory(memoryId);
+    }
+  }
+  function closeKnowledgeWrite() {
+    const ks = knowledgeState();
+    const write = ks.write;
+    if (write && write.busy && write.preview) return;
+    if (write && write.preview) void knowledgeRequest('discardKnowledgePreview', [write.preview.planId]);
+    clearKnowledgeWrite();
+  }
+  function clearKnowledgeWrite() {
+    knowledgeState().write = null;
+    for (const id of ['knowledge-write-name', 'knowledge-write-content', 'knowledge-write-tags', 'knowledge-write-reason']) {
+      const field = el(id);
+      if (field) field.value = '';
+    }
+    text('knowledge-write-summary', '');
+    text('knowledge-write-files', '');
+    text('knowledge-write-source', '');
+    setFieldError('knowledge-write-error', '');
+    setButtonBusy(el('knowledge-write-preview-button'), false);
+    setButtonBusy(el('knowledge-write-confirm'), false);
+    showKnowledgeWriteStep('edit');
+    const dialog = el('knowledge-write-dialog');
+    if (dialog && (dialog.open || !dialog.hidden)) closeDialog(dialog);
+  }
+
+  function bindKnowledgePanel() {
+    const on = (id, type, handler) => { const node = el(id); if (node) node.addEventListener(type, handler); };
+    on('knowledge-refresh', 'click', () => loadKnowledgePanel());
+    on('knowledge-sync', 'click', () => { void runKnowledgeSync(); });
+    on('knowledge-sync-cancel', 'click', () => { void cancelKnowledgeSync(); });
+    on('knowledge-uncovered-prev', 'click', () => pageKnowledgeUncovered(-1));
+    on('knowledge-uncovered-next', 'click', () => pageKnowledgeUncovered(1));
+    on('knowledge-search-form', 'submit', (event) => { event.preventDefault(); void runKnowledgeSearch(false); });
+    on('knowledge-search-more', 'click', () => { void runKnowledgeSearch(true); });
+    on('knowledge-memory-filter', 'change', () => { void loadKnowledgeMemories(true); });
+    on('knowledge-memory-more', 'click', () => { void loadKnowledgeMemories(false); });
+    on('knowledge-memory-new', 'click', () => openKnowledgeWrite({ mode: 'save', origin: 'panel' }));
+    on('knowledge-detail-close', 'click', () => {
+      const ks = knowledgeState();
+      ks.detail = null;
+      ks.detailToken += 1;
+      renderKnowledgeDetail();
+    });
+    on('knowledge-detail-edit', 'click', () => {
+      const detail = knowledgeState().detail;
+      const memory = detail && detail.memory;
+      if (!memory || memory.status !== 'active') return;
+      openKnowledgeWrite({ mode: 'save', origin: 'panel', title: memory.title, content: memory.body, tags: memory.tags, supersedes: memory.id });
+    });
+    on('knowledge-detail-retire', 'click', () => {
+      const detail = knowledgeState().detail;
+      const memory = detail && detail.memory;
+      if (!memory || memory.status !== 'active') return;
+      openKnowledgeWrite({ mode: 'retire', origin: 'panel', memoryId: memory.id, memoryTitle: memory.title });
+    });
+    on('knowledge-write-content', 'input', updateKnowledgeDraftBytes);
+    on('knowledge-write-preview-button', 'click', () => { void previewKnowledgeWrite(); });
+    on('knowledge-write-confirm', 'click', () => { void confirmKnowledgeWrite(); });
+    on('knowledge-write-back', 'click', backToKnowledgeDraft);
+    on('knowledge-write-cancel', 'click', closeKnowledgeWrite);
+    // <form method="dialog"> 的隐式提交会直接关闭对话框：改为“编辑步骤里 Enter 生成预览”，确认仍须点按钮。
+    on('knowledge-write-form', 'submit', (event) => {
+      event.preventDefault();
+      const write = knowledgeState().write;
+      if (write && !write.preview) void previewKnowledgeWrite();
+    });
+    on('knowledge-write-dialog', 'cancel', (event) => { event.preventDefault(); closeKnowledgeWrite(); });
+  }
+
   function selectTab(name, focus) {
-    if (!TAB_IDS.includes(name)) return;
-    TAB_IDS.forEach((tabName) => {
+    if (!INSPECTOR_TAB_IDS.includes(name) || !el(`inspector-tab-${name}`)) return;
+    INSPECTOR_TAB_IDS.forEach((tabName) => {
       const tab = el(`inspector-tab-${tabName}`);
       const panel = el(`inspector-panel-${tabName}`);
+      if (!tab || !panel) return;
       const active = tabName === name;
       tab.setAttribute('aria-selected', String(active));
       tab.tabIndex = active ? 0 : -1;
@@ -7181,6 +8448,9 @@
     } else if (name === 'changes') {
       // Git 状态显示在“改动”页；“环境”页不需要启动 Git 进程。
       if (force || state.inspectorLoadedFor.git !== key) void refreshGit();
+    } else if (name === 'knowledge') {
+      // A9-81 阶段 2：切到「知识库」页总是读取最新状态与记忆列表；只读请求，不建目录、不写工作区。
+      if (typeof loadKnowledgePanel === 'function' && (force || !knowledgeState().loaded)) loadKnowledgePanel();
     }
     if ((name === 'activity' || name === 'files') && !state.eventsLoaded && !state.eventsLoading && state.activeConversationId) {
       void loadConversationEvents();
@@ -8257,9 +9527,10 @@
     general: 'a9-tool-scenario-opt-general',
     development: 'a9-tool-scenario-opt-development',
     office: 'a9-tool-scenario-opt-office',
+    knowledge: 'a9-tool-scenario-opt-knowledge',
     '': 'a9-tool-scenario-opt-all',
   });
-  const SCENARIO_LABELS = Object.freeze({ general: '通用', development: '开发', office: '办公资料', '': '完整工具' });
+  const SCENARIO_LABELS = Object.freeze({ general: '通用', development: '开发', office: '办公资料', knowledge: '知识管理', '': '完整工具' });
   const SCENARIO_VALUES = Object.freeze(Object.keys(SCENARIO_OPTION_IDS));
   const scenarioMenu = capsuleMenu({
     buttonId: 'a9-tool-scenario-button',
@@ -8508,12 +9779,17 @@
     });
   }
 
-  function openDrawer(id) {
+  function openDrawer(id, settingsTab) {
     const drawer = el(id);
     if (!drawer) return;
     // 设置为全应用操作；只读查看期间暂时关闭入口，返回执行对话后恢复。
     if (id === 'settings-drawer' && state.browse && browseBlocked('打开设置')) return;
-    if (id === 'settings-drawer') renderOfficeSkills(state.snapshot);
+    if (id === 'settings-drawer') {
+      // ADR-0414：每次打开默认显示「模型连接」，从其他入口可直接定位到指定页。
+      selectSettingsTab(SETTINGS_TAB_IDS.includes(settingsTab) ? settingsTab : 'model');
+      renderSettingsWorkspace(state.snapshot);
+      renderOfficeSkills(state.snapshot);
+    }
     state.lastFocused = document.activeElement;
     drawer.hidden = false;
     el('navigation-rail').classList.remove('open');
@@ -8701,6 +9977,7 @@
       if (state.snapshot) renderConversationDirectory({ ...state.snapshot, activeConversationId: null });
       if (typeof closeLocalPreview === 'function') closeLocalPreview();
       state.snapshot = null;
+      if (typeof renderKnowledgeAvailability === 'function') renderKnowledgeAvailability(null);
       state.activeConversationId = null;
       state.renderedConversationId = null;
       state.running = false;
@@ -9751,7 +11028,7 @@
     // ADR-0114：目录搜索（含已归档，按标题过滤）。
     el('conversation-search').addEventListener('input', (event) => {
       state.searchQuery = String(event.target.value || '').trim().toLocaleLowerCase();
-      if (state.snapshot) renderConversationDirectory(state.snapshot);
+      renderConversationDirectory(state.snapshot);
     });
     el('conversation-find-open').addEventListener('click', openConversationFind);
     el('conversation-find-close').addEventListener('click', closeConversationFind);
@@ -9846,6 +11123,29 @@
     const shellVersionLabel = document.querySelector('label[for="a9-shell-version"]');
     if (shellVersionLabel) shellVersionLabel.textContent = '测量版本（不可编辑）';
     el('a9-shell-apply').addEventListener('click', () => { void applyShell(); });
+    SETTINGS_TAB_IDS.forEach((name, index) => {
+      const tab = el(`settings-tab-${name}`);
+      if (!tab) return;
+      tab.addEventListener('click', () => selectSettingsTab(name, false));
+      tab.addEventListener('keydown', (event) => {
+        const last = SETTINGS_TAB_IDS.length - 1;
+        const target = event.key === 'ArrowRight' ? (index + 1) % SETTINGS_TAB_IDS.length
+          : event.key === 'ArrowLeft' ? (index + last) % SETTINGS_TAB_IDS.length
+            : event.key === 'Home' ? 0 : event.key === 'End' ? last : -1;
+        if (target < 0) return;
+        event.preventDefault();
+        selectSettingsTab(SETTINGS_TAB_IDS[target], true);
+      });
+    });
+    if (el('settings-open-workspace')) el('settings-open-workspace').addEventListener('click', () => {
+      closeDrawer('settings-drawer');
+      void chooseWorkspace();
+    });
+    if (el('settings-open-diagnostics')) el('settings-open-diagnostics').addEventListener('click', () => {
+      closeDrawer('settings-drawer');
+      openDrawer('diagnostics-drawer');
+      void refreshDiagnostics();
+    });
     el('a9-approval-approve').addEventListener('click', () => { void decideApproval('approved'); });
     el('a9-approval-deny').addEventListener('click', () => { void decideApproval('denied'); });
     if (el('a9-approval-select-apply')) el('a9-approval-select-apply').addEventListener('click', () => { void applyOfficeSelection(); });
@@ -9893,16 +11193,21 @@
         void openExternalLink(link.href);
       });
     }
-    TAB_IDS.forEach((name, index) => {
+    const inspectorTabs = INSPECTOR_TAB_IDS.filter(name => el(`inspector-tab-${name}`));
+    inspectorTabs.forEach((name, index) => {
       const tab = el(`inspector-tab-${name}`);
       tab.addEventListener('click', () => selectTab(name, false));
       tab.addEventListener('keydown', (event) => {
-        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        const last = inspectorTabs.length - 1;
+        const target = event.key === 'ArrowRight' ? (index + 1) % inspectorTabs.length
+          : event.key === 'ArrowLeft' ? (index + last) % inspectorTabs.length
+            : event.key === 'Home' ? 0 : event.key === 'End' ? last : -1;
+        if (target < 0) return;
         event.preventDefault();
-        const offset = event.key === 'ArrowRight' ? 1 : -1;
-        selectTab(TAB_IDS[(index + offset + TAB_IDS.length) % TAB_IDS.length], true);
+        selectTab(inspectorTabs[target], true);
       });
     });
+    if (typeof bindKnowledgePanel === 'function') bindKnowledgePanel();
     el('open-inspector').addEventListener('click', () => toggleInspector());
     el('close-inspector').addEventListener('click', closeInspector);
     el('inspector-backdrop').addEventListener('click', closeInspector);

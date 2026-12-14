@@ -1,3 +1,4 @@
+import { runProcess } from './lib/verify_process.mjs';
 import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -31,7 +32,7 @@ export function commandsFor(group, root = repositoryRoot) {
   const script = (name) => [process.execPath, [join(root, 'scripts', name)]];
   if (group === 'docs') return [script('check_docs.mjs')];
   if (group === 'tools') return [
-    ...['test_check_docs.mjs', 'test_module_graph.mjs', 'test_security_guards.mjs', 'test_verify_integration.mjs', 'test_verify_project.mjs'].map(script),
+    ...['test_check_docs.mjs', 'test_module_graph.mjs', 'test_security_guards.mjs', 'test_verify_integration.mjs', 'test_verify_project.mjs', 'test_verify_pr.mjs'].map(script),
     [process.execPath, ['--test', ...releaseGuardTests.map((file) => join(root, 'scripts', file))]],
   ];
   // The existing coordinator owns build-before-test. Do not build twice.
@@ -96,8 +97,8 @@ export function releaseNotPerformed(stdout, {
   });
 }
 
-export function verifyGroups(groups, {
-  root = repositoryRoot, run = spawnSync, clock = Date.now,
+function* steps(groups, {
+  root = repositoryRoot, clock = Date.now,
   commands = commandsFor, log = (message) => console.log(message),
 } = {}) {
   if (!Array.isArray(groups) || groups.length === 0
@@ -123,22 +124,23 @@ export function verifyGroups(groups, {
         log(`[verify-project] ${group}: ${args.join(' ')}`);
         commandCount += 1;
         const releaseTests = group === 'release';
-        const result = run(command, args, {
+        const result = yield [command, args, {
           cwd: root, stdio: releaseTests ? 'pipe' : 'inherit', shell: false,
           ...(releaseTests ? { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 } : {}),
           env: { ...process.env, CI: '1' },
-        });
+        }];
         if (releaseTests) {
-          if (result.stdout) log(result.stdout);
-          if (result.stderr) log(result.stderr);
+          if (!result.echoed && result.stdout) log(result.stdout);
+          if (!result.echoed && result.stderr) log(result.stderr);
           testCounts = {};
           for (const name of ['tests', 'pass', 'fail', 'cancelled', 'skipped', 'todo']) {
-            const match = String(result.stdout || '').match(new RegExp(`^# ${name} (\\d+)\\r?$`, 'm'));
-            testCounts[name] = match ? Number(match[1]) : null;
+            const lines = String(result.stdout || '').split(/\r?\n/).filter(line => line.startsWith('# ' + name + ' '));
+            const value = lines.length === 1 && lines[0].slice(name.length + 3);
+            testCounts[name] = value && /^(0|[1-9]\d*)$/.test(value) && Number.isSafeInteger(+value) ? +value : null;
           }
         }
         if (result.error || result.signal || result.status !== 0) {
-          failure = result.error ? 'SUBPROCESS_START_FAILED'
+          failure = result.error ? (typeof result.error === 'string' ? result.error : 'SUBPROCESS_START_FAILED')
             : result.signal ? 'SUBPROCESS_SIGNALLED' : 'SUBPROCESS_NONZERO_EXIT';
           break;
         }
@@ -173,13 +175,38 @@ export function verifyGroups(groups, {
     scope: groups, status: blocked ? 'FAIL' : 'PASS', groups: results };
 }
 
-export function main(args = process.argv.slice(2)) {
+// Synchronous injection remains available to existing callers. Both drivers feed
+// the same command iterator, including the first-failure barrier and TAP verdict.
+export function verifyGroups(groups, options = {}) {
+  const iterator = steps(groups, options);
+  let step = iterator.next();
+  while (!step.done) step = iterator.next((options.run ?? spawnSync)(...step.value));
+  return step.value;
+}
+
+async function cliGroups(groups) {
+  const iterator = steps(groups);
+  let step = iterator.next();
+  while (!step.done) {
+    const [command, args, options] = step.value;
+    if (options.stdio === 'pipe') {
+      const result = await runProcess(command, args, { ...options, label: 'release', echo: true });
+      if (result.stdout && !result.stdout.endsWith('\n')) console.log();
+      step = iterator.next({ ...result, echoed: true });
+    } else {
+      step = iterator.next(spawnSync(command, args, options));
+    }
+  }
+  return step.value;
+}
+
+export async function main(args = process.argv.slice(2)) {
   try {
     if (args.length === 1 && args[0] === '--list') {
       console.log(JSON.stringify({ groups: GROUPS }));
       return 0;
     }
-    const summary = verifyGroups(selectGroups(args));
+    const summary = await cliGroups(selectGroups(args));
     console.log(`[verify-project-summary] ${JSON.stringify(summary)}`);
     console.log('[verify-project] 开发机检查；不等于 Win10/Win7 实机验收。');
     return summary.status === 'PASS' ? 0 : 1;
@@ -190,5 +217,5 @@ export function main(args = process.argv.slice(2)) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exitCode = main();
+  process.exitCode = await main();
 }

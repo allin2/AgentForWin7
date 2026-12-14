@@ -533,13 +533,19 @@ describe('A9-06: desktop a9 runtime composite (real modules, real sqlite)', () =
     const fixture = await startFixtureModel([
       { tool: { id: 'r1', name: 'read', args: { path: 'calc.ts' } } },
       { tool: { id: 'e1', name: 'edit', args: { path: 'calc.ts', oldText: 'return a - b;', newText: 'return a + b;' } } },
-      { tool: { id: 's1', name: 'shell', args: { command: 'node check.js' } } },
+      { tool: { id: 's1', name: 'shell', args: { command: 'npm test' } } },
       { content: 'Fixed and verified.' },
     ]);
+    const runtime = createA9AgentRuntime({ workspaceRoot: env.workspaceRoot, dataRoot: env.dataRoot, openDatabase: openReal });
     try {
       fs.writeFileSync(path.join(env.workspaceRoot, 'calc.ts'), 'export function add(a, b) {\n  return a - b;\n}\n');
-      fs.writeFileSync(path.join(env.workspaceRoot, 'check.js'), "console.log('verified')\n", 'utf8');
-      const runtime = createA9AgentRuntime({ workspaceRoot: env.workspaceRoot, dataRoot: env.dataRoot, openDatabase: openReal });
+      fs.writeFileSync(path.join(env.workspaceRoot, 'package.json'),
+        JSON.stringify({ private: true, scripts: { test: 'node check.js' } }), 'utf8');
+      fs.writeFileSync(path.join(env.workspaceRoot, 'check.js'), [
+        "const source = require('fs').readFileSync('calc.ts', 'utf8');",
+        "require('assert').ok(source.includes('return a + b;'));",
+        "console.log('verified');",
+      ].join('\n'), 'utf8');
       runtime.setMode('full_access');
       const configured = await runtime.configureProvider({
         baseUrl: fixture.baseUrl,
@@ -555,6 +561,7 @@ describe('A9-06: desktop a9 runtime composite (real modules, real sqlite)', () =
       expect(turn.ok).toBe(true);
       expect(turn.result.outcome).toBe('completed');
       expect(turn.result.verification).toBe('verified');
+      expect(turn.result.verificationEvidence).toEqual({ command: 'npm test', exitCode: 0 });
       expect(fs.readFileSync(path.join(env.workspaceRoot, 'calc.ts'), 'utf8')).toContain('a + b');
 
       // Diff 与撤销可用。
@@ -575,27 +582,29 @@ describe('A9-06: desktop a9 runtime composite (real modules, real sqlite)', () =
         schemaVersion: 1, status: 'exited', exitCode: 0, stdout: expect.stringContaining('verified'),
         timedOut: false, truncated: false,
       });
-      runtime.shutdown();
     } finally {
-      await fixture.close();
+      try { await runtime.shutdown(); } finally { await fixture.close(); }
     }
   }, 30_000);
 
-  it('A5-2 edit followed by node -e output remains unverified', async () => {
+  it.each(['node -e "console.log(\'verified\')"', 'node check.js'])('A5-2 edit followed by %s remains unverified', async command => {
     const fixture = await startFixtureModel([
       { tool: { id: 'r1', name: 'read', args: { path: 'calc.ts' } } },
       { tool: { id: 'e1', name: 'edit', args: { path: 'calc.ts', oldText: 'return a - b;', newText: 'return a + b;' } } },
-      { tool: { id: 's1', name: 'shell', args: { command: 'node -e \"console.log(\'verified\')\"' } } },
+      { tool: { id: 's1', name: 'shell', args: { command } } },
       { content: 'Done.' },
     ]);
     const runtime = createA9AgentRuntime({ workspaceRoot: env.workspaceRoot, dataRoot: env.dataRoot, openDatabase: openReal });
     try {
       fs.writeFileSync(path.join(env.workspaceRoot, 'calc.ts'), 'export function add(a, b) {\n  return a - b;\n}\n');
+      fs.writeFileSync(path.join(env.workspaceRoot, 'check.js'), "console.log('verified')\n", 'utf8');
       runtime.setMode('full_access');
       await runtime.configureProvider({ baseUrl: fixture.baseUrl, model: 'fixture', skipProbe: true });
       const turn = await runtime.submitTurn('fix the bug');
       expect(turn.ok).toBe(true);
       expect(turn.result.outcome).toBe('completed_with_warnings');
+      const shell = runtime.getSnapshot().timeline.find((event: any) => event.type === 'tool_end' && event.data.toolName === 'shell');
+      expect(shell.data.shell).toMatchObject({ status: 'exited', exitCode: 0, stdout: expect.stringContaining('verified') });
       expect(turn.result.verification).toBe('unverified');
       expect(turn.result.verificationEvidence).toBeUndefined();
     } finally {

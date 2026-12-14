@@ -10,6 +10,7 @@ interface FakeWindow {
   win7AgentA9Panel?: {
     bind: () => void;
     refreshSnapshot: () => Promise<unknown>;
+    runProbe: () => Promise<unknown>;
     decideApproval: (decision: 'approved' | 'denied') => Promise<unknown>;
   };
 }
@@ -86,6 +87,21 @@ describe('A9 renderer panel contract', () => {
     expect(html).toContain('A8 历史能力，不冒充 A9');
     // 无内联脚本（CSP default-src 'none' 下不可用）。
     expect(html).not.toMatch(/<script>\s*\(function/);
+  });
+
+  it('classifies a nested probe failure as unavailable on the legacy panel', async () => {
+    const status = fakeNode();
+    const loaded = loadPanel({ win7Agent: { a9: {
+      probeProvider: async () => ({ ok: true, probe: { ok: false, hasToolCalling: false, error: 'HTTP 500' } }),
+      snapshot: async () => ({ ok: false }),
+    } } }, {
+      readyState: 'loading',
+      getElementById: id => id === 'a9-provider-probe-state' ? status : null,
+    });
+
+    await loaded.win7AgentA9Panel!.runProbe();
+
+    expect(status.textContent).toBe('unavailable');
   });
 
   it('coalesces duplicate approval clicks and disables both decisions until the response is reconciled', async () => {

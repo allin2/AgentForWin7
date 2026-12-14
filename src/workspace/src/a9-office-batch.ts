@@ -50,7 +50,7 @@ function excluded(relative: string): boolean {
 function relativeName(value: string, output = false): void {
   if (typeof value !== 'string' || !value || value.length > 4096 || /[\\\x00-\x1f:*?"<>|]/.test(value) || path.isAbsolute(value)) fail('BATCH_PATH_INVALID');
   if (value.split('/').some(s => !s || s === '.' || s === '..' || /[. ]$/.test(s) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(s))) fail('BATCH_PATH_INVALID');
-  if (output && value.split('/').some(s => ['.git', '.agent_recovery'].includes(s.toLowerCase()) || /^~\$/.test(s))) fail('BATCH_PATH_INVALID');
+  if (output && value.split('/').some(s => ['.git', '.agent_recovery', '.knowledge'].includes(s.toLowerCase()) || /^~\$/.test(s))) fail('BATCH_PATH_INVALID');
   if (output && excluded(value) && !/^_待清理隔离区_\d{8}\//.test(value)) fail('BATCH_PATH_INVALID');
 }
 export interface OfficeBatchIdentity { workspaceId: string; conversationId: string; turnId: string; }
@@ -287,7 +287,7 @@ export class OfficeBatchService {
     for (const input of requested) {
       cancelled(signal);
       const sourceKey = input.source.toLowerCase();
-      if (seen.has(sourceKey) || excluded(input.source)) fail('BATCH_ACTION_CONFLICT');
+      if (seen.has(sourceKey) || excluded(input.source) || sourceKey.split('/').includes('.knowledge')) fail('BATCH_ACTION_CONFLICT');
       seen.add(sourceKey);
       if (input.kind !== 'skip_conflict') {
         if (!input.destination) fail('BATCH_ACTION_INVALID');

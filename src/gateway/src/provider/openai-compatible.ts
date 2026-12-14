@@ -12,6 +12,9 @@
  * - API Key 只进入 Authorization 头，不进入错误文本、日志或模型内容；
  * - A9-82 / ADR-0404：流式请求附带 stream_options.include_usage；服务端以
  *   400/422 点名拒绝该字段时去掉它重发一次（不计入重试），本实例此后不再发送。
+ * - ADR-0418：`stop` 且无非空白可见正文、无工具调用时拒绝（不交给 Core 兜底成功）；
+ *   HTTP 200 错误帧、工具槽 id 冲突与 `<think>` 协议违例显式失败；单次请求一旦交付
+ *   可见正文或收到工具增量，失败后不再透明重试。
  */
 
 import * as http from 'http';
@@ -42,6 +45,9 @@ import {
 import {
   SseParser,
   ToolCallAccumulator,
+  LeadingThinkBlockFilter,
+  GatewayStreamErrorId,
+  gatewayStreamError,
   MAX_TOOL_CALL_ARG_BYTES,
   MAX_TOOL_CALL_NAME_BYTES,
   MAX_TOOL_CALL_SLOTS,
@@ -108,7 +114,15 @@ export interface OpenAIModelRequest {
   stream?: boolean;
   thinkingEnabled?: boolean;
   reasoningEffort?: 'low' | 'medium' | 'high';
+  /** 内部协议选项（ADR-0418）：覆盖端点配置的字面 `<think>` 前缀处理。 */
+  literalThinkPrefix?: LiteralThinkPrefixMode;
 }
+
+/**
+ * 字面 `<think>` 前缀协议（ADR-0418）。缺省不剥离；只有端点或请求显式声明 `strip` 时，
+ * 才丢弃正文开头的 `<think>…</think>`。不按模型名或 thinkingEnabled 推断。
+ */
+export type LiteralThinkPrefixMode = 'strip';
 
 export interface OpenAIProviderConfig {
   baseUrl: string;
@@ -130,6 +144,8 @@ export interface OpenAIProviderConfig {
   noDataTimeoutMs?: number;
   thinkingEnabled?: boolean;
   reasoningEffort?: 'low' | 'medium' | 'high';
+  /** 内部协议选项（ADR-0418）：端点以正文开头的字面 `<think>` 块输出推理时设为 `strip`。 */
+  literalThinkPrefix?: LiteralThinkPrefixMode;
 }
 
 export interface OpenAIRequestOptions {
@@ -280,6 +296,8 @@ export class OpenAICompatibleProvider {
         lastError = err;
         if (options.signal?.aborted) throw err;
         if (err?.code === ErrorCode.REQUEST_CANCELLED || err?.code === ErrorCode.CONNECTION_TIMEOUT) throw err;
+        // ADR-0418：已交付可见正文或收到工具增量后不透明重试，避免预览拼接与副作用重复。
+        if (err?.outputCommitted === true) throw err;
 
         const statusCode = err?.statusCode;
         const isRetryable =
@@ -339,7 +357,7 @@ export class OpenAICompatibleProvider {
     try {
       return await this.executeSingleStreamRequest(request, onChunk, options, totalDeadline, includeUsage);
     } catch (err: any) {
-      if (!includeUsage || !isStreamUsageRejection(err)) throw err;
+      if (!includeUsage || err?.outputCommitted === true || !isStreamUsageRejection(err)) throw err;
       if (options.signal?.aborted || Date.now() >= totalDeadline) throw err;
       this.streamUsageRequested = false;
       return await this.executeSingleStreamRequest(request, onChunk, options, totalDeadline, false);
@@ -479,10 +497,19 @@ export class OpenAICompatibleProvider {
 
     const noDataTimeoutMs = this.config.noDataTimeoutMs ?? DEFAULT_NO_DATA_TIMEOUT_MS;
 
+    const literalThinkPrefix = request.literalThinkPrefix ?? this.config.literalThinkPrefix;
+
     return new Promise<ModelResponse>((resolve, reject) => {
       let accumulatedContent = '';
-      /** G-1：增量字节计数（不得每 chunk 重算整段）。 */
+      /** G-1：增量字节计数（不得每 chunk 重算整段）。可见正文字节。 */
       let contentBytes = 0;
+      /** ADR-0418：原始 content 字节（含 `<think>` 隐藏区），同样受 1 MiB 约束。 */
+      let rawContentBytes = 0;
+      /** ADR-0418：只记录推理字段字节数，正文不保留。 */
+      let reasoningBytes = 0;
+      /** ADR-0418：已交付非空可见正文或收到工具增量；之后的失败不得透明重试。 */
+      let outputCommitted = false;
+      const thinkFilter = literalThinkPrefix === 'strip' ? new LeadingThinkBlockFilter() : undefined;
       let droppedAtLeastBytes = 0;
       const toolAccumulator = new ToolCallAccumulator(
         MAX_TOOL_CALL_ARG_BYTES,
@@ -517,6 +544,15 @@ export class OpenAICompatibleProvider {
       const settle = (error: Error | undefined, response?: ModelResponse) => {
         if (settled) return;
         settled = true;
+        if (error) {
+          // 统一凭据脱敏兜底：任何路径构造的异常在离开 Provider 前都不得含 API Key（含堆栈首行）。
+          const redacted = this.redact(error.message);
+          if (redacted !== error.message) {
+            error.message = redacted;
+            error.stack = `${error.name}: ${redacted}`;
+          }
+          if (outputCommitted) (error as any).outputCommitted = true;
+        }
         if (noDataTimer) clearTimeout(noDataTimer);
         if (totalTimer) clearTimeout(totalTimer);
         if (onAbort) options.signal?.removeEventListener('abort', onAbort);
@@ -580,7 +616,15 @@ export class OpenAICompatibleProvider {
         ));
       }, Math.max(1, totalDeadline - Date.now()));
 
-      /** 处理一个 SSE 事件；命中上限时截断结算。 */
+      /** 交付一段可见正文。 */
+      const emitVisible = (text: string): void => {
+        accumulatedContent += text;
+        contentBytes += Buffer.byteLength(text, 'utf8');
+        if (text.length > 0) outputCommitted = true;
+        onChunk({ content: text, index: chunkIndex++ });
+      };
+
+      /** 处理一个 SSE 事件；命中上限时截断结算。协议违例抛出，由调用方结算。 */
       const handleEvent = (event: SseStreamEvent): void => {
         // Once a finish reason has been declared, only usage/empty frames may
         // follow. Accepting further content or tool deltas would allow a
@@ -593,25 +637,34 @@ export class OpenAICompatibleProvider {
           return;
         }
 
+        if (event.reasoningBytes) reasoningBytes += event.reasoningBytes;
+        /** 本帧正文是否进入、经过或闭合了 `<think>` 隐藏区。 */
+        let frameTouchedHidden = false;
+
         // R-5：恢复基线行为——content !== null（含空字符串）即触发 onChunk；空串计 0 字节。
         if (event.content !== null) {
           if (event.content) {
             const incomingBytes = Buffer.byteLength(event.content, 'utf8');
-            if (contentBytes + incomingBytes > MAX_RESPONSE_CONTENT_BYTES) {
-              const remaining = Math.max(0, MAX_RESPONSE_CONTENT_BYTES - contentBytes);
+            if (rawContentBytes + incomingBytes > MAX_RESPONSE_CONTENT_BYTES) {
+              const remaining = Math.max(0, MAX_RESPONSE_CONTENT_BYTES - rawContentBytes);
               const cut = truncateUtf8ToByteLimit(event.content, remaining);
-              if (cut.text) {
-                accumulatedContent += cut.text;
-                contentBytes += cut.bytes;
-                onChunk({ content: cut.text, index: chunkIndex++ });
-              }
+              rawContentBytes += cut.bytes;
+              const visible = thinkFilter ? thinkFilter.push(cut.text) : cut.text;
+              // 截断即结算，本帧的工具增量不再处理。
+              if (visible) emitVisible(visible);
               droppedAtLeastBytes += incomingBytes - cut.bytes;
               settleTruncated('response_content_limit');
               return;
             }
-            accumulatedContent += event.content;
-            contentBytes += incomingBytes;
-            onChunk({ content: event.content, index: chunkIndex++ });
+            rawContentBytes += incomingBytes;
+            if (thinkFilter) {
+              // 隐藏区内容不交付、不累积；只有离开隐藏区后的正文进入 onChunk。
+              const visible = thinkFilter.push(event.content);
+              frameTouchedHidden = thinkFilter.lastPushTouchedHidden;
+              if (visible) emitVisible(visible);
+            } else {
+              emitVisible(event.content);
+            }
           } else {
             onChunk({ content: '', index: chunkIndex++ });
           }
@@ -620,6 +673,14 @@ export class OpenAICompatibleProvider {
           onChunk({ content: '', index: chunkIndex++ });
         }
 
+        if ((event.toolCallDeltas?.length ?? 0) > 0) {
+          outputCommitted = true;
+          // 隐藏区内，或与开启/闭合隐藏区的正文同帧出现的工具调用都无法确定归属，一律拒绝。
+          if (thinkFilter && (thinkFilter.withinHiddenBlock || frameTouchedHidden)) {
+            throw gatewayStreamError(GatewayStreamErrorId.THINK_PROTOCOL,
+              'returned tool calls inside or alongside a hidden <think> block');
+          }
+        }
         for (const delta of event.toolCallDeltas ?? []) {
           toolAccumulator.apply(delta);
         }
@@ -651,10 +712,21 @@ export class OpenAICompatibleProvider {
         }
       };
 
+      /** 协议违例（GatewayError）结算为失败；其他异常脱敏后结算。 */
+      const settleThrown = (err: any): void => {
+        settle(err instanceof GatewayError
+          ? err
+          : new GatewayError(ErrorCode.INVALID_FRAME, this.redact(String(err?.message ?? err))));
+      };
+
       const handleOutcomes = (outcomes: SseParseOutcome[]): void => {
         for (const outcome of outcomes) {
           if (settled) return;
           if (outcome.kind === 'ignore') continue;
+          if (outcome.kind === 'error') {
+            settle(gatewayStreamError(outcome.id, outcome.detail));
+            return;
+          }
           if (outcome.kind === 'done') {
             streamDone = true;
             continue;
@@ -663,7 +735,12 @@ export class OpenAICompatibleProvider {
             settle(new GatewayError(ErrorCode.STREAM_INTERRUPTED, 'Gateway stream emitted data after DONE'));
             return;
           }
-          handleEvent(outcome.event);
+          try {
+            handleEvent(outcome.event);
+          } catch (err: any) {
+            settleThrown(err);
+            return;
+          }
         }
       };
 
@@ -753,15 +830,31 @@ export class OpenAICompatibleProvider {
             return;
           }
 
-          const toolCalls: ToolCall[] = toolAccumulator.toArray();
+          let toolCalls: ToolCall[] = toolAccumulator.toArray();
           // G-4：参数/函数名超限的调用已在 ToolCall.truncated 标记；槽位溢出走 settleTruncated。
           // 响应级截断（settleTruncated）不携带 toolCalls；单项截断调用保留在数组中供 Core 拒绝执行。
+          if (thinkFilter?.unclosedHiddenBlock) {
+            // 未闭合的隐藏区优先于通用的缺 finish_reason，给出准确的协议原因。
+            settle(gatewayStreamError(GatewayStreamErrorId.THINK_PROTOCOL, 'ended inside an unclosed <think> block'));
+            return;
+          }
           if (finishReason === undefined) {
             settle(new GatewayError(
               ErrorCode.STREAM_INTERRUPTED,
               'Gateway stream ended without a finish_reason',
             ));
             return;
+          }
+
+          if (thinkFilter) {
+            // 释放正文开头仍在探测的文本（如只有 `<thi`）；隐藏区未闭合则失败。
+            try {
+              const pending = thinkFilter.finish();
+              if (pending) emitVisible(pending);
+            } catch (err: any) {
+              settleThrown(err);
+              return;
+            }
           }
 
           if (toolCalls.length > 0 && finishReason === FinishReason.STOP) {
@@ -791,6 +884,25 @@ export class OpenAICompatibleProvider {
           if (finishReason === FinishReason.TOOL_CALLS && toolCalls.length === 0) {
             settle(new GatewayError(ErrorCode.STREAM_INTERRUPTED, 'Gateway stream declared tool_calls without tool calls'));
             return;
+          }
+
+          if (finishReason === FinishReason.STOP && toolCalls.length === 0 && !/\S/.test(accumulatedContent)) {
+            // ADR-0418：空答（含只有推理、只有空白）不得交给 Core 兜底成“完成”。
+            settle(reasoningBytes > 0 || thinkFilter?.sawHiddenBlock
+              ? gatewayStreamError(GatewayStreamErrorId.REASONING_ONLY_COMPLETION,
+                'finished with stop after reasoning only, without visible content or tool calls')
+              : gatewayStreamError(GatewayStreamErrorId.EMPTY_COMPLETION,
+                'finished with stop without visible content or tool calls'));
+            return;
+          }
+
+          if (finishReason === FinishReason.TOOL_CALLS) {
+            try {
+              toolCalls = toolAccumulator.toFinalArray();
+            } catch (err: any) {
+              settleThrown(err);
+              return;
+            }
           }
 
           settle(undefined, {
@@ -987,7 +1099,7 @@ export class OpenAICompatibleProvider {
           ],
           tools: [probeTool],
           toolChoice: 'auto',
-          maxTokens: 150,
+          maxTokens: 1024,
           temperature: 0,
         },
         (_chunk) => {
@@ -1000,6 +1112,12 @@ export class OpenAICompatibleProvider {
       const hasToolCalling = toolCalls.length > 0 && toolCalls.some((t) => t.name === 'probe_test_echo');
       const hasStreaming = streamChunksReceived > 0;
       const latencyMs = Date.now() - startTime;
+      let notes = 'Model responded without calling required tool';
+      if (hasToolCalling) {
+        notes = 'Tool calling verified successfully';
+      } else if (response.finishReason === FinishReason.LENGTH && !response.truncation) {
+        notes = 'Model output was truncated by max_tokens before the required tool call';
+      }
 
       return {
         ok: true,
@@ -1007,7 +1125,7 @@ export class OpenAICompatibleProvider {
         hasStreaming,
         latencyMs,
         model,
-        notes: hasToolCalling ? 'Tool calling verified successfully' : 'Model responded without calling required tool',
+        notes,
       };
     } catch (err: any) {
       return {

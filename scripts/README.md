@@ -23,6 +23,45 @@ npm run verify:tools             # 入口/文档工具变化；前置：src/runn
 npm run verify:release           # 打包工具变化或发布准备
 ```
 
+## PR 离线预检与开发机证据
+
+```sh
+nvm use
+npm run verify:pr
+npm run verify:pr -- --plan-only --base staging/main
+npm --silent run verify:pr -- --json --peer staging/feature-a --peer staging/feature-b
+npm --silent run verify:pr -- --execute --json --base staging/main --evidence-dir outputs/verify-pr
+```
+
+默认只读计划，不构建、不运行测试、不写报告。基线固定为本机 `refs/remotes/staging/main`，
+公开仓须显式传 `--base origin/main`。可用本地分支、远端跟踪引用或完整提交号。入口不 fetch，
+远端新鲜度为 UNKNOWN。计划合并共同祖先到 HEAD、暂存区、未暂存和非忽略未跟踪四组路径。
+自动比较 staging 跟踪分支和有效工作树，按各自共同祖先到基线的第一父链距离筛选（最多 32），
+更旧工作树只检查脏差异。重复 `--peer` 会改为只比较指定快照，不限距离。
+路径交集和并行 ADR 撞号用于协调，自动合并结果为 UNKNOWN。当前与基线新增同号异文、
+已接受正文被改删或当前 ADR 索引错误会失败。仅在实际扫描范围内解读结果。
+
+普通 Markdown 说明更新只查空白及文档。对 `docs/` 变化，离线扫描发布脚本与各模块测试里的
+路径字面量和同一文件内的拼接片段，追加工具与发布检查或相应模块的宿主及 Electron 日常检查。
+扫描不能推断任意运行时生成的路径。未命中消费者的删除、改名及非 Markdown 资产会扩大范围，
+其中 `docs/status/latest-validation.json` 的普通更新由文档检查覆盖。
+源码按模块依赖反查消费者，再由原集成入口构建依赖并运行宿主和 Electron。
+单模块普通测试可按文件收窄。验证器、依赖和打包输入会扩大范围，未知改动列出专项缺口。
+工具目录审计记录静态估算，未设置新预算。全量宿主覆盖慢项，日常排除、原生 ABI 排除和发布规则
+认可的跳过逐项记 NOT_PERFORMED。缺失用例数为 UNKNOWN。首次失败后停止派发。
+
+执行要求工作树干净且存在已提交差异，Node 20.17.0 / ABI 115，按计划备齐现有依赖。
+同一工作树独占 `outputs/verify-pr/.running`。冲突返回 `RUN_LOCKED`，异常强杀后须人工核对归属及进程再处理。
+进度和 15 秒静默心跳写 stderr。每轮仅检查自己的临时根，记录命令退出后的残留并清理，
+无法归因绕开临时环境的写入。JSON 模式请配合 npm 的 `--silent`，stdout 仅一份 JSON。
+默认在 `outputs/verify-pr/<完整 HEAD>/<run UUID>/` 一次发布 `pr-evidence.json` 和
+`pr-evidence.md`。自定义父目录只允许已忽略 outputs 子目录或仓库外独立目录。
+Markdown 含 JSON 原始字节 SHA-256，终端 receipt 含两份摘要。摘要用于复核，非签名。
+报告含本地协作引用，公开前须审阅。开发机结果不签发 Win7 或正式门结论。
+
+退出码 0 表示计划生成成功（验证 NOT_PERFORMED）或所选检查通过，1 表示违约、缺口、
+子命令失败、残留或漂移，2 表示参数、Git、环境、占用或证据发布阻塞。取消返回 130 或 143。
+
 ## Agent Harness 辅助脚本
 
 原生 Node.js ESM，无外部依赖；Token 一律按 `src/core/src/token-estimator.ts` 的保守 UTF-8 口径估算（`scripts/lib/token_estimate.mjs`）。

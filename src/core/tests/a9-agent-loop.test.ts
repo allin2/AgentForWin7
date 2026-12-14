@@ -838,14 +838,13 @@ describe('A9-21 M2 §9.3.4: history protocol of the messages Core sends to the m
     expect(mockWorkspace.write).not.toHaveBeenCalled();
     expect(sent).toHaveLength(1);
 
-    // 下一轮请求携带的就是截断之后的历史。
+    // R-2 still keeps one local assistant notice, but it is not a final model answer.
+    expect(loop.getConversationHistory().filter(m => m.role === 'assistant')).toHaveLength(1);
     await loop.runTurn('continue');
     expect(sent).toHaveLength(2);
     const nextTurnMessages = sent[1];
     assertToolMessagesPaired(nextTurnMessages, 'after content truncation');
-    // R-2：截断后只追加一条 assistant，不存在 truncation-notice 之类的孤立 tool 消息。
-    expect(nextTurnMessages.filter((m: any) => m.role === 'tool')).toHaveLength(0);
-    expect(nextTurnMessages.filter((m: any) => m.role === 'assistant')).toHaveLength(1);
+    expect(nextTurnMessages.filter((m: any) => m.role !== 'system')).toEqual([{ role: 'user', content: 'continue' }]);
   });
 
   it('after slot overflow: the next request has no isolated tool message', async () => {
@@ -870,12 +869,12 @@ describe('A9-21 M2 §9.3.4: history protocol of the messages Core sends to the m
     expect(mockWorkspace.write).not.toHaveBeenCalled();
     expect(sent).toHaveLength(1);
 
+    expect(loop.getConversationHistory().filter(m => m.role === 'assistant')).toHaveLength(1);
     await loop.runTurn('continue');
     expect(sent).toHaveLength(2);
     const nextTurnMessages = sent[1];
     assertToolMessagesPaired(nextTurnMessages, 'after slot overflow');
-    expect(nextTurnMessages.filter((m: any) => m.role === 'tool')).toHaveLength(0);
-    expect(nextTurnMessages.filter((m: any) => m.role === 'assistant')).toHaveLength(1);
+    expect(nextTurnMessages.filter((m: any) => m.role !== 'system')).toEqual([{ role: 'user', content: 'continue' }]);
   });
 
   it('after single truncated tool call: the next request pairs every tool result and carries arguments "{}"', async () => {

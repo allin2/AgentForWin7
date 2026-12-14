@@ -255,14 +255,19 @@ test.each([true, false])('real registry close(stopManaged=%s) refuses a conflict
 });
 
 describe('A9-65 secret verification reasons', () => {
-  test.each(['读取失败', '内容不是合法 JSON', '内容不一致'])('%s never includes credential data', async reason => {
+  test.each(['读取失败', '内容不是合法 JSON', '内容不一致'])('%s never includes credential data', reason => {
     const secret = 'A9_65_UNIQUE_CREDENTIAL_9ea4c1';
-    const source = read('a9-agent-runtime.js'); const start = source.indexOf('  async function verifyPersistedSecretsReadable()');
-    const context: any = { apiKeyVault: { loadApiKey: () => secret }, memoryApiKey: secret, memorySecrets: { headerValues: { Authorization: secret } },
-      secretsVault: { loadApiKey: () => { if (reason === '读取失败') throw new Error(secret); return reason === '内容不是合法 JSON' ? '{' + secret : '{}'; } }, providerDiagnostics: null };
-    vm.runInNewContext(source.slice(start, source.indexOf('\n  async function classifyProviderWithProbe', start)) + '\nthis.verify = verifyPersistedSecretsReadable; this.diagnostic = () => providerDiagnostics;', context);
-    expect(await context.verify()).toBe(false); expect(context.diagnostic()).toEqual({ code: 'A9_PROVIDER_SECRET_VERIFY_FAILED', detail: reason });
-    expect(JSON.stringify(context.diagnostic())).not.toContain(secret);
+    const { persistedSecretsReadFailure } = require('../../product/a9-provider-settings');
+    const vaults = {
+      apiKeyVault: { loadApiKey: () => secret },
+      secretsVault: { loadApiKey: () => {
+        if (reason === '读取失败') throw new Error(secret);
+        return reason === '内容不是合法 JSON' ? '{' + secret : '{}';
+      } },
+    };
+    const detail = persistedSecretsReadFailure(vaults, secret, { headerValues: { Authorization: secret } });
+    expect(detail).toBe(reason);
+    expect(detail).not.toContain(secret);
   });
 });
 

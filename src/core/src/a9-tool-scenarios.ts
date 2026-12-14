@@ -8,6 +8,9 @@ export const A9_TOOL_SCENARIOS = {
     'ask_user', 'write', 'edit', 'shell', 'read_process_output'],
   office: ['workspace_scan_metadata', 'office_workflow_help', 'document_extract', 'document_diff', 'document_search',
     'read', 'update_plan', 'ask_user', 'mail_source_read', 'batch_organize_plan'],
+  // A9-81: knowledge retrieval, document reading, planning, questions and approved memory capture.
+  knowledge: ['knowledge_search', 'knowledge_status', 'knowledge_sync', 'office_workflow_help', 'document_extract',
+    'read', 'update_plan', 'ask_user', 'knowledge_memory_save', 'knowledge_memory_supersede'],
 } as const;
 
 export type A9ToolScenario = keyof typeof A9_TOOL_SCENARIOS;

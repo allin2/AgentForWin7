@@ -459,13 +459,14 @@ describe('A9-75 workbench interactions', () => {
     // 重新测试通过后引导消失，任务示例恢复。
     view.handlers.probeProvider = async () => {
       view.current = snapshot();
-      return { ok: true, probe: { hasToolCalling: true } };
+      return { ok: true, probe: { ok: true, hasToolCalling: true } };
     };
     await view.node('a9-setup-probe').fire('click');
     await view.settle();
     expect(view.calls.some((call) => call.method === 'probeProvider')).toBe(true);
     expect(view.node('a9-setup-guide').hidden).toBe(true);
     expect(view.node('a9-empty-state').dataset.setup).toBe('');
+    expect(view.node('a9-setup-note').hidden).toBe(true);
   });
 
   it('UX2 shows a blank conversation from the top and follows the latest again once the first turn appears', async () => {
@@ -618,10 +619,31 @@ describe('A9-75 workbench interactions', () => {
     expect(view.node('a9-provider-error').textContent).toBe('模型拒绝 tool_calls');
   });
 
+  it.each([
+    ['a9-provider-probe', 'a9-provider-error'],
+    ['a9-setup-probe', 'a9-setup-note'],
+  ])('shows a sanitized connection failure for %s when the nested probe fails', async (id, errorId) => {
+    const view = workbench(snapshot({ provider: { ...snapshot().provider, probe: { classification: 'unavailable' } } }));
+    await view.ready();
+    view.handlers.probeProvider = async () => ({
+      ok: true, probe: { ok: false, hasToolCalling: false, error: 'HTTP 500 authorization=Bearer fixture-private' },
+    });
+
+    await view.node(id).fire('click');
+    await view.settle();
+
+    expect(view.node('a9-provider-probe-state').textContent).toBe('unavailable');
+    expect(view.node('a9-provider-result').textContent).toContain('连接失败');
+    expect(view.node('a9-provider-result').textContent).not.toContain('不支持工具调用');
+    expect(view.node(errorId).hidden).toBe(false);
+    expect(view.node(errorId).textContent).toContain('HTTP 500');
+    expect(view.node(errorId).textContent).not.toContain('fixture-private');
+  });
+
   it('calls the model service 模型 in the static header chip and inspector, matching what the script renders', () => {
     expect(html).toContain('<span id="a9-provider-chip">模型未配置</span>');
     expect(html).toContain('<dt>模型</dt><dd id="a9-provider-value">');
-    expect(html).toContain('<option value="low">低</option><option value="medium" selected>中</option><option value="high">高</option>');
+    expect(html).toContain('<option value="auto" selected>跟随默认</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option>');
     expect(html).toContain('<dt>读取文件</dt><dd>仅限当前工作区</dd>');
     expect(html).not.toMatch(/>Provider[^<]*</);
   });

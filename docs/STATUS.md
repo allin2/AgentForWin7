@@ -1,10 +1,11 @@
 # 当前项目状态
 
-更新于 2026-12-04 UTC。当前产品基准为 `main`。本页记录有效基准、当前工作和已知限制。已结算历史记录见 [STATUS_LOG](STATUS_LOG.md#2026-11-17-自-status-迁入的已结算历史交付记录adr-0340)（ADR-0340）。
+更新于 2026-12-10 UTC。当前产品基准为 `main`。本页记录有效基准、当前工作和已知限制。已结算历史记录见 [STATUS_LOG](STATUS_LOG.md#2026-11-17-自-status-迁入的已结算历史交付记录adr-0340)（ADR-0340）。
 
 ## 产品与可试用结果
 
-- 最新已发布内部开发预览版为 `v0.3.0-a9.78.dev.3-1319c146`（程序内版本 `0.3.0-a9.78.dev.3`，`development_only: true`）。Windows 7 SP1 x64 普通用户桌面完成 `DEV_CHANNEL` run `37035a3f…` 两段 21 项检查与正常退出，SQLite 三轮归属一致且锁为零，外部模型请求为 0，后飞行与终态清零通过。来源 `1319c146…`，ZIP `f738a6e6…`，清单 `c7e9fd3c…`（4,861 文件）；私有托管 CI `#46855477550`（源码 `587e7b95…`）3/3 作业 `PASS`。负责人按 [ADR-0396](DECISIONS.md#adr-0396-staging-1319c146-内部开发预览限定接受与同字节发布) 限定接受为 `A9_78_DEV3_1319C146_PASS_WITH_KNOWN_LIMITS` 并批准预览携带 PDFium（`ADR-0376` 正式准入仍为 `Proposed`），正式门 A/B 为 `NOT_PERFORMED`。GitHub Pre-release（ID `467387946`，UTC `2026-12-03T07:30:00Z`）4 个附件草稿与公开后回下载核验通过。见 [下载与说明](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-a9.78.dev.3-1319c146) 和 [执行与发布记录](tasks/README.md#staging-1319c146-的-win7-开发级定向验证)。
+- 最新已发布内部开发预览版为 `v0.3.0-a9.80.dev.1-c276e5f4`。Win7 实机 r4 的 `DEV_CHANNEL` 定向检查 12/12 `PASS`，绑定构建源码 `ee68c948…`、ZIP `63902435…` 与 run `aafe7ecb…`。负责人限定接受该 ZIP 作为内部开发预览。GitHub Pre-release ID 为 `476574398`，4 件附件公开回下载的字节数与 SHA-256 均一致。正式门 A/B 为 `NOT_PERFORMED`。 [下载与说明](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-a9.80.dev.1-c276e5f4) · [ADR-0412](DECISIONS.md#adr-0412-a9-83-内部开发预览限定接受与同字节发布)
+- 上一内部开发预览版为 `v0.3.0-a9.78.dev.3-1319c146`。Win7 实机 `DEV_CHANNEL` run `37035a3f…` 完成 21/21 项检查，绑定源码 `1319c146…` 和 ZIP `f738a6e6…`。 [历史发布页](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-a9.78.dev.3-1319c146) · [ADR-0396](DECISIONS.md#adr-0396-staging-1319c146-内部开发预览限定接受与同字节发布)
 - 上一已发布编号试用版为 `v0.3.0-alpha.10-win7-64`。Windows 7 SP1 x64 普通用户桌面完成同包开窗、正常退出和进程、任务、锁收尾。外部模型请求 0。来源 `5e196294…`，ZIP `ad418073…`。负责人限定接受为 `A9_73_WIN7_64_PASS_WITH_KNOWN_LIMITS`，正式门 A/B 为 `NOT_PERFORMED`。GitHub 4 个附件回下载核验通过。见 [下载与说明](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-alpha.10-win7-64) 和 [A9-73](tasks/A9_73_ALPHA10_STARTUP_REISSUE.md)。
 - Alpha.9 / `WIN7-63` 的已发布包（源码 `6c8bd75d…`、ZIP `b739cf3c…`）存在普通桌面启动阻断，请使用已换发的 Alpha.10。原发布包、原限定接受记录和较早开发包的实机证据留档。见 [A9-72 §6](tasks/A9_72_ALPHA9_RELEASE.md#6-发布后启动阻断)。
 - 旧版回退参考：`v0.3.0-alpha.8-win7-62`，内部预览版；[下载与说明](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-alpha.8-win7-62)。详见 [A9-69 §6](tasks/A9_69_ALPHA8_RELEASE.md#6-负责人限定接受与发布授权2026-11-16-utc)。
@@ -13,7 +14,7 @@
 
 ## 当前交付、进行中的工作与授权
 
-- A9-83 在物理 Win7 SP1 x64 build 7601 的普通 `agent` 控制台会话完成 `DEV_CHANNEL` 定向验证，12/12 通过。结果绑定 `9a90541c…`、ZIP `66f5f6a5…` 与 run `c8884c70…`。进程和计划任务无残留。正式门 A/B 为 `NOT_PERFORMED`。见 [A9-83 实机记录](tasks/A9_83_COMPOSER_ATTACHMENTS_AND_FULL_AUTO.md#68-win7-实机开发通道验证)。
+- A9-83 的 r4 完成发布包卫生修复后的 Win7 SP1 x64 普通用户控制台定向验证。随包 SQLite 3.43.1 使用 Electron ABI 110，后飞行无产品进程、计划任务和运行锁残留。r1 至 r3 及 r4 详情见 [A9-83 实机记录](tasks/A9_83_COMPOSER_ATTACHMENTS_AND_FULL_AUTO.md#68-win7-实机开发通道验证)。
 
 - [A9-80 桌面应用图标与 PE 资源品牌化](tasks/A9_80_APP_ICON_AND_PE_BRANDING.md)（[ADR-0399](DECISIONS.md#adr-0399-桌面应用图标与-pe-资源品牌化tier-1--tier-2a)，`APPROVED_FOR_IMPLEMENTATION`）：基于已完成 9 轮性能优化的 `main`（`c88900a6`）在本地特性分支 `feat/a9-80-app-icon-pe-branding` 完成 Tier 1（`app-icon.ico`、`renderer/app-icon.svg`、`BrowserWindow.icon`、Win32 `AppUserModelID`、`app.setName`、托盘图标）与 Tier 2A 零第三方依赖 PE32+ 修补，保留 `main.js` 懒加载、`installSessionPolicy` 与 [ADR-0398](DECISIONS.md#adr-0398-打包复制阶段剔除运行时依赖中的非运行期-typescript-与-source-map-文件) 瘦身成果不变。开发机实测：`policy.test.ts` **6/6**、`a9-workbench-contract.test.ts`、`a9-startup-window.test.ts` **18/18**、`a9-package-runtime.test.ts`、`a9-notification-center.test.ts` **16/16**、7 个发布套件 **26/26** 与 `npm run verify:tools`（5/5 命令）全部 `PASS`；真实 `157,602,304` B 上游 `electron.exe` 双次修补 `Win7CodingAgent.exe`（`157,808,128` B，SHA-256 `7d86f4b8…`）逐字节一致且 `verifyPatchedExecutable` 回读 `ok: true`（`manifestSha256: 2545f65a…`、`preservedCount: 45`）。`Win7 SP1 x64` 实机验证、正式门 A/B 与远端推送为 `NOT_PERFORMED`。
 

@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
+import { stageTemporaryFile } from './atomic';
 import { captureAnchor, IoGuard, samePath } from './directory-identity';
 export const MAX_OFFICE_BYTES = 4 * 1024 * 1024;
 function fail(code: string): never { throw Object.assign(new Error(code), { code }); }
@@ -14,7 +15,8 @@ export function officePath(root: string, target: string, newFile = false): { abs
   if (newFile ? fs.existsSync(absolute) : fs.lstatSync(requested).isSymbolicLink()) fail('A9_OFFICE_TARGET_EXISTS_OR_LINK');
   return { absolute, relative: relative.replace(/\\/g, '/') };
 }
-export async function readOfficeFile(root: string, target: string, signal?: AbortSignal, strict = false): Promise<{ path: string; sha256: string; bytes: number; mtime: string; buffer: Buffer }> {
+export async function readOfficeFile(root: string, target: string, signal?: AbortSignal, strict = false,
+  retainCheck?: (check: () => void) => void): Promise<{ path: string; sha256: string; bytes: number; mtime: string; buffer: Buffer }> {
   const cancelled = () => { if (signal?.aborted) fail('A9_OFFICE_CANCELLED'); };
   cancelled();
   const resolved = officePath(root, target);
@@ -40,24 +42,46 @@ export async function readOfficeFile(root: string, target: string, signal?: Abor
       offset += bytesRead;
     }
     const after = await handle.stat({ bigint: true });
-    guard.check(resolved.absolute);
-    if (!same(before, after) || !same(before, fs.lstatSync(resolved.absolute, { bigint: true })) ||
-      fs.realpathSync(resolved.absolute) !== resolved.absolute) fail('A9_OFFICE_CHANGED');
-    cancelled();
+    const check = () => {
+      guard.check(resolved.absolute);
+      if (!same(before, fs.lstatSync(resolved.absolute, { bigint: true })) ||
+        fs.realpathSync(resolved.absolute) !== resolved.absolute) fail('A9_OFFICE_CHANGED');
+      cancelled();
+    };
+    if (!same(before, after)) fail('A9_OFFICE_CHANGED');
+    check();
+    retainCheck?.(check);
     return { path: resolved.relative, sha256: crypto.createHash('sha256').update(buffer).digest('hex'),
       bytes: buffer.length, mtime: before.mtimeNs.toString(), buffer };
   } finally { await handle.close(); }
 }
 /** Exclusive publication of a complete sibling file; a raced-in target cannot be replaced. */
-export function createOfficeCopy(root: string, target: string, buffer: Buffer): string {
+export function createOfficeCopy(root: string, target: string, buffer: Buffer,
+  pin?: (temporary: string) => () => void, onPublishedCleanupFailure?: () => void): string {
   if (!Buffer.isBuffer(buffer) || !buffer.length || buffer.length > MAX_OFFICE_BYTES) fail('A9_OFFICE_BYTE_LIMIT');
   const resolved = officePath(root, target, true);
   const temporary = path.join(path.dirname(resolved.absolute), `.office-${crypto.randomBytes(16).toString('hex')}.tmp`);
-  let created = false;
+  const staged = stageTemporaryFile(temporary, fd => fs.writeFileSync(fd, buffer));
+  let linked = false;
+  let verifyTemporary: (() => void) | undefined;
   try {
-    fs.writeFileSync(temporary, buffer, { flag: 'wx' }); created = true;
     if (officePath(root, target, true).absolute !== resolved.absolute) fail('A9_OFFICE_CHANGED');
+    verifyTemporary = pin?.(temporary);
+    staged.verify();
     fs.linkSync(temporary, resolved.absolute);
+    linked = true;
     return resolved.relative;
-  } finally { if (created) fs.unlinkSync(temporary); }
+  } finally {
+    try {
+      verifyTemporary?.();
+      staged.verify();
+      fs.unlinkSync(temporary);
+    } catch (error) {
+      process.emitWarning('Office temporary file cleanup failed', { code: 'A9_OFFICE_TEMP_CLEANUP_FAILED' });
+      if (!linked || !onPublishedCleanupFailure) throw error;
+      // The output is already visible. Continue to guarded checkpoint and
+      // read-back without unlinking anything through a changed parent.
+      onPublishedCleanupFailure();
+    }
+  }
 }

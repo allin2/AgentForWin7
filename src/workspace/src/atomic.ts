@@ -9,10 +9,17 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
+import { captureAnchor, assertAnchor, identityChanged } from './directory-identity';
 
-function removeTemporaryFile(tmpPath: string): void {
+interface TemporaryFile {
+  tmpPath: string;
+  verify(file?: string): void;
+}
+
+function removeTemporaryFile(temporary: TemporaryFile, file = temporary.tmpPath): void {
   try {
-    fs.unlinkSync(tmpPath);
+    temporary.verify(file);
+    fs.unlinkSync(file);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     if (code !== 'ENOENT') {
@@ -21,20 +28,28 @@ function removeTemporaryFile(tmpPath: string): void {
   }
 }
 
-function writeTemporarySibling(filePath: string, content: Buffer, flush: boolean): string {
-  const tmpPath = path.join(path.dirname(filePath), `.tmp-${crypto.randomBytes(8).toString('hex')}`);
+/** Bind ownership at exclusive creation, before writing, closing or invoking any later verifier. */
+export function stageTemporaryFile(tmpPath: string, write: (fd: number) => void): TemporaryFile {
+  const parent = captureAnchor(path.dirname(tmpPath));
   // An exclusive open failure does not confer ownership of this path.
   const fd = fs.openSync(tmpPath, 'wx', 0o666);
+  let held: fs.BigIntStats | undefined;
+  const temporary = {
+    tmpPath,
+    verify(file = tmpPath) {
+      assertAnchor(parent);
+      const entry = fs.lstatSync(file, { bigint: true });
+      if (!held?.isFile() || !entry.isFile() || !held.ino || !parent.ino || held.dev !== entry.dev ||
+          held.ino !== entry.ino || held.birthtimeNs !== entry.birthtimeNs) {
+        throw identityChanged('temporary file');
+      }
+    },
+  };
   let writeComplete = false;
   try {
     try {
-      let offset = 0;
-      while (offset < content.length) {
-        const written = fs.writeSync(fd, content, offset, content.length - offset, null);
-        if (written === 0) throw new Error('Temporary file write made no progress');
-        offset += written;
-      }
-      if (flush) fs.fsyncSync(fd);
+      held = fs.fstatSync(fd, { bigint: true });
+      write(fd);
       writeComplete = true;
     } finally {
       try {
@@ -45,13 +60,27 @@ function writeTemporarySibling(filePath: string, content: Buffer, flush: boolean
         process.emitWarning(`Temporary file close failed (${code ?? 'UNKNOWN'})`, { code: 'A9_ATOMIC_TEMP_CLOSE_FAILED' });
       }
     }
+    temporary.verify();
   } catch (error) {
     // A close error can still release the descriptor. Try unlink once, and
     // report cleanup failure separately if the OS still holds the file.
-    removeTemporaryFile(tmpPath);
+    removeTemporaryFile(temporary);
     throw error;
   }
-  return tmpPath;
+  return temporary;
+}
+
+function writeTemporarySibling(filePath: string, content: Buffer, flush: boolean): TemporaryFile {
+  const tmpPath = path.join(path.dirname(filePath), `.tmp-${crypto.randomBytes(8).toString('hex')}`);
+  return stageTemporaryFile(tmpPath, fd => {
+    let offset = 0;
+    while (offset < content.length) {
+      const written = fs.writeSync(fd, content, offset, content.length - offset, null);
+      if (written === 0) throw new Error('Temporary file write made no progress');
+      offset += written;
+    }
+    if (flush) fs.fsyncSync(fd);
+  });
 }
 
 /**
@@ -66,12 +95,15 @@ export function atomicWrite(
   content: Buffer,
   options: { flush?: boolean; verify?: (tmpPath: string) => void } = {},
 ): void {
-  const tmpPath = writeTemporarySibling(filePath, content, options.flush !== false);
+  const temporary = writeTemporarySibling(filePath, content, options.flush !== false);
   try {
-    options.verify?.(tmpPath);
-    fs.renameSync(tmpPath, filePath);
+    if (options.verify) {
+      options.verify(temporary.tmpPath);
+      temporary.verify();
+    }
+    fs.renameSync(temporary.tmpPath, filePath);
   } catch (err) {
-    removeTemporaryFile(tmpPath);
+    removeTemporaryFile(temporary);
     throw err;
   }
 }
@@ -90,18 +122,19 @@ export function atomicWrite(
 export function atomicWriteBatch(
   items: Array<{ path: string; content: Buffer }>,
 ): void {
-  const tmpPaths: string[] = [];
+  const staged: TemporaryFile[] = [];
   let renamed = 0;
   try {
     for (const item of items) {
-      tmpPaths.push(writeTemporarySibling(item.path, item.content, true));
+      staged.push(writeTemporarySibling(item.path, item.content, true));
     }
     for (; renamed < items.length; renamed++) {
-      fs.renameSync(tmpPaths[renamed], items[renamed].path);
+      staged[renamed].verify();
+      fs.renameSync(staged[renamed].tmpPath, items[renamed].path);
     }
   } catch (err) {
-    for (let index = 0; index < tmpPaths.length; index++) {
-      removeTemporaryFile(index < renamed ? items[index].path : tmpPaths[index]);
+    for (let index = 0; index < staged.length; index++) {
+      removeTemporaryFile(staged[index], index < renamed ? items[index].path : undefined);
     }
     throw err;
   }

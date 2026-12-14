@@ -6428,3 +6428,182 @@ Claude P2-1、P2-3 已补测试，P2-4 已修复；P2-2 按裁决保留为 K7。
 - 接口：IPC、preload、请求 schema、设置文件格式与持久化表结构不变；`a9_sessions.metadata_json` 中 `modeOverride` 的格式不变，只在重新关联时清除。新增诊断码 `A9_AUTO_APPROVE_RESTORE_FAILED`。
 - 与既有约束的关系：补充 ADR-0357 对话级权限覆盖的生命周期和 ADR-0410 的作用范围规定，不改写其正文。完全访问仍不是隔离或沙箱。
 - 证据：开发机 Linux（任务书 §6.6）。Win7 SP1 x64 实机为 `NOT_PERFORMED`。
+
+## ADR-0412 A9-83 内部开发预览限定接受与同字节发布
+
+- 状态：Accepted（2026-12-10 UTC）。
+- 决定：负责人限定接受 r4 已测开发构建为内部开发预览，并以同一 ZIP 发布 GitHub Pre-release `v0.3.0-a9.80.dev.1-c276e5f4`。程序内版本为 `0.3.0-a9.80.dev.1`，`development_only: true`。 [公开发布页](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-a9.80.dev.1-c276e5f4)
+- 源码与公开 CI：构建提交 `ee68c94826fe75820d2137affe493c26167f4be3`。公开 `main` 和注解标签均指向 `c276e5f478b351f0bdc3b16f456ba8628cdb7e34`。两提交的树哈希均为 `1509f3a4a95a744a57194ab13f03a3e50e67fd03`。公开 CI run `48532270663` 首轮 Windows 作业在 `a9-42-image.test.ts` 失败，重跑一次后 attempt 2 的 3/3 作业为 `success`。 [公开 CI](https://github.com/allin2/AgentForWin7/actions/runs/48532270663/attempts/2)
+- 开发构建：ZIP `Win7CodingAgent-0.3.0-a9.80.dev.1-win7-x64.zip` 为 123,949,765 B，SHA-256 `63902435f7743878cd0aa7053c4cc91c2279a2ff24730a1413b6e7ab149533db`。清单 SHA-256 为 `e4bb522b575778762127d2c1f97c8deba4d18461ed8c6c1f73dbe8feba369bd3`，覆盖 3,584 项，连同清单共 3,585 个文件。A9-80 品牌化入口 `Win7CodingAgent.exe` 的 PE 资源回读 `PASS`。三项发布包脱敏与卫生阻断已修复，全量递归深扫记录为 0 个阻断命中。三个上游不透明压缩样本的二次解码为 `UNKNOWN`。BusyBox 对应源码归档与许可证均保留。
+- Win7 实机 r4：Win7 SP1 x64 build 7601 普通 `agent` 控制台会话完成 `DEV_CHANNEL` run `aafe7ecb-0a3a-4ba5-802a-aa4cdd58ced5`，12/12 项定向检查 `PASS`。模型使用本地回环夹具，系统文件选择器使用隔离夹具。实测使用包内原生 SQLite 3.43.1，Electron ABI 110，`sqliteHostOverride: false`。8/8 张 PNG 哈希一致。后飞行进程基线 97→97，产品相关进程、计划任务和运行锁均无残留。`RUN_SHA256SUMS` 411/411 `OK`，410 个文件密钥扫描 0 命中。 [A9-83 任务书 §6.8](tasks/A9_83_COMPOSER_ATTACHMENTS_AND_FULL_AUTO.md#r4-开发构建与公开发布)
+- GitHub 发布回执：Release ID `476574398`，`publishedAt` 为 `2026-12-10T12:45:14Z`，`isDraft: false`，`isPrerelease: true`。四件附件 ID、字节数和 SHA-256 与草稿期一致。草稿回下载于 `2026-12-10T11:35:43Z` 核验 `PASS`。公开态未登录访问发布页返回 HTTP 200，四件附件直链均 HTTP 302 跳转至 200。执行代理于 `2026-12-10T12:51:45Z` 完成公开回下载核验，四件附件的字节数及 SHA-256 均一致，`shasum -a 256 -c SHA256SUMS` 3/3 `OK`。
+
+  | 附件 | ID | 字节数 | SHA-256 |
+  |---|---:|---:|---|
+  | `Win7CodingAgent-0.3.0-a9.80.dev.1-win7-x64.zip` | `860093745` | 123,949,765 | `63902435f7743878cd0aa7053c4cc91c2279a2ff24730a1413b6e7ab149533db` |
+  | `A9-80-DEV1-C276E5F4-RELEASE-EVIDENCE.json` | `860093744` | 7,766 | `45246e2f42492e8d60a5306a8d38a255daca6f82793d1611425c3d5308e46117` |
+  | `ACCEPTANCE.md` | `860093756` | 3,386 | `1e7113357106ccdc9f563dbf2beb2d8218a382d1d4d5d5351fa5a7b5af8672ae` |
+  | `SHA256SUMS` | `860093742` | 301 | `0615a46ae771fb39e91702c46d59583ea4ff4368f7ae8937f8d2d6a3b26dc911` |
+
+- 后果：此 Pre-release 仅供内部开发预览，禁止用于生产。Win7 证据层级为 `DEV_CHANNEL`。正式门 A/B、冻结、双干净构建、同包 Win10 验收、真实外部模型推理和原生文件选择器人工交互均为 `NOT_PERFORMED`。
+
+## ADR-0413 新建对话与重新打开工作区分离
+
+- 状态：Accepted（2026-12-10，负责人确认方案 A，[实施范围](tasks/README.md#新建对话与最近关闭2026-12-10)）。
+- 工作区目录的既有可选 `workdir` 字段在关闭的默认目录条目中提供 `{ origin: 'auto' }`，来源为版本化的对话元数据。目录名称与路径沿用 `displayName` 和 `workspaceRoot`。关闭时读取标识无需打开运行时或在磁盘创建目录。
+- 新建弹窗只列普通本地工作区，固定显示「不选目录」与「打开其他文件夹」。左栏两种视图和零工作区状态使用「最近关闭」恢复默认目录对话或普通工作区。重开只传既有 `workspaceId`，仍经激活入口校验目录并恢复最近对话。
+- IPC 版本、请求 schema、SQLite 格式、默认目录的一对一约束和 ADR-0410/0411 权限语义保持。
+- Win7 SP1 x64 实机为 `NOT_PERFORMED`。
+
+## ADR-0414 未打开工作区时直接配置与测试模型连接，设置抽屉分三页
+
+- 状态：Accepted（2026-12-11，负责人派发任务 `task_98137beacaff` 指定行为与安全边界）。
+- 背景：模型设置是全应用设置，使用同一份 `a9-provider-config.v1.json` 与 DPAPI 保险库，但保存与测试连接只能经工作区 Runtime 执行。未打开工作区时 preload 以 v7 无作用域发出请求，主进程按 ADR-0319 返回 `A9_SCOPE_REQUIRED`，用户无法先配好模型再开始。
+- 新增 `product/a9-provider-settings.js`，集中 Provider 校验、配置文件读写、DPAPI 秘密保存/清除/复核、已知秘密脱敏、网关参数（CA、代理、自定义请求头；TLS 验证始终开启）、1024 Token 探测与快照投影。工作区 Runtime 改为调用它，行为不变；Runtime 写出配置文档的字段清单与秘密复核仍保留在 Runtime 内（A9-36、A9-65 源码契约测试直接检查这两段），全局宿主使用同语义的共享函数，回归测试核对两者写出相同字段。同模块的全局设置宿主由注册表按需创建：读写同一份配置文件与保险库，不打开状态库，不创建或修改任何工作区目录。
+- IPC：只有 v9、不带 `scope` 的 `a9.provider.configure` / `a9.provider.probe` 在没有活动工作区时交给全局宿主；载荷校验与带作用域路径相同，测试连接返回同形 `{ ok, probe }`。有活动工作区时仍返回 `A9_SCOPE_REQUIRED`，必须带该工作区作用域，以保留检查点复核、审计与任务/待答忙碌检查。带作用域请求照旧校验 `A9_SCOPE_INVALID` / `A9_SCOPE_STALE`；v7/v8 无作用域请求照旧拒绝。附件、工作区文件浏览与读取、审批、历史搜索、技能安装、默认目录操作和命令行设置等其他动作的作用域守卫不变。preload 对这两个动作改发 v9。
+- 未选工作区时 `a9.snapshot.get` 仍返回 `A9_WORKSPACE_REQUIRED`，并附带 `provider`：已保存的全局设置、密钥保存方式与最近一次测试结果；读取失败只给诊断码。
+- 状态交接：全局保存或测试后，宿主成为注册表的 Provider 来源，常驻 Runtime 立即接收；之后打开的工作区与「不选目录，直接开始」的对话经注册表既有的 Provider 状态交接继承配置与测试结果。带作用域的保存与测试结果同步回宿主，关闭全部工作区后设置抽屉仍显示最新事实。未打开工作区时保存的审计只写脱敏诊断日志（测试分类与是否记住密钥）。
+- 设置抽屉分「模型连接」「工作区与技能」「外观与环境」三页（ARIA tabs，方向键与 Home/End 切换，每次打开默认第一页）。模型连接页依次为必填项与状态、「测试连接」「保存并连接」、常用项（快捷模型、思考模式、思考强度）和默认收起的「高级连接参数」（内含「企业网络」）；折叠区字段校验失败时自动展开并聚焦该字段。没有工作区时内置办公技能与命令行环境禁用并给出中文下一步，界面不显示作用域错误码。既有 DOM ID 全部保留。
+- IPC schema 版本、配置文件、保险库与 SQLite 格式不变。Win7 SP1 x64 实机为 `NOT_PERFORMED`。
+
+## ADR-0415 模型设置与凭据按同次保存恢复，测连结果绑定配置版本
+
+- 状态：Accepted（2026-12-11，负责人授权修复 PR #9 的凭据错配、过期测连和 CA 恢复问题）。
+- 背景：配置 JSON 和两个 DPAPI 槽分别替换。最后一次重命名失败时，旧地址可能读到新凭据。工作区切换还允许旧测连晚于新配置返回。
+- 本决定补充 ADR-0414 的持久化和探测约定。Runtime 与全局宿主共用配置序列化、秘密回读校验和提交实现。先构造 Provider，再探测和保存。构造失败直接拒绝。已保存的自定义 CA 失效时保留可编辑字段，工作区仍能打开，TLS 请求被拒绝并显示修复提示。
+- 记住凭据时，v1 配置增加随机 128 位 `credentialCommitId`。Header 与代理秘密槽的加密内容增加 `credentialBinding`，它是提交标识、完整端点、代理、请求头和 API Key 的 SHA-256 摘要。摘要只进入 DPAPI 密文。先写绑定槽，再写 API Key，回读核对后原子替换配置 JSON。只有提交成功后才切换内存中的模型。
+- 恢复时只读取标为已记住的凭据。新旧记录混用、绑定不符、解密或解析失败时整组拒用并给出诊断。旧版 v1 配置与旧凭据都无绑定时兼容读取，下次保存时建立绑定。提交中断后可能需要重新输入凭据。通用保险库外层、API Key 的加密内容格式及 IPC schema 沿用原版本。
+- 手动测连一次产生回执和分类。配置替换后丢弃旧回执，返回 `A9_PROVIDER_PROBE_STALE`，注册表与界面沿用新状态。带作用域的保存继续执行原有的忙碌、检查点、上下文边界与审计检查。
+
+## ADR-0416 A9-81 阶段 1：本地知识库内核、知识工具、知识管理场景与内置 Skill
+
+- 状态：Accepted（2026-12-11，负责人正式批准 [A9-81 任务书](tasks/A9_81_KNOWLEDGE_MANAGEMENT_RAG.md) 进入实现阶段，先交付阶段 1，即档位 1 MVP）。阶段 1 实施状态（PR #10 复审）：增量校验已用 `ctimeNs` 补查等长且恢复原修改时间的改写。知识卡批准绑定工作区、会话、轮次、路径、原版本和全文。通用结构化变更保护 `.knowledge` 路径。Full Access 下的 `shell` 仍可直接修改资产。Win7 8.3 短名（如 `KNOWLE~1`）可能绕过路径拼写检查，实机验证为 `NOT_PERFORMED`。
+- 关系：采纳 [ADR-0400](#adr-0400-a9-81-本地知识管理与对话记忆检索基线) 拟定决定中属于阶段 1 的部分作为实施基线。ADR-0400 正文保持原状。阶段 2 的检查器“知识库”标签页和消息“存入知识库”入口另行批准。
+- 决定：
+  1. **索引缓存 v2**：`a9-document-index.js` 升级为 `user_version = 2`。表包括 `sources`、`files`、`chunks`、FTS5 `text_index` 与 `gram_index`，以及预留且为空的 `chunk_embeddings`：
+     - `files` 以 `source_id + path` 为键，记录 `status`（indexed 或 skipped）和 `skip_reason`。
+     - `text_index` 使用 trigram 分词并按 BM25 排序；`gram_index` 收录中文单字与双字编码词。
+     - `page_size` 为 4096，`max_page_count` 默认 65536，即 256 MiB。运行时配置 `documentIndexMaxBytes` 可将上限下调，最低 8 MiB。
+     - v1 缓存在同一事务内丢弃并重建。`trusted_schema = OFF`、`secure_delete = ON`、Worker 线程、超时与取消保持不变。
+     - `document_search` 与 `document_extract` 的输出合同不变。`document_search` 与知识库共用同一把索引锁，其条目存于 `workspace-selected` 源。
+  2. **同步**：`knowledge_sync` 手动执行；检索前另做一次有界新鲜度检查（20 个文件或 10 秒）。两者都按 `mtime + size` 判定变化，不启用 `fs.watch`：
+     - 完整扫描时移除已删除或移出工作区的文件；`document_search` 留下的显式路径条目逐项经 `lstat` 复核后清理。
+     - 默认忽略 `.git`、`.agent_recovery`、`node_modules`、`~$*`、`*.tmp` 与符号链接；manifest 的 `ignorePatterns` 可追加忽略规则。
+     - 单库上限 1,000 个文件，单文件 4 MiB，路径 240 字符。
+  3. **解析与切片**：
+     - DOCX 按段落与表格行切片，附标题路径与块序号。标题识别包括 `Heading N`；知识库路径还经 `styles.xml` 识别本地化样式 ID 与大纲级别，既有 `document_extract` 输出不变。
+     - XLSX 与 XLS 取首个非空行作表头，数据行写作 `Sheet名 | 表头: 值`，保留 `sheet`、`row`、`headerRow` 坐标与原始单元格字面值。`.xls` 走既有便携 Python `extract_xls`。
+     - 文字型 PDF 走既有 PDFium 提取器。EML、纯文本与 Markdown 按行切片，Markdown 附标题路径。
+     - 以下文件进入未覆盖清单（相对路径加原因码），不静默丢弃：`.doc`、扫描 PDF、加密或受保护文件、超限文件、编码不支持、运行时不可用、文件被锁定。
+     - 含已知密钥的文件不入库（ADR-0373）。
+  4. **检索**：
+     - `knowledge_search` 以倒数排名融合合并 trigram BM25 与单双字两条路径。来源过滤为 `all`、`memory`、`wiki` 或 `document`。
+     - 默认只召回 active 记忆；设 `includeSuperseded` 时附历史记忆。
+     - 结果包在 `<untrusted_knowledge_data>` 内，`<`、`>`、`&` 转义。每条附来源标签（`[已确认记忆]`、`[知识卡]` 或 `[原始文档]`）、相对路径、位置、`fileSha256` 与入库时间。
+     - 记忆与资料同时命中时，附“并列双侧原文、由操作员裁决”的提示。单次结果不超过 12,000 B。
+  5. **`.knowledge/` 资产与写入**：
+     - 资产为 `manifest.json` 与 `memories/<YYYYMMDD>-<8 位十六进制>.md`：
+       - `manifest.json` 为 `schemaVersion: 1`，预留 `externalReadOnlySources`，首期不扫描。
+       - 记忆文件的 frontmatter 为 JSON 标量 YAML，含 `status`（active 或 superseded）、`sourceType`、`supersedes`、`supersededBy`、`tags` 等字段。
+     - `knowledge_memory_save` 与 `knowledge_memory_supersede` 按办公写工具处理：仅在 Full Access 下注册，策略始终询问。宿主预览完整内容、目标文件与替代关系，并按 `bindingSha256` 绑定一次性批准。
+     - 写入依次经过工作区路径守卫、目录锚点、符号链接拒绝、临时文件加原子发布，以及 CheckpointManager 撤销记录。审计沿用既有审批事件。
+     - Read Only 与 Review 模式不暴露这两个写工具。
+  6. **工具面**：
+     - Core 新增 `knowledge` 场景，含 10 个工具：`knowledge_search`、`knowledge_status`、`knowledge_sync`、`office_workflow_help`、`document_extract`、`read`、`update_plan`、`ask_user`、`knowledge_memory_save`、`knowledge_memory_supersede`。
+     - 工作台场景菜单新增「知识管理」。
+     - 内置 Skill 增至 7 个，新增 `knowledge-qa-cited`、`knowledge-curate`、`knowledge-memory-capture`。
+- 边界：
+  - 不新增 npm、Python 或原生依赖，不改 ADR-0399 打包输入锁，不使用 Win10+ API。
+  - 不接网络连接器，不做 Embedding 推理，不做 `.doc` 或扫描 PDF 的 OCR，不改设置抽屉。
+- 验证与后果：
+  - 云端 Linux 开发机结果见任务书 [§9](tasks/A9_81_KNOWLEDGE_MANAGEMENT_RAG.md#9-阶段-1-实施记录2026-12-11)，包括 Node 20.17.0 以及 Electron 22.3.27 / Node 16.17.1。Electron 运行时下依赖 SQLite 的套件因原生模块 ABI 不符，记为 `NOT_PERFORMED`。
+  - Win10 验收机、Win7 SP1 x64 实机与正式门 A/B 均为 `NOT_PERFORMED`。
+
+## ADR-0417 A9 长对话与重启接续按最近连续原话选择
+
+- 状态：Accepted（2026-12-12，负责人批准方向 A PR 1 和取舍 1、2）。
+- 关系：替代未合入的私有 PR #12 启发式草稿，保留原分支和审核历史。细化 A9 总合同 §4.6 的恢复投影，仍限最近 20 个完整文本来源和 32,000 个 UTF-16 码元。活动新轮不受恢复限额约束。
+- 原因：主线遇到长回答会丢掉整轮要求。按词面相似度、截断片段或回答长度挑要求会孤立旧许可，无法可靠判断撤回。
+- 决定：在同会话、同端点代际内按任务归并，保留请求和已审计应用的补充原序。缺少最终正文或恢复链不完整时留无正文屏障。全量能装下且调用配对时保留原轮。否则由最近一条向前选择连续完整原话，遇缺口即停。普通 assistant 资料块用 JSON 数组记录轮序、起点（0 为请求）和原话，完整 ID 仅留本机。选定后才可从末尾连续升级相同来源的完整问答。牺牲部分早期目标，缺失前提需用户重述。历史不授予操作权限。
+- 计量：按版本规则、环境、项目、Skill 的固定次序和 Provider 实际合并分隔符，计入当前输入、图片说明、调用与当步工具定义。超限仅可缩减较早工具观察，仍超限拒发。确认输入溢出后从原事实折半重算一次，工具成本不打折。估算不代表真实分词、图片成本或缓存命中。
+- 边界：不增加 IPC、表、依赖或模型调用。恢复不重放工具、图片、问答回执与批准。开发机验证见私有 PR，真实模型、Win7 实机和正式门 A/B 为 `NOT_PERFORMED`。
+
+## ADR-0418 A9 Gateway 推理流拒绝假完成、工具槽 id 一致与 HTTP 200 错误帧拦截
+
+- 状态：Accepted（2026-12-12，负责人批准方向 A PR 2，P0）。
+- 关系：收紧 A9-04 SSE 合同、A9-21 M2 输出上限、A9-29 响应完整性与 ADR-0404 流式 usage 回退下的 OpenAI-compatible Provider 流式判定。与 ADR-0417 无源码文件交集，不改 Core、State 与 Shell 运行时。
+- 原因：开发机在 `d96263a2` 用回环 HTTP 与真实 Core 复现四类缺陷：
+  - 只有 `reasoning` 或 `reasoning_content` 加 `stop` 的流返回空正文，Core 兜底为 “Task complete.” 并判本轮完成。
+  - 同一工具槽先收到 id `a`、名称与参数，再收到 id `b` 时，id 被静默改写，`edit` 按旧名称与参数执行并改动了文件。
+  - HTTP 200 帧的顶层 `error` 被忽略；其后出现 `stop` 时本轮判为完成。
+  - 已交付可见正文或工具增量后遇到 TCP RST，Provider 透明重试，预览拼接两次回复。
+- 决定：
+  1. 解析：顶层 `error`（对象或非空字符串）或 `object: "error"` 先于 `choices` 判为错误帧，标识 `A9_GW_PROVIDER_ERROR_FRAME`，不重试。错误消息只保留匹配 `[A-Za-z0-9_.:-]{1,64}` 的 `type`、`code`，不回显服务端错误正文。`reasoning` 与 `reasoning_content` 只计 UTF-8 字节数，正文不进入 `onChunk`、模型历史、诊断、审计、统计或数据库。同帧正文照常处理，任何网络数据帧继续刷新空闲超时。
+  2. 完成判定：`finish_reason` 为 `stop` 且没有非空白可见正文、没有工具调用时失败。收到过推理字节或隐藏 `<think>` 区时标识为 `A9_GW_REASONING_ONLY_COMPLETION`，否则为 `A9_GW_EMPTY_COMPLETION`。合法 `tool_calls` 仍允许空正文。`length`、`content_filter`、截断、重复或冲突终态保持原合同。
+  3. 工具槽：每槽固定首个非空 `id`。同槽换 id、同一 id 跨槽改绑、最终 id（含补位 `call_N`）重复时以 `A9_GW_TOOL_CALL_ID_CONFLICT` 失败，抛出前不改累积状态。缺 `index` 只在整条流仅有槽 0 时兼容。`tool_calls` 非数组、项非对象、`function` 非对象、`index` 非数字、`id`/名称/参数非字符串，或同帧多项缺 `index` 时以 `A9_GW_TOOL_CALL_INVALID` 整帧失败，不过滤成可执行子集。64 槽、512 KiB 参数、4 KiB 名称的单项截断标记与拒执行合同不变；非法 JSON 参数仍交 Core 拒绝且不重试。
+  4. 字面 `<think>` 前缀：默认不剥离，不按模型名或 `thinkingEnabled` 推断。只有端点配置或请求显式设置内部选项 `literalThinkPrefix: 'strip'` 时才生效：
+     - 只识别正文开头、至多 64 个前导空白之后的精确 `<think>`；跨帧只缓存可能构成标签的前缀。
+     - 流式丢弃到首个 `</think>`，并丢弃其后的空白。隐藏区只保留至多 7 个字符的尾巴，原始字节仍计入 1 MiB 上限。
+     - 隐藏区嵌套、闭合后紧接重复、流结束未闭合或夹带工具调用时，以 `A9_GW_THINK_PROTOCOL` 失败。
+     - 进入正文后保留代码与说明中的同名标签，不从正文提取工具。不新增界面开关或设置项。
+  5. 重试归属：单次请求一旦交付非空可见正文或收到工具增量，失败错误带 `outputCommitted`，外层不再透明重试，`include_usage` 回退也不触发。只收到推理或尚无输出时，429、5xx 与可重试网络错误仍按 `RetryConfig` 重试。`include_usage` 被 400/422 点名拒绝时去掉该字段重发一次，共享总超时与取消信号。TLS、认证、取消与协议错误不重试。普通调用不添加 `max_tokens`，能力探测仍为 1,024；不回放私有推理。
+  6. 界面指引：`a9-runtime-model-failure.js` 为上述五类稳定标识增加固定中文原因与下一步，排在既有规则之前，错误帧规则居首。`Model invocation failed: ` 前缀与 IPC 形状不变；“原始错误：”之后只有固定英文与过滤后的标记。
+- 边界：只改 `src/gateway/src/provider/sse-parser.ts`、`src/gateway/src/provider/openai-compatible.ts`、`src/shell/product/a9-runtime-model-failure.js` 与对应测试。不改 `src/gateway/src/transport/index.ts`、Core、State、依赖、原生模块或打包输入锁。错误码沿用 `STREAM_INTERRUPTED`，稳定标识见消息方括号与 `streamErrorId` 属性。
+- 验证与后果：开发机结果见私有 PR。真实内网与外部模型、Win10 验收机、Win7 SP1 x64 实机与正式门 A/B 为 `NOT_PERFORMED`。此前被判为完成的空答、只有推理、工具槽 id 混乱或带错误帧的响应改为失败，用户按指引重试或修正服务端解析配置。
+
+## ADR-0419 A9 Gateway 推理流复审加固：错误帧固定文本、null 占位兼容与 think 前缀边界
+
+- 状态：Accepted（2026-12-12，负责人批准 PR #16 独立复审第 1、2 轮修订）。
+- 关系：补充并部分取代 ADR-0418 决定 1、3、4、6，ADR-0418 其余决定与正文不变。与 ADR-0417 无源码文件交集，不改 Core、State 与 Shell 运行时。
+- 原因：PR #16 独立复审在 `6751c1a6` 上用回环 HTTP 与真实 Core 复现以下问题：
+  - 错误帧的 `code`、`type` 原样进入消息。`status:413`、`context_length_exceeded` 被 Core 判为输入溢出并折半重发，已交付正文后又拼接第二段回复；放在 `code`、`type` 中的 API Key 进入最终消息。
+  - 启用 `literalThinkPrefix: 'strip'` 时，以 U+3000、U+FEFF、U+00A0 开头的隐藏区原样进入正文，本轮判为完成。
+  - 与闭合隐藏区同帧的工具调用被执行；隐藏区未闭合即 `[DONE]` 时只报缺 `finish_reason`；`type: "custom"` 的工具调用被执行。
+  - 第 1 轮曾把工具项字段的显式 `null` 一律判非法。第 2 轮核对上游源码：
+    - SGLang v0.4.6 的 `adapter.py` 用 `model_dump_json()` 写出，未开 `exclude_none`。每个正文增量都带 `"tool_calls": null`，工具续块带 `function.name: null`，工具回合末帧为 `{"delta":{"role":null,"content":null,"reasoning_content":null,"tool_calls":null},"finish_reason":"tool_calls"}`。
+    - LMDeploy v0.7.3 工具增量的 `name`、`arguments` 同样可为 `null`。
+    - 两者当前主线已在流式输出中去掉这些占位，内网旧部署仍会发出。按 `null` 判非法会使这些服务端的工具回合全部失败；若再拒绝 `delta.tool_calls: null`，每个正文帧都会失败。
+- 决定：
+  1. 错误帧：消息为固定英文 `Gateway stream returned an in-band provider error frame [A9_GW_PROVIDER_ERROR_FRAME]`，不含上游 `message`、`type`、`code` 等任何字段值，因此不带 HTTP 状态或溢出标记，不触发 Core 折半重发。Provider 流错误交出前统一按 API Key 脱敏，消息与堆栈首行都覆盖。Shell 指引“原始错误：”之后只有固定英文与稳定标识。
+  2. `null` 占位：`delta.tool_calls` 与工具项的 `index`、`id`、`type`、`function`、`function.name`、`function.arguments` 为 `null` 时与字段缺失同义，不向槽位追加内容。流中已有待执行工具时同样适用。执行的调用只由已收到的非空增量组成，参数仍须是合法 JSON，否则由 Core 拒绝。
+  3. 以下情形仍以 `A9_GW_TOOL_CALL_INVALID` 整帧拒绝，不过滤成可执行子集：
+     - `delta.tool_calls` 非数组且非 `null`，如 `{}`、数字、字符串；
+     - 数组项为 `null` 或非对象；
+     - 上述字段给出非 `null` 的错误类型；
+     - `type` 不是 `function`，如 `custom`；
+     - 缺 `index` 或 `index` 为 `null` 的增量出现在多槽流中，或同帧多项缺 `index`。
+
+     同槽换 id、跨槽重复 id 仍以 `A9_GW_TOOL_CALL_ID_CONFLICT` 失败。
+  4. 字面 `<think>` 前缀，仅在 `literalThinkPrefix: 'strip'` 时生效：
+     - 前导空白集合与完成判据相同，即 JavaScript `\s`，含 U+3000、U+FEFF、U+00A0，上限仍为 64 个字符。
+     - 工具调用出现在隐藏区内，或与开启、闭合隐藏区的正文同帧出现时，以 `A9_GW_THINK_PROTOCOL` 失败；闭合帧之后下一帧的工具调用照常接受。
+     - 隐藏区未闭合即结束时，先于缺 `finish_reason` 报 `A9_GW_THINK_PROTOCOL`。
+- 边界：只改 `src/gateway/src/provider/sse-parser.ts`、`src/gateway/src/provider/openai-compatible.ts`、`src/shell/product/a9-runtime-model-failure.js` 的注释与对应测试。不改 Core、State、`transport`、依赖、原生模块或打包输入锁，不新增界面开关或设置项。错误码与稳定标识沿用 ADR-0418。
+- 验证与后果：开发机结果见私有 PR #16，帧形状按上游源码构造。真实 SGLang、LMDeploy 及其他内网或外部模型、Win10 验收机、Win7 SP1 x64 实机与正式门 A/B 为 `NOT_PERFORMED`。SGLang 0.4.x 不带 `index` 的并行多工具流无法归属到单一槽位，仍按 ADR-0418 槽位规则以 `A9_GW_TOOL_CALL_ID_CONFLICT` 失败。
+
+## ADR-0420 A9 结构化工具观察与无进展循环熔断
+
+- 状态：Accepted（2026-12-12，负责人批准方向 A PR 3）。
+- 原因：直接截取序列化结果可能丢失错误尾部、切开不可信数据边界。按原始参数计数既漏掉别名和交替重复，也会误停有新内容的轮询。
+- 决定：Core 独立保留执行结果。模型观察先脱敏再按最终编码长度计费，默认 16,384 个 UTF-16 码元。双流保首尾，文件按行、列表与文档按完整单位，不可信块整体保留或省略。组包仅从较早观察开始折叠，最后一条不再裁短。沿用 ADR-0417 历史选择、超限拒发与审计硬门。
+- 熔断：本轮按规范参数签名与可比较的结果摘要识别三连和周期 2、3。交替重复与同字段校验错误先在回执提示，模型获得修正机会后仍重复则执行前停止。副作用三连继续前置阻止。已应用补充、新回答和有效进展切断无进展序列。挂起决定只消费一次。停止时补齐未执行回执，不伪造执行事件或结束后台进程。
+- 边界：不自动改参或重跑，不新增日志仓、权限、持久化格式、依赖或模型请求。开发机证据见私有 PR，真实模型、Win7 实机与正式门 A/B 为 `NOT_PERFORMED`。
+
+## ADR-0421 A9 写后核验事实与命令证据分类
+
+- 状态：Accepted（2026-12-13，负责人批准方向 A PR 4a）。
+- 原因：开发机在 `bcf2b349` 的 checkpoint 写后将 expected 改成 changed，write 仍只返回路径和写入属性。真实 DOCX 副本与夹具对账发布均缺少统一核验字段。旧分类对 npm run custom 和 node gen.js 都返回 verify。
+- 决定：Workspace 在写前绑定根和父目录，在发布前绑定临时文件，发布后复核同一普通文件和最终编码字节的 SHA-256。结果附带 artifactCheck。核验失败保留发布与已有恢复事实。写后 checkpoint 失败仍抛错，错误携带 published、路径、字节数和 matched 为 false 的 artifactCheck。撤销仍按 checkpoint 漂移规则处理。相同内容编辑标 noOp，不登记新变更。可信工作区的时点复核不能阻止其他进程随后修改。
+- Office Lite 只核对声明内容单元和发布字节。对账只核对预览绑定、源文件未变和发布字节，不证明业务列、公式重算或 WPS 版式。其他 Office 工具保持原证据。
+- Core 新增 evidenceKind。仅对全部以 && 串联的可识别命令取最后一个非中性步骤。分号、管道或未知步骤降为 none。generic_script 仅证明脚本运行，不能单独证明测试通过。旧分类和整轮判定保持原样，PR 4b 再接入。
+- 验证边界：开发机证据见私有 PR。真实模型、Win7 实机及正式门 A/B 为 NOT_PERFORMED。
+
+## ADR-0422 A9 主循环按变更目标判定验证结果
+
+- 状态：Accepted（2026-12-13 UTC，负责人批准方向 A PR 4b）。
+- 原因：开发机在 `c2529856` 复现普通脚本和无关测试导致的假验证。写后 checkpoint 失败仍会继续派发。非 Gateway 适配器的空答会被当成成功。
+- 决定：Core 在每轮按目标记录变更版本、写后核验与命令证据。相同内容的编辑不增加版本。后续变更、未知影响或失败的验证撤销相应证据。验证命令自身已纳入检查点的产物可由本次命令覆盖。
+- 命令：仅采信审计完成、正常退出且无超时、取消或残留风险的测试、构建与检查。保留明确的 CMD 和 Bash 单命令包装。通用脚本和辅助模式不授予验证。沿用原命令证据结构。
+- 边界：Office 写入的核验只随工具结果提供。代码测试不能验证 Office 内容。缺少充分证据的变更以 `completed_with_warnings` 和 `unverified` 结束。写后核验失败保留发布事实与恢复记录，补齐未执行回执并立即停止，不自动重试。
+- 空答：无可见正文且无工具的正常结束按响应不完整失败。提示词 V4 说明本地自动批准条件及 Review 缺少后端时拒绝写入。不改变权限或新增模型请求。
+- 验证：开发机结果见私有 PR。真实内外网模型、Win7 实机与正式门 A/B 为 `NOT_PERFORMED`。

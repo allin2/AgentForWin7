@@ -109,6 +109,10 @@ export interface FileChangeRecord {
   currentStateTreeHash?: string;
   newTreeHash?: string;
   newHash?: string;
+  /** A checked publication is in progress or has not yet authorized undo. */
+  publicationPending?: true;
+  /** A checked publication lost its binding. Retain the Diff but never auto-undo this state. */
+  publicationDrift?: true;
   newBlobPath?: string;
   /** undo 成功后持久化，重启或重复点击不会再次作用于文件系统。 */
   undoAppliedAt?: string;
@@ -121,6 +125,8 @@ export interface UnrecoverableExternalChange {
   kind: 'created' | 'modified' | 'deleted' | 'renamed' | 'outside' | 'too_large' | 'backup_failed';
   reason: string;
 }
+
+type ConfirmPublication = (verify: () => boolean) => boolean;
 
 export interface TurnCheckpoint {
   schemaVersion: typeof CHECKPOINT_SCHEMA_VERSION;
@@ -998,6 +1004,12 @@ export class CheckpointManager {
       if (typeof raw.timestamp !== 'string' || !Number.isFinite(Date.parse(raw.timestamp))) {
         throw new Error(`checkpoint change ${key} has invalid timestamp`);
       }
+      if (raw.publicationPending !== undefined && raw.publicationPending !== true) {
+        throw new Error(`checkpoint change ${key} has invalid publication pending flag`);
+      }
+      if (raw.publicationDrift !== undefined && raw.publicationDrift !== true) {
+        throw new Error(`checkpoint change ${key} has invalid publication drift flag`);
+      }
       if (raw.unrecoverable !== undefined && typeof raw.unrecoverable !== 'boolean') {
         throw new Error(`checkpoint change ${key} has invalid unrecoverable flag`);
       }
@@ -1327,7 +1339,7 @@ export class CheckpointManager {
     }
   }
 
-  private persist(checkpoint: TurnCheckpoint): void {
+  private persist(checkpoint: TurnCheckpoint, verify?: () => void): void {
     const updatedAt = new Date().toISOString();
     this.ensureRecoveryDir(this.manifestsRoot);
     const target = this.manifestPath(checkpoint.turnId);
@@ -1337,7 +1349,7 @@ export class CheckpointManager {
       // Scanning the complete structural JSON here creates false positives for
       // short header values that happen to occur in schema labels or generated
       // recovery paths; no workspace file content is embedded in this JSON.
-      atomicWrite(target, Buffer.from(serialized, 'utf8'));
+      atomicWrite(target, Buffer.from(serialized, 'utf8'), { verify });
     } catch (err) {
       // 清单持久化失败必须暴露：撤销保证依赖磁盘事实，不能只在内存成立。
       throw new Error(`Checkpoint 清单写入失败 (${target}): ${err instanceof Error ? err.message : String(err)}`);
@@ -1543,7 +1555,11 @@ export class CheckpointManager {
    * 无法建立可撤销基线时宁可拒绝变更，也不产生不可恢复副作用。
    * 对轮内已存在的记录，补充“当前状态”快照以支持后续变更/删除的恢复。
    */
-  recordPreMutation(turnId: string, targetPath: string): FileChangeRecord {
+  recordPreMutation(
+    turnId: string,
+    targetPath: string,
+    options: { checkedPublication?: boolean } = {},
+  ): FileChangeRecord {
     this.assertNotSensitive(targetPath, 'checkpoint mutation path');
     const checkpoint = this.startTurn(turnId);
     if (this.isExternalTarget(targetPath)) {
@@ -1562,6 +1578,11 @@ export class CheckpointManager {
 
     if (existing) {
       const record = { ...existing };
+      // A previous file hash can also match the next publication. Veto undo
+      // durably before touching the path, even if the next post-write persist fails.
+      if (options.checkedPublication && record.newHash && !record.publicationDrift) {
+        record.publicationPending = true;
+      }
       // 轮初不存在的对象始终保持 create 语义；后续修改、删除或重命名
       // 不能把它转换成可恢复的轮前对象，否则 undo 会创建错对象。
       if (record.action === 'create') {
@@ -1731,7 +1752,8 @@ export class CheckpointManager {
     turnId: string,
     targetPath: string,
     action: 'create' | 'modify' | 'delete',
-    precomputed: { directoryTreeHash?: string; fileHash?: string; skipNewBlob?: boolean } = {},
+    precomputed: { directoryTreeHash?: string; fileHash?: string; skipNewBlob?: boolean;
+      publishedFile?: { bytes: Buffer; stillBound: () => boolean; onPending: (confirm: ConfirmPublication) => void } } = {},
   ): void {
     this.assertNotSensitive(targetPath, 'checkpoint mutation path');
     const checkpoint = this.startTurn(turnId);
@@ -1765,7 +1787,7 @@ export class CheckpointManager {
         newBlobPath: undefined,
         newTreeHash: undefined,
       };
-    } else if (fs.existsSync(absPath) && fs.statSync(absPath).isFile()) {
+    } else if (precomputed.publishedFile || (fs.existsSync(absPath) && fs.statSync(absPath).isFile())) {
       let nextHash: string;
       let nextBlobPath: string | undefined;
       if (precomputed.skipNewBlob === true) {
@@ -1774,7 +1796,9 @@ export class CheckpointManager {
           : this.hashFile(absPath);
         nextBlobPath = undefined;
       } else {
-        const content = fs.readFileSync(absPath);
+        // Never re-open a checked destination here: another writer might
+        // already own that path. Bind both Diff and undo to the pinned bytes.
+        const content = precomputed.publishedFile?.bytes ?? fs.readFileSync(absPath);
         nextHash = this.hashBytes(content);
         // New content is needed only for Diff. If it contains a known secret,
         // retain the post-state hash for safe undo but never copy plaintext into
@@ -1790,12 +1814,75 @@ export class CheckpointManager {
     } else {
       next = { newHash: undefined, newBlobPath: undefined, newTreeHash: undefined, newKind: 'absent' };
     }
+    const publication = precomputed.publishedFile;
+    next.publicationDrift = publication && !publication.stillBound() ? true : undefined;
+    next.publicationPending = publication && !next.publicationDrift ? true : undefined;
     Object.assign(existing, next);
 
     // The target and any new blob have already changed. Keep their facts in
     // memory if the manifest write fails, so the next write can persist them.
     checkpoint.changes[targetPath] = existing;
+    // The first manifest must itself veto undo. Only this publication's
+    // caller can release it after rechecking the pinned file and its hash.
+    let committed = false;
+    if (publication && existing.publicationPending) {
+      publication.onPending(verify => {
+        if (checkpoint.changes[targetPath] !== existing || !existing.publicationPending) {
+          throw new Error('Pending publication changed before confirmation');
+        }
+        if (!committed) {
+          // A failed initial persist leaves the durable veto in place. Keep
+          // verified facts for the next same-turn write, without retrying I/O.
+          if (!verify()) return false;
+          delete existing.publicationPending;
+          return true;
+        }
+        this.validateRecoveryIdentity();
+        const confirmed = { ...existing };
+        delete confirmed.publicationPending;
+        // The cache remains pending through both checks. Publish a separate
+        // manifest snapshot so an I/O failure cannot authorize cached undo.
+        const staged = { ...checkpoint, changes: { ...checkpoint.changes, [targetPath]: confirmed } };
+        let bindingLost = false;
+        try {
+          this.persist(staged, () => {
+            // atomicWrite runs this after flushing the temporary manifest.
+            if (verify()) return;
+            bindingLost = true;
+            throw identityChanged('published file');
+          });
+        } catch (error) {
+          if (!bindingLost) throw error;
+        }
+        // Check again after rename, including changes at rename entry.
+        if (bindingLost || !verify()) {
+          this.markPublicationDrift(turnId, targetPath);
+          return false;
+        }
+        checkpoint.changes[targetPath] = confirmed;
+        checkpoint.updatedAt = staged.updatedAt;
+        return true;
+      });
+    }
     this.persist(checkpoint);
+    committed = true;
+  }
+
+  /** Late drift during manifest I/O must survive restart, including identical-byte replacement. */
+  markPublicationDrift(turnId: string, targetPath: string): void {
+    const checkpoint = this.checkpoints.get(turnId);
+    const record = checkpoint?.changes[targetPath];
+    if (!checkpoint || !record || record.publicationDrift) return;
+    record.publicationDrift = true;
+    delete record.publicationPending;
+    try {
+      this.validateRecoveryIdentity();
+      this.persist(checkpoint);
+    } catch (error) {
+      // The original root/store may itself have moved. Never follow it.
+      this.recoveryDiagnostics.push({ code: 'A9_PUBLICATION_DRIFT_NOT_PERSISTED',
+        detail: 'Could not persist publication drift (' + ((error as NodeJS.ErrnoException).code ?? 'UNKNOWN') + ')' });
+    }
   }
 
   /**
@@ -1880,6 +1967,10 @@ export class CheckpointManager {
     try {
       if (record.undoAppliedAt) {
         outcome.restored.push(`${relPath} (此前已撤销，未重复执行)`);
+        return;
+      }
+      if (record.publicationPending || record.publicationDrift) {
+        outcome.drifted.push(`${relPath} (写后核验未通过，拒绝自动撤销)`);
         return;
       }
       const originalKind = record.originalKind ?? (record.action === 'create' ? 'absent' : record.isDirectory ? 'directory' : 'file');
@@ -2030,6 +2121,8 @@ export class CheckpointManager {
   ): void {
     this.assertWorkspaceRelativePath(relPath, 'checkpoint external path');
     const existing = checkpoint.changes[relPath];
+    // A later scan cannot convert a competing publication into an undoable tool result.
+    if (existing?.publicationPending || existing?.publicationDrift) return;
     const frozenMs = checkpoint.externalBaseline ? Date.parse(checkpoint.externalBaseline.frozenAt) : NaN;
     const nowMs = Date.now();
     const recordTimestamp = new Date(
@@ -2336,6 +2429,8 @@ export class CheckpointManager {
   ): void {
     this.assertWorkspaceRelativePath(relPath, 'checkpoint external directory path');
     const existing = checkpoint.changes[relPath];
+    // A later scan cannot convert a competing publication into an undoable tool result.
+    if (existing?.publicationPending || existing?.publicationDrift) return;
     const frozenMs = checkpoint.externalBaseline ? Date.parse(checkpoint.externalBaseline.frozenAt) : NaN;
     const nowMs = Date.now();
     const recordTimestamp = new Date(

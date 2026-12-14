@@ -133,6 +133,11 @@ describe('Office Lite actual Runtime/Core/Gateway/Worker/Workspace chain', () =>
       expect(fs.readFileSync(path.join(f.workspaceRoot, output)).subarray(0, 2).toString()).toBe('PK');
       expect(JSON.stringify(f.requests[2])).toContain(extension === 'docx' ? '正文甲' : '名称');
       expect(JSON.stringify(f.requests[2])).toContain('content_only');
+      const events = f.db.prepare("SELECT payload_json FROM a9_events WHERE event_type='tool_end'").all()
+        .map((row: any) => JSON.parse(row.payload_json).data);
+      const written = JSON.parse(events.find((entry: any) => entry.toolName === 'document_write_copy').result);
+      expect(written.artifactCheck).toMatchObject({ kind: 'document_write_copy', matched: true, units: 4,
+        sha256Matched: true, limitation: expect.stringContaining('版式') });
       const workspace = require('../../../workspace/dist');
       const service = new workspace.A9WorkspaceService(f.workspaceRoot);
       expect(service.getCheckpointManager().undoTurn(result.result.turnId).errors).toEqual([]);
@@ -216,6 +221,44 @@ describe('Office Lite actual Runtime/Core/Gateway/Worker/Workspace chain', () =>
 
 
 describe('A9-70 actual Runtime/Core/approval/Workspace chain', () => {
+  it.each(['approved', 'denied'])('A9-81 wiki write binds path and full body before %s', async decision => {
+    const args = { path: '.knowledge/wiki/规则.md', content: '# 规则\n完整内容\n' };
+    const f = await setup({ steps: [{ kind: 'write', name: 'write', args }] });
+    const target = path.join(f.workspaceRoot, args.path);
+    try {
+      const first = await f.runtime.submitTurn('整理规则');
+      expect(first.result.outcome).toBe('needs_approval');
+      const pending = f.runtime.getSnapshot().pendingApproval;
+      expect(JSON.parse(pending.summary.split('\n').slice(1, -1).join('\n'))).toMatchObject({ preview: args.content, writes: [{ path: args.path }] });
+      expect(fs.existsSync(target)).toBe(false);
+      expect((await f.runtime.resumeApproval({ ...pending, decision })).ok).toBe(true);
+      expect(fs.existsSync(target)).toBe(decision === 'approved');
+      expect(f.db.prepare('SELECT decision FROM a9_approvals WHERE approval_id=?').get(pending.approvalId)).toEqual({ decision });
+      if (decision === 'approved') {
+        expect(fs.readFileSync(target, 'utf8')).toBe(args.content);
+        const undo = await f.ipc()({}, { schemaVersion: 7, action: 'a9.checkpoint.undoTurn', payload: { turnId: first.result.turnId } });
+        expect(undo.outcome.errors).toEqual([]);
+        expect(fs.existsSync(target)).toBe(false);
+      }
+    } finally { await f.close(); }
+  });
+
+  it('A9-81 previews every byte of a long memory before publication', async () => {
+    const content = '字'.repeat(1700) + '完整尾部';
+    const args = { request: JSON.stringify({ title: '规则', content }) };
+    const f = await setup({ steps: [{ kind: 'write', name: 'knowledge_memory_save', args }] });
+    try {
+      await f.runtime.submitTurn('记住规则', { toolScenario: 'knowledge' });
+      const pending = f.runtime.getSnapshot().pendingApproval;
+      const summary = JSON.parse(pending.summary.split('\n').slice(1, -1).join('\n'));
+      expect(summary.preview.endsWith('完整尾部\n')).toBe(true);
+      expect((await f.runtime.resumeApproval({ ...pending, decision: 'approved' })).ok).toBe(true);
+      for (const [index, write] of summary.writes.entries()) {
+        expect(fs.readFileSync(path.join(f.workspaceRoot, write.path), 'utf8')).toEqual(index ? write.preview : summary.preview);
+      }
+    } finally { await f.close(); }
+  });
+
   function executePlan(request: any) {
     const message = request.messages.filter((m: any) => m.role === 'tool' && m.name === 'batch_organize_plan').pop()
       || request.messages.filter((m: any) => m.role === 'tool').pop();

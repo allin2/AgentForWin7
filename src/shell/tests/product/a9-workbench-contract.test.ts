@@ -928,6 +928,7 @@ describe('A9 unified desktop workbench contract', () => {
         };
       }
       appendChild(child: PaneNode) { child.parentNode = this; this.children.push(child); return child; }
+      replaceChildren() { this.textContent = ''; }
       setAttribute(name: string, value: string) { this.attrs.set(name, String(value)); }
       getAttribute(name: string) { return this.attrs.has(name) ? String(this.attrs.get(name)) : null; }
       addEventListener(type: string, handler: (event?: any) => void) {
@@ -2024,15 +2025,16 @@ describe('A9 unified desktop workbench contract', () => {
     t.context.workspaceBadgeNode = () => t.h.document.createElement('span');
     t.context.workspaceSummary = () => ({});
     t.context.chooseWorkspaceFromPicker = t.context.workdir.prepareDefaultConversation;
+    const matcher = script.slice(script.indexOf('  function matchesWorkspace('), script.indexOf('  function appendRecentClosedWorkspaces('));
     const source = script.slice(script.indexOf('  function pickerOption('), script.indexOf('  function createConversation('));
-    vm.runInNewContext(source + ';this.renderPicker = renderProjectPicker;', t.context);
+    vm.runInNewContext(matcher + source + ';this.renderPicker = renderProjectPicker;', t.context);
     t.state.workspaceDirectory = [{ workspaceId: 'old', displayName: '现有目录', workspaceRoot: 'C:\\old', opened: true }];
     t.context.renderPicker();
     const options = list.querySelectorAll();
     expect(options[0].dataset.value).toBe('__default__');
     expect(list.children[0].textContent).toContain('不选目录，直接开始');
-    expect(list.children[1].textContent).toBe('已打开的工作区');
-    expect(options[1].textContent).toContain('现有目录');
+    expect(list.children[2].textContent).toBe('已打开的工作区');
+    expect(options[2].textContent).toContain('现有目录');
     expect(script).toContain("if (value === '__default__') return prepareDefaultConversation();");
     await t.prepareDefaultConversation();
     expect(t.state.defaultConversationPending).toBe(true);
@@ -2046,6 +2048,199 @@ describe('A9 unified desktop workbench contract', () => {
     expect(t.el('a9-mode-open').textContent).toBe('权限：请求审批');
     expect(t.el('a9-mode-open').title).toContain('请求审批：');
     expect(t.el('conversation-new-dialog').hidden).toBe(true);
+  });
+
+  function workspacePickerDirectory() {
+    const workspace = (workspaceId: string, displayName: string, opened: boolean, extra = {}) =>
+      ({ workspaceId, displayName, workspaceRoot: `C:\\测试 工作区\\${displayName}`, opened, ...extra });
+    return [
+      workspace('first-open', '普通项目', true),
+      workspace('active-open', '当前项目', true, { active: true }),
+      workspace('auto-open', '已打开默认目录', true, { workdir: { origin: 'auto' } }),
+      workspace('auto-closed', '历史报表 默认目录', false, { workdir: { origin: 'auto' } }),
+      ...Array.from({ length: 7 }, (_, index) => workspace(`closed-${index + 1}`, `历史报表 ${index + 1}`, false,
+        index === 0 ? { workdir: { origin: 'linked' } } : {})),
+    ];
+  }
+
+  function createProjectPickerHarness() {
+    const t = createInboxHarness();
+    const list = t.el('conversation-workspace-list');
+    const dialog = t.el('conversation-new-dialog');
+    const search = t.el('conversation-workspace-search');
+    const options = () => list.children.map((child: any) => child.children[0])
+      .filter((button: any) => button?.classList.contains('project-picker-item'));
+    const activate = jest.fn(async () => ({ ok: true }));
+    const prepare = jest.fn();
+    Object.assign(t.context, {
+      prepareDefaultConversation: prepare, activateWorkspace: activate,
+      closeDialog: (node: any) => { node.hidden = true; },
+    });
+    Object.assign(t.context.state, { workspaceDirectory: workspacePickerDirectory(), pickerIndex: 0 });
+    const source = script.slice(script.indexOf('  function workspaceSummary('), script.indexOf('  /** 筛选与管理菜单'));
+    const choose = script.slice(script.indexOf('  async function chooseWorkspaceFromPicker('), script.indexOf('  function openWorkspaceClose('));
+    vm.runInNewContext(source + choose + ';this.renderPicker = renderProjectPicker;this.handleKey = handlePickerKey;', t.context);
+    const render = (query = '') => {
+      search.value = query;
+      t.context.state.pickerIndex = 0;
+      t.context.renderPicker();
+      options().forEach((button: any) => {
+        button.click = () => { if (!button.disabled) button.fire('click'); };
+        button.querySelector = (tag: string) => button.children.find((child: any) => child.tagName === tag);
+      });
+    };
+    list.querySelectorAll = dialog.querySelectorAll = options;
+    const press = (key: string, ctrlKey = false, isComposing = false) => {
+      const event = t.event({ key, ctrlKey, isComposing });
+      t.context.handleKey(event);
+      return event;
+    };
+    return { ...t, list, dialog, search, options, render, press, activate, prepare };
+  }
+
+  it('keeps both primary picker actions on top and filters default roots before limiting recent workspaces', () => {
+    const t = createProjectPickerHarness();
+    t.render();
+    expect(t.options().map((button: any) => button.dataset.value)).toEqual([
+      '__default__', '__choose__', 'active-open', 'first-open', 'closed-1', 'closed-2', 'closed-3', 'closed-4', 'closed-5',
+    ]);
+    expect(t.list.textContent).toContain('还有 2 个历史工作区');
+    t.render('历史报表');
+    expect(t.options().map((button: any) => button.dataset.value)).toEqual([
+      '__default__', '__choose__', 'closed-1', 'closed-2', 'closed-3', 'closed-4', 'closed-5', 'closed-6', 'closed-7',
+    ]);
+    expect(t.list.textContent).not.toContain('个历史工作区');
+    t.context.state.workspaceDirectory = [];
+    t.render();
+    expect(t.list.textContent).toContain('上方');
+  });
+
+  it('routes picker Ctrl+1, Ctrl+O and Ctrl+2 independently of navigation order', async () => {
+    const t = createProjectPickerHarness();
+    t.render();
+    expect(t.press('1', true).prevented).toBe(true);
+    expect(t.prepare).toHaveBeenCalledTimes(1);
+    expect(t.activate).not.toHaveBeenCalled();
+    expect(t.press('o', true).prevented).toBe(true);
+    await t.flush();
+    expect(t.activate).toHaveBeenLastCalledWith({ chooseDirectory: true, createConversation: true });
+    expect(t.press('2', true).prevented).toBe(true);
+    await t.flush();
+    expect(t.activate).toHaveBeenLastCalledWith({ workspaceId: 'active-open', createConversation: true });
+    t.render('历史报表');
+    t.press('2', true);
+    expect(t.activate).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses arrows and Enter to select the highlighted picker action and Escape to dismiss it', async () => {
+    const t = createProjectPickerHarness();
+    t.render();
+    t.press('ArrowUp');
+    expect(t.options().slice(-1)[0].getAttribute('aria-selected')).toBe('true');
+    t.press('ArrowDown');
+    t.press('ArrowDown');
+    expect(t.options()[1].getAttribute('aria-selected')).toBe('true');
+    t.press('Enter', false, true);
+    expect(t.activate).not.toHaveBeenCalled();
+    expect(t.press('Enter').prevented).toBe(true);
+    await t.flush();
+    expect(t.activate).toHaveBeenCalledWith({ chooseDirectory: true, createConversation: true });
+    t.dialog.hidden = false;
+    expect(t.press('Escape').prevented).toBe(true);
+    expect(t.dialog.hidden).toBe(true);
+  });
+
+  function recentClosedToggle(t: ReturnType<typeof createInboxHarness>) {
+    return t.el('conversation-list').children.map((child: any) => child.children[0])
+      .find((button: any) => button?.classList.contains('conversation-group-toggle') && button.textContent.startsWith('最近关闭'));
+  }
+
+  function recentClosedRows(t: ReturnType<typeof createInboxHarness>) {
+    return t.el('conversation-list').children.map((child: any) => child.children[0])
+      .filter((button: any) => button?.classList.contains('recent-closed-workspace'));
+  }
+
+  it.each(['inbox', 'workspace'])('adds recent closures at the bottom of %s, defaults to folded and searches all closed roots', (view) => {
+    const t = createInboxHarness();
+    const { snapshot } = inboxSnapshot();
+    Object.assign(t.context.state, { inboxView: view, workspaceDirectory: workspacePickerDirectory() });
+    t.render(snapshot);
+    expect(t.el('conversation-list').children.slice(-1)[0].children[0]).toBe(recentClosedToggle(t));
+    expect(recentClosedToggle(t)?.getAttribute('aria-expanded')).toBe('false');
+    expect(recentClosedRows(t)).toHaveLength(0);
+    recentClosedToggle(t).fire('click');
+    const rows = recentClosedRows(t);
+    expect(rows.map((row: any) => row.dataset.workspaceId)).toEqual(['auto-closed', 'closed-1', 'closed-2', 'closed-3', 'closed-4']);
+    expect(rows[0].textContent).toContain('默认');
+    expect(rows[0].title).toContain('C:\\测试 工作区\\历史报表 默认目录');
+    expect(rows[1].textContent).toContain('本地工作区');
+    expect(t.el('conversation-list').textContent).toContain('还有 3 条');
+    rows[0].fire('click');
+    rows[1].fire('click');
+    expect(t.context.activateWorkspace.mock.calls).toEqual([[{ workspaceId: 'auto-closed' }], [{ workspaceId: 'closed-1' }]]);
+    recentClosedToggle(t).fire('click');
+    expect(JSON.parse(t.storage.get('a9.inboxOpen.v1')!)).toMatchObject({ 'recent-closed': false });
+    t.context.state.searchQuery = '历史报表';
+    t.render(snapshot);
+    expect(recentClosedToggle(t)?.getAttribute('aria-expanded')).toBe('true');
+    expect(recentClosedRows(t)).toHaveLength(8);
+    expect(t.el('conversation-list').textContent).not.toContain('没有匹配');
+    t.context.state.searchQuery = '没有命中的关键词';
+    t.render(snapshot);
+    expect(recentClosedToggle(t)).toBeUndefined();
+  });
+
+  it('refreshes recent closures with no snapshot and reopens through the guarded workspace action', async () => {
+    const t = createInboxHarness();
+    const { state } = t.context;
+    const listWorkspaces = jest.fn(async () => ({ ok: true, workspaces: workspacePickerDirectory().filter(item => !item.opened) }));
+    const activate = jest.fn()
+      .mockResolvedValueOnce({ ok: false, error: { code: 'A9_WORKSPACE_LIMIT', message: '最多同时打开八个工作区' } })
+      .mockResolvedValueOnce({ ok: true });
+    const showGlobalError = jest.fn();
+    const exitBrowse = jest.fn(() => { state.browse = null; });
+    const a9 = { snapshot: jest.fn(async () => ({ ok: false, error: { code: 'A9_WORKSPACE_REQUIRED' } })), listWorkspaces, activateWorkspace: activate };
+    Object.assign(t.context, {
+      a9, api: { a9 }, exitBrowse, showGlobalError, showSnapshotError: jest.fn(), syncSnapshotPolling: jest.fn(),
+      renderSetupGuide: jest.fn(), renderComposerWorkspace: jest.fn(), renderWorkdir: jest.fn(), setTaskState: jest.fn(),
+      stopLiveTracking: jest.fn(), resetConversationEvents: jest.fn(), closeDialog: jest.fn(), cancelPendingUndo: jest.fn(),
+      syncComposer: jest.fn(), captureSplitRich: jest.fn(), clearGlobalError: jest.fn(),
+      // ADR-0414：未选工作区时设置抽屉仍渲染全局模型设置，并禁用工作区相关项。
+      renderProviderSettings: jest.fn(), renderSettingsWorkspace: jest.fn(), renderOfficeSkills: jest.fn(),
+      saveDraftNow: jest.fn(async () => ({ ok: true })),
+      errorMessage: (response: any) => response.error?.message || response.message,
+    });
+    Object.assign(state, { snapshotGeneration: 0, workspaceSelectionGeneration: 0, snapshotPollingPauses: 0, explorerRequest: 0, workspaceDirectory: [] });
+    const refresh = script.slice(script.indexOf('  async function refreshSnapshot('), script.indexOf('  function showSnapshotError('));
+    const draftGuard = script.slice(script.indexOf('  function unsentDefaultDraft('), script.indexOf('  async function runConversationOperation('));
+    const actions = script.slice(script.indexOf('  function renderWorkspaceDirectory('), script.indexOf('  async function chooseWorkspaceFromPicker('));
+    vm.runInNewContext(refresh + draftGuard + actions, t.context);
+    t.el('workspace-menu').hidden = true;
+    await t.context.refreshSnapshot();
+    expect(t.context.showSnapshotError).not.toHaveBeenCalled();
+    expect(state.snapshot).toBeNull();
+    expect(listWorkspaces).toHaveBeenCalledTimes(1);
+    expect(recentClosedToggle(t)?.getAttribute('aria-expanded')).toBe('false');
+    recentClosedToggle(t).fire('click');
+    const reopen = () => recentClosedRows(t)[0].fire('click');
+    state.defaultConversationPending = true;
+    t.el('task-prompt').value = '未发送的草稿';
+    reopen();
+    expect(activate).not.toHaveBeenCalled();
+    expect(showGlobalError).toHaveBeenLastCalledWith(expect.stringContaining('还没有发送'));
+    expect(t.el('task-prompt').value).toBe('未发送的草稿');
+    state.defaultConversationPending = false;
+    state.browse = { conversationId: 'preview' };
+    reopen();
+    await t.flush();
+    expect(exitBrowse).toHaveBeenCalledWith({ restoreFocus: false });
+    expect(activate).toHaveBeenLastCalledWith({ workspaceId: 'auto-closed' });
+    expect(showGlobalError).toHaveBeenLastCalledWith('最多同时打开八个工作区', '刷新状态', expect.any(Function));
+    expect(state.workspaceOperation).toBe(false);
+    expect(recentClosedRows(t)[0].disabled).toBe(false);
+    reopen();
+    await t.flush();
+    expect(activate).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -2146,8 +2341,6 @@ describe('A9 unified desktop workbench contract', () => {
     expect(t.state.snapshot.workdir.created).toBe(false);
     expect(script).toContain('await api.a9.startDefaultConversation(prompt, DEFAULT_CONVERSATION_MODE, ...(toolScenario ? [toolScenario] : []))');
     expect(script).toContain("const DEFAULT_CONVERSATION_MODE = 'full_access';");
-    // 常规快照渲染仍按各工作区自己的模式显示，并清掉发送前提示。
-    expect(script).toContain("'只读并行'\n      : fullAuto ? '完全访问' : modeLabel(snapshot.mode)}`;\n    modeButton.title = fullAuto ?");
   });
 
   it('A9-55 ordinary workspace without workdir metadata hides directory management', () => {
@@ -3182,7 +3375,15 @@ describe('A9-34 recovered cleanup disposition DOM contract', () => {
 });
 
 describe('A9-Settings renderer validation, auto clearing and readback', () => {
-  const script = fs.readFileSync(path.join(__dirname, '../../product/renderer/a9-workbench.js'), 'utf8');
+  const rendererDir = path.join(__dirname, '../../product/renderer');
+  const script = fs.readFileSync(path.join(rendererDir, 'a9-workbench.js'), 'utf8');
+  const html = fs.readFileSync(path.join(rendererDir, 'workbench.html'), 'utf8');
+
+  function selectDefault(id: string) {
+    const markup = html.match(new RegExp(`<select id="${id}">([\\s\\S]*?)</select>`))?.[1] ?? '';
+    const options = [...markup.matchAll(/<option value="([^"]+)"( selected)?>/g)];
+    return (options.find(option => option[2]) || options[0])?.[1];
+  }
 
   function makeSettingsContext() {
     const fields: Record<string, any> = {
@@ -3190,8 +3391,8 @@ describe('A9-Settings renderer validation, auto clearing and readback', () => {
       'a9-provider-model': { value: 'gpt-4o' },
       'a9-provider-budget': { value: '400000' },
       'a9-provider-composer-max': { value: '128000' },
-      'a9-provider-thinking': { value: 'auto' },
-      'a9-provider-effort': { value: 'auto' },
+      'a9-provider-thinking': { value: selectDefault('a9-provider-thinking') },
+      'a9-provider-effort': { value: selectDefault('a9-provider-effort') },
       'a9-provider-remember': { checked: false },
       'a9-provider-images': { checked: false },
       'a9-provider-key': { value: '' },
@@ -3203,13 +3404,20 @@ describe('A9-Settings renderer validation, auto clearing and readback', () => {
       'a9-provider-error': { textContent: '', hidden: true },
       'a9-provider-apply': { disabled: false, setAttribute() {}, removeAttribute() {} },
     };
-    const configureProvider = jest.fn(async () => ({ ok: true }));
+    const configureProvider = jest.fn(async (_values: Record<string, unknown>) => ({ ok: true }));
     const refreshSnapshot = jest.fn(async () => null);
     const context: any = {
       state: { browse: false, snapshot: { provider: { configured: true, baseUrl: 'https://example.invalid/v1', model: 'gpt-4o' } } },
       el: (id: string) => fields[id],
       setFieldError: (id: string, message: string) => { fields[id].textContent = message || ''; fields[id].hidden = !message; },
+      setSettingsResult: jest.fn(),
+      setButtonBusy: jest.fn(),
       errorMessage: (res: any, fallback: string) => (res?.error?.message ? String(res.error.message) : fallback),
+      // ADR-0414：设置抽屉把作用域错误改写为中文，并把折叠区里出错的字段展开定位。
+      settingsErrorMessage: (res: any, fallback: string) => (res?.error?.message ? String(res.error.message) : fallback),
+      revealProviderField: jest.fn(),
+      revealProviderErrorSection: jest.fn(),
+      PROVIDER_SCOPE_CHANGED: '工作区状态刚刚变化',
       browseBlocked: () => false,
       refreshSnapshot,
       a9: { configureProvider },
@@ -3219,8 +3427,36 @@ describe('A9-Settings renderer validation, auto clearing and readback', () => {
     };
     const slice = script.slice(script.indexOf('  function providerValues('), script.indexOf('  async function probeProvider('));
     vm.runInNewContext(slice + ';this.providerValues = providerValues;this.applyProvider = applyProvider;', context);
-    return { fields, configureProvider, refreshSnapshot, context };
+    return { fields, configureProvider, context };
   }
+
+  it.each(['a9-provider-thinking', 'a9-provider-effort'])('selects auto by default for %s', id => {
+    expect(selectDefault(id)).toBe('auto');
+  });
+
+  it('omits both thinking fields on the first save of an unconfigured provider', async () => {
+    const t = makeSettingsContext();
+    t.context.state.snapshot.provider = { configured: false };
+
+    await t.context.applyProvider();
+
+    expect(t.configureProvider).toHaveBeenCalledTimes(1);
+    const [values] = t.configureProvider.mock.calls[0];
+    expect(values).not.toHaveProperty('thinkingEnabled');
+    expect(values).not.toHaveProperty('reasoningEffort');
+  });
+
+  it.each([
+    ['enabled', 'low', true], ['disabled', 'medium', false], ['enabled', 'high', true],
+  ])('saves explicit thinking settings %s/%s', async (mode, effort, enabled) => {
+    const t = makeSettingsContext();
+    t.fields['a9-provider-thinking'].value = mode;
+    t.fields['a9-provider-effort'].value = effort;
+
+    await t.context.applyProvider();
+
+    expect(t.configureProvider).toHaveBeenCalledWith(expect.objectContaining({ thinkingEnabled: enabled, reasoningEffort: effort }));
+  });
 
   it('sends null when switching saved thinkingEnabled/reasoningEffort back to auto, and omits when unconfigured', () => {
     const t = makeSettingsContext();
@@ -3239,6 +3475,9 @@ describe('A9-Settings renderer validation, auto clearing and readback', () => {
     await t.context.applyProvider();
     expect(t.configureProvider).not.toHaveBeenCalled();
     expect(t.fields['a9-provider-error'].textContent).toContain('16000');
+    // 字段在收起的「高级连接参数」里：错误指明位置并展开定位到该字段。
+    expect(t.fields['a9-provider-error'].textContent).toContain('高级连接参数');
+    expect(t.context.revealProviderField).toHaveBeenLastCalledWith('a9-provider-budget');
 
     t.fields['a9-provider-budget'].value = '400000';
     await t.context.applyProvider();

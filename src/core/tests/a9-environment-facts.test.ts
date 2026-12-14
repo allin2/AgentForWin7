@@ -122,7 +122,7 @@ describe('A9-26 environment facts', () => {
       for (let index = 0; index < requests.length; index += 1) {
         const messages = requests[index];
         expect(messages.slice(0, 3).map((message) => message.role)).toEqual(['system', 'system', 'system']);
-        expect(messages[0].content).toContain('a9-system-prompt-v3');
+        expect(messages[0].content).toContain('a9-system-prompt-v4');
         expect(messages[1].content).toContain('<environment_facts>');
         expect(messages[1].content).toContain(`Actual darwin facts ${index}`);
         expect(messages[2].content).toContain('<project_instructions');

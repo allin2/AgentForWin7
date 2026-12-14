@@ -62,8 +62,25 @@ function checkedParts(buffer, format) {
     .some(n => n.getAttribute('PartName') === '/' + core && n.getAttribute('ContentType') === expected)) fail('A9_OFFICE_FORMAT_MISMATCH');
   return { parts, xml };
 }
-function collectUnits(checked, format) {
+/** A9-81 opt-in: localized heading style IDs (for example Chinese Word's "1") resolved through styles.xml or outline level. */
+function headingStyleLevels(checked) {
+  const levels = new Map();
+  const styles = checked.xml.get('word/styles.xml');
+  if (!styles) return levels;
+  for (const style of descendants(styles, 'style', W)) {
+    if (style.getAttributeNS(W, 'type') !== 'paragraph') continue;
+    const id = style.getAttributeNS(W, 'styleId');
+    const name = children(style, 'name', W)[0]?.getAttributeNS(W, 'val') || '';
+    const outline = children(style, 'pPr', W).flatMap(node => children(node, 'outlineLvl', W))[0]?.getAttributeNS(W, 'val');
+    const byName = /^heading ([1-6])$/i.exec(name);
+    const level = byName ? Number(byName[1]) : /^[0-5]$/.test(outline || '') ? Number(outline) + 1 : 0;
+    if (id && level) levels.set(id, level);
+  }
+  return levels;
+}
+function collectUnits(checked, format, options = {}) {
   const units = [], warnings = [...LIMITS]; let textBytes = 0, cells = 0;
+  const styleLevels = format === 'docx' && options.headingStyles === true ? headingStyleLevels(checked) : null;
   function text(t) { validText(t); textBytes += Buffer.byteLength(t); if (textBytes > 256 * 1024) fail('A9_OFFICE_CONTENT_LIMIT'); return t; }
   function add(value) { if (units.length >= 10000) fail('A9_OFFICE_UNIT_LIMIT'); units.push({ index: units.length, ...value }); }
   if (format === 'docx') {
@@ -86,7 +103,12 @@ function collectUnits(checked, format) {
       if (node.localName === 'p') {
         const style = descendants(node, 'pStyle', W)[0]; const id = style && style.getAttributeNS(W, 'val');
         const heading = /^Heading([1-6])$/i.exec(id || '');
-        add({ type: heading ? 'heading' : 'paragraph', ...(heading ? { level: Number(heading[1]) } : {}), text: text(paragraph(node)) });
+        let level = heading ? Number(heading[1]) : 0;
+        if (!level && styleLevels) {
+          const direct = children(node, 'pPr', W).flatMap(pPr => children(pPr, 'outlineLvl', W))[0]?.getAttributeNS(W, 'val');
+          level = styleLevels.get(id) || (/^[0-5]$/.test(direct || '') ? Number(direct) + 1 : 0);
+        }
+        add({ type: level ? 'heading' : 'paragraph', ...(level ? { level } : {}), text: text(paragraph(node)) });
       } else if (node.localName === 'tbl') {
         for (const row of children(node, 'tr', W)) {
           const values = children(row, 'tc', W).map(cell => {
@@ -123,7 +145,10 @@ function collectUnits(checked, format) {
         else if (type === 'inlineStr') value = text(descendants(cell, 't', S).map(n => n.textContent).join(''));
         else if (['str', 'e', 'd'].includes(type)) value = text(raw);
         else if (type === 'b') { if (!['0', '1'].includes(raw)) fail(); value = raw === '1'; }
-        else if (raw !== '') { value = Number(raw); if (!Number.isFinite(value)) fail(); }
+        else if (raw !== '') {
+          if (!Number.isFinite(Number(raw))) fail();
+          value = options.numericLiterals ? text(raw) : Number(raw);
+        }
         const formula = children(cell, 'f', S)[0];
         add({ type: 'cell', sheet: name, row, column, value: formula ? null : value,
           ...(formula ? { formula: text(formula.textContent), cachedValue: value, calculation: 'cached_not_recalculated' } : {}),
@@ -222,9 +247,9 @@ async function generate(content, format) {
   if (JSON.stringify(expected) !== JSON.stringify(actual)) fail('A9_OFFICE_READBACK_MISMATCH');
   return { schemaVersion: 1, format, buffer, unitCount: result.units.length, fidelity: 'content_only', warnings: result.warnings };
 }
-function extractOfficeUnits(buffer, format) {
+function extractOfficeUnits(buffer, format, options = {}) {
   if (!['docx', 'xlsx'].includes(format) || !(buffer instanceof Uint8Array)) fail('A9_OFFICE_FORMAT_UNSUPPORTED');
-  return collectUnits(checkedParts(buffer, format), format);
+  return collectUnits(checkedParts(buffer, format), format, options);
 }
 
 async function processOffice(input) {

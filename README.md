@@ -6,7 +6,7 @@
 
 **Win7 Coding Agent** 是面向 **Windows 7 SP1 x64** 的本地桌面 Coding Agent。它在本机管理工作区、会话、文件变更、命令和审计记录，通过 OpenAI 兼容接口连接远程或企业内网模型服务。
 
-可下载的便携包是 A9-78 开发预览。A9-82 和 A9-83 的功能说明对应当前源码。 [项目状态](docs/STATUS.md)
+可下载的便携包是包含 A9-83 的内部开发预览，包内版本为 `0.3.0-a9.80.dev.1`。 [项目状态](docs/STATUS.md)
 
 ## 下载与运行
 
@@ -17,9 +17,9 @@
 | 模型服务 | 支持工具调用的 OpenAI 兼容端点。准备 Base URL、API Key 和模型名 |
 | 便携办公扩展 | 包内 Python 需要 KB2533623 或等效 DLL 加载器更新，以及 Universal CRT（KB2999226 或等效组件）。请在目标机上预先准备 |
 
-1. 从 [A9-78 开发预览版](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-a9.78.dev.3-1319c146) 下载 `Win7CodingAgent-0.3.0-a9.78.dev.3-win7-x64.zip`。
+1. 下载 `Win7CodingAgent-0.3.0-a9.80.dev.1-win7-x64.zip`。 [内部开发预览版](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-a9.80.dev.1-c276e5f4)
 2. 将 ZIP 的 SHA-256 与发布页的 `SHA256SUMS` 核对。
-3. 解压到新的本地目录，用普通 Windows 用户运行包内的 `electron.exe`。运行时随包提供。
+3. 解压到新的本地目录，用普通 Windows 用户运行包内的 `Win7CodingAgent.exe`。运行时随包提供。
 4. 打开一个受信工作区，在设置中填写模型端点并测试连接。
 5. 新建对话，描述要完成的任务。
 
@@ -54,10 +54,10 @@ Renderer 通过 Schema IPC 请求宿主操作。模型凭据由 Windows DPAPI �
 
 | 范围 | 已记录结果 |
 |---|---|
-| 已发布开发预览 | `v0.3.0-a9.78.dev.3-1319c146` 绑定源码 `1319c146…`，在 Win7 普通用户桌面完成 21 项 `DEV_CHANNEL` 检查。正式门 A/B 为 `NOT_PERFORMED`。 [预览发布记录](docs/STATUS.md#产品与可试用结果) |
+| 最新已发布内部开发预览 | `v0.3.0-a9.80.dev.1-c276e5f4` 绑定构建源码 `ee68c948…` 与 ZIP `63902435…`。Win7 实机 r4 的 `DEV_CHANNEL` 定向检查 12/12 `PASS`。正式门 A/B 为 `NOT_PERFORMED`。 [下载与说明](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-a9.80.dev.1-c276e5f4) · [ADR-0412](docs/DECISIONS.md#adr-0412-a9-83-内部开发预览限定接受与同字节发布) |
 | A9-82 工作台 | 开发机七模块日常回归通过。该批次的 Win7 专项验证为 `NOT_PERFORMED`。 [A9-82 验证记录](docs/tasks/A9_82_WORKBENCH_UIUX_FUSION.md#57-batch-3-追加另一栏实时只读adr-04062026-12-08) |
 | A9-83 开发机 | 源码 `9a90541c…` 的 Node 20.17.0 七模块日常回归通过 6,025 项，另有 14 项跳过。Electron Node 定向检查通过 3,536 项，58 条原生 SQLite ABI 相关记录为 `NOT_PERFORMED`。 [A9-83 开发机记录](docs/tasks/A9_83_COMPOSER_ATTACHMENTS_AND_FULL_AUTO.md#67-l2-聚焦收口2026-12-09) |
-| A9-83 Win7 开发级运行 | 源码 `9a90541c…`、ZIP `66f5f6a5…` 在 Win7 SP1 x64 普通用户桌面完成 `DEV_CHANNEL` 定向验证，12/12 通过。覆盖附件、受限预览、审批、工作区权限隔离及目录改名与重新关联。模型使用本地回环夹具。 [A9-83 Win7 记录](docs/tasks/A9_83_COMPOSER_ATTACHMENTS_AND_FULL_AUTO.md#68-win7-实机开发通道验证) |
+| A9-83 Win7 开发级运行 | Win7 SP1 x64 普通用户桌面 r4 覆盖附件、受限预览、审批、工作区权限隔离及目录改名与重新关联。模型使用本地回环夹具，文件选择器使用隔离夹具。 [A9-83 Win7 记录](docs/tasks/A9_83_COMPOSER_ATTACHMENTS_AND_FULL_AUTO.md#r4-开发构建与公开发布) |
 | 正式验收与发布 | A9-83 正式门 A/B 为 `NOT_PERFORMED`。完整 Alpha 与 RC 尚未签发。正式发布须绑定冻结候选，由负责人授权执行并签发结论。 [验收与发版规范](docs/acceptance/ACCEPTANCE_AND_RELEASE_WORKFLOW.md) |
 
 ## 架构

@@ -267,3 +267,18 @@ function cloneSpec(spec: ToolSpec): ToolSpec {
     },
   };
 }
+
+/** Only schema-owned names can enter a validation signature or correction hint. */
+export function validationIssue(spec: ToolSpec, error: AgentError) {
+  const errors = error.context.errors;
+  const [reason, name] = String(Array.isArray(errors) ? errors[0] : 'invalid').split(':');
+  const properties = spec.inputSchema.properties;
+  const field = reason !== 'unknown' && Object.prototype.hasOwnProperty.call(properties, name) ? name : '';
+  const names = Object.keys(properties).filter(key => key !== field);
+  if (field) names.unshift(field);
+  const expected = names.slice(0, 2).map(key => {
+    const { type, minimum, maximum, maxLength, maxItems } = properties[key];
+    return { field: key, type, minimum, maximum, maxLength, maxItems };
+  });
+  return { reason, field, expected };
+}

@@ -13,6 +13,23 @@
  * 返回 null 表示没有可靠归类，调用方沿用原始错误文本。
  */
 const MODEL_FAILURE_GUIDANCE = [
+  // ADR-0418：Gateway 流式协议失败带方括号稳定标识，消息只含固定英文，不含任何上游字段值。
+  // 放在最前，错误帧规则先于其余四条；文案不回显推理、原始帧或参数。
+  { code: 'A9_ERR_PROVIDER_STREAM_ERROR', test: /\[A9_GW_PROVIDER_ERROR_FRAME\]/,
+    title: '模型服务在回复过程中报告了错误',
+    advice: '服务端在流式回复中返回了错误，本轮没有采用其中的内容。请稍后重试；若持续出现，请联系服务提供方或检查内网推理服务日志。' },
+  { code: 'A9_ERR_REASONING_ONLY', test: /\[A9_GW_REASONING_ONLY_COMPLETION\]/,
+    title: '模型只输出了思考过程，没有给出答复',
+    advice: '本轮未把这次回复当作完成。请重试或降低思考强度；若反复出现，请联系服务管理员检查推理服务的思考输出解析与对话模板配置。' },
+  { code: 'A9_ERR_EMPTY_COMPLETION', test: /\[A9_GW_EMPTY_COMPLETION\]/,
+    title: '模型返回了空答复',
+    advice: '模型声明已结束，但没有正文也没有工具调用，本轮未当作完成。请重试；若反复出现，请检查模型 ID 与服务端对话模板配置。' },
+  { code: 'A9_ERR_TOOL_CALL_PROTOCOL', test: /\[A9_GW_TOOL_CALL_(?:INVALID|ID_CONFLICT)\]/,
+    title: '模型返回的工具调用格式异常',
+    advice: '工具调用的编号或字段前后不一致，本轮未执行其中任何工具。请重试；若反复出现，请联系服务管理员检查推理服务的工具调用解析配置，或改用其他模型。' },
+  { code: 'A9_ERR_THINK_PROTOCOL', test: /\[A9_GW_THINK_PROTOCOL\]/,
+    title: '模型的思考段格式异常或没有结束',
+    advice: '本轮未采用这次输出。请重试或降低思考强度；若反复出现，请联系服务管理员核对该端点的思考输出约定。' },
   { code: 'A9_ERR_PROXY_AUTH', test: /\bstatus 407\b|Proxy Authentication Required|PROXY_AUTH/i,
     title: '代理服务器要求身份验证（HTTP 407）',
     advice: '在“企业网络”中核对代理主机与端口；代理需要账号密码时，请向 IT 获取并配置代理凭据，或改用无需认证的代理。' },

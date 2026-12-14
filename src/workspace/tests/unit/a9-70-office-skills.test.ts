@@ -33,7 +33,8 @@ describe('OfficeSkillsService P6 contract', () => {
       },
     });
 
-    expect(BUILTIN_OFFICE_SKILLS).toHaveLength(4);
+    expect(BUILTIN_OFFICE_SKILLS).toHaveLength(7);
+    expect(BUILTIN_OFFICE_SKILLS.map((skill: any) => skill.name)).toEqual(expect.arrayContaining(['knowledge-qa-cited', 'knowledge-curate', 'knowledge-memory-capture']));
     expect(BUILTIN_OFFICE_SKILLS.map((skill: any) => skill.name)).toContain('office-document-review');
     for (const s of BUILTIN_OFFICE_SKILLS) {
       expect(s.bytes).toBeLessThanOrEqual(OFFICE_SKILLS_LIMITS.maxSkillBytes);
@@ -41,7 +42,7 @@ describe('OfficeSkillsService P6 contract', () => {
     }
 
     const plan = await service.planInstallOfficeSkills(identity);
-    expect(plan.skills).toHaveLength(4);
+    expect(plan.skills).toHaveLength(7);
     const res = await service.executeInstallOfficeSkills({ planId: plan.planId, identity, approvalId: 'ui-authorized' });
     expect(res.status).toBe('completed');
     expect(res.code).toBe('SKILLS_INSTALL_OK');

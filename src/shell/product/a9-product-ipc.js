@@ -74,6 +74,16 @@ const A9_ACTIONS = Object.freeze({
   PREVIEW_OPEN: 'a9.preview.open',
   PREVIEW_LAYOUT: 'a9.preview.layout',
   PREVIEW_CLOSE: 'a9.preview.close',
+  // A9-81 阶段 2（ADR-0400、ADR-0416）：检查器「知识库」与消息「存入知识库」。只接受 v9 作用域请求。
+  KNOWLEDGE_STATUS: 'a9.knowledge.status',
+  KNOWLEDGE_SYNC: 'a9.knowledge.sync',
+  KNOWLEDGE_SYNC_CANCEL: 'a9.knowledge.syncCancel',
+  KNOWLEDGE_SEARCH: 'a9.knowledge.search',
+  KNOWLEDGE_MEMORIES: 'a9.knowledge.memories',
+  KNOWLEDGE_MEMORY: 'a9.knowledge.memory',
+  KNOWLEDGE_PREVIEW: 'a9.knowledge.preview',
+  KNOWLEDGE_CONFIRM: 'a9.knowledge.confirm',
+  KNOWLEDGE_DISCARD: 'a9.knowledge.discard',
 });
 
 /**
@@ -131,6 +141,77 @@ function stageChosenFiles(store, files, workspaceId) {
   return { ok: true, attachments, rejected };
 }
 
+/**
+ * A9-81 阶段 2：知识库面板请求的字段白名单与边界。读取类不写工作区；写入只生成预览或按预览摘要确认，
+ * 主进程（a9-knowledge-panel.js）再查权限模式、正文字节上限、敏感内容与目标状态。
+ */
+const KNOWLEDGE_METHODS = Object.freeze({
+  [A9_ACTIONS.KNOWLEDGE_STATUS]: 'knowledgeStatus',
+  [A9_ACTIONS.KNOWLEDGE_SYNC]: 'knowledgeSync',
+  [A9_ACTIONS.KNOWLEDGE_SYNC_CANCEL]: 'knowledgeCancelSync',
+  [A9_ACTIONS.KNOWLEDGE_SEARCH]: 'knowledgeSearch',
+  [A9_ACTIONS.KNOWLEDGE_MEMORIES]: 'knowledgeMemories',
+  [A9_ACTIONS.KNOWLEDGE_MEMORY]: 'knowledgeMemory',
+  [A9_ACTIONS.KNOWLEDGE_PREVIEW]: 'knowledgePreview',
+  [A9_ACTIONS.KNOWLEDGE_CONFIRM]: 'knowledgeConfirm',
+  [A9_ACTIONS.KNOWLEDGE_DISCARD]: 'knowledgeDiscard',
+});
+const KNOWLEDGE_ACTIONS = Object.freeze(Object.keys(KNOWLEDGE_METHODS));
+const KNOWLEDGE_MEMORY_ID = /^mem-\d{8}-[a-f0-9]{8}$/;
+const KNOWLEDGE_PLAN_ID = /^[a-f0-9]{32}$/;
+
+function optionalInteger(value, min, max) {
+  return value === undefined || (Number.isSafeInteger(value) && value >= min && value <= max);
+}
+function boundedText(value, max) {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= max;
+}
+function validateKnowledgePayload(action, payload) {
+  const code = 'A9_PAYLOAD_INVALID';
+  if (action === A9_ACTIONS.KNOWLEDGE_STATUS) {
+    exactObject(payload, [], code, ['uncoveredStart', 'uncoveredLimit']);
+    if (!optionalInteger(payload.uncoveredStart, 0, 1_000_000) || !optionalInteger(payload.uncoveredLimit, 1, 200)) throw payloadInvalid('knowledge status page');
+  } else if (action === A9_ACTIONS.KNOWLEDGE_SYNC || action === A9_ACTIONS.KNOWLEDGE_SYNC_CANCEL) {
+    exactObject(payload, [], code);
+  } else if (action === A9_ACTIONS.KNOWLEDGE_SEARCH) {
+    exactObject(payload, ['query'], code, ['sources', 'includeSuperseded', 'start', 'limit']);
+    if (!boundedText(payload.query, 256) || (payload.sources !== undefined && !['all', 'memory', 'wiki', 'document'].includes(payload.sources))
+        || (payload.includeSuperseded !== undefined && typeof payload.includeSuperseded !== 'boolean')
+        || !optionalInteger(payload.start, 0, 199) || !optionalInteger(payload.limit, 1, 50)) throw payloadInvalid('knowledge search');
+  } else if (action === A9_ACTIONS.KNOWLEDGE_MEMORIES) {
+    exactObject(payload, [], code, ['status', 'start', 'limit']);
+    if ((payload.status !== undefined && !['all', 'active', 'superseded'].includes(payload.status))
+        || !optionalInteger(payload.start, 0, 10_000) || !optionalInteger(payload.limit, 1, 50)) throw payloadInvalid('knowledge memory page');
+  } else if (action === A9_ACTIONS.KNOWLEDGE_MEMORY) {
+    exactObject(payload, ['id'], code);
+    if (typeof payload.id !== 'string' || !KNOWLEDGE_MEMORY_ID.test(payload.id)) throw payloadInvalid('knowledge memory id');
+  } else if (action === A9_ACTIONS.KNOWLEDGE_PREVIEW) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw payloadInvalid('knowledge preview');
+    if (payload.operation === 'save') {
+      exactObject(payload, ['operation', 'title', 'content'], code, ['tags', 'supersedes']);
+      if (!boundedText(payload.title, 120) || /[\r\n]/.test(payload.title) || typeof payload.content !== 'string' || !payload.content.trim()
+          || (payload.tags !== undefined && (!Array.isArray(payload.tags) || payload.tags.length > 16 || payload.tags.some(tag => !boundedText(tag, 32))))
+          || (payload.supersedes !== undefined && (typeof payload.supersedes !== 'string' || !KNOWLEDGE_MEMORY_ID.test(payload.supersedes)))) {
+        throw payloadInvalid('knowledge memory draft');
+      }
+      // 超出单条记忆上限的正文不进入主进程计划（fail-closed）；精确字节上限由主进程再查。
+      if (payload.content.length > 65_536) {
+        throw Object.assign(new Error('A9_KNOWLEDGE_CONTENT_TOO_LARGE: 正文超过单条记忆上限，已拒绝；请删减后重新预览。'), { code: 'A9_KNOWLEDGE_CONTENT_TOO_LARGE' });
+      }
+    } else if (payload.operation === 'supersede') {
+      exactObject(payload, ['operation', 'id', 'reason'], code);
+      if (typeof payload.id !== 'string' || !KNOWLEDGE_MEMORY_ID.test(payload.id) || !boundedText(payload.reason, 500)) throw payloadInvalid('knowledge supersede');
+    } else throw payloadInvalid('knowledge operation');
+  } else if (action === A9_ACTIONS.KNOWLEDGE_CONFIRM) {
+    exactObject(payload, ['planId', 'bindingSha256', 'confirmed'], code);
+    if (typeof payload.planId !== 'string' || !KNOWLEDGE_PLAN_ID.test(payload.planId) || typeof payload.bindingSha256 !== 'string'
+        || !/^[a-f0-9]{64}$/.test(payload.bindingSha256) || payload.confirmed !== true) throw payloadInvalid('knowledge confirmation');
+  } else {
+    exactObject(payload, ['planId'], code);
+    if (typeof payload.planId !== 'string' || !KNOWLEDGE_PLAN_ID.test(payload.planId)) throw payloadInvalid('knowledge plan id');
+  }
+}
+
 const PREVIEW_ID = /^p[1-9][0-9]{0,8}$/;
 const MAX_PREVIEW_COORDINATE = 20000;
 
@@ -175,8 +256,49 @@ async function handleHostOnlyAction(config, request) {
   return hostCapability(config, 'closeLocalPreview', 'A9_PREVIEW_UNAVAILABLE')(payload.previewId);
 }
 
+const PROVIDER_CONFIGURE_FIELDS = Object.freeze(['baseUrl', 'model', 'apiKey', 'rememberApiKey', 'customHeaders', 'caBundle', 'proxy', 'imageInputEnabled', 'contextBudgetChars', 'composerMaxChars', 'contextWindowTokens', 'requestTimeoutMs', 'idleTimeoutMs', 'thinkingEnabled', 'reasoningEffort', 'quickModels', 'quickSwitch']);
+function validateProviderConfigurePayload(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw payloadInvalid('provider settings');
+  if (Object.prototype.hasOwnProperty.call(payload, 'quickSwitch')) {
+    exactObject(payload, ['quickSwitch', 'baseUrl', 'model'], 'A9_PAYLOAD_INVALID');
+    if (payload.quickSwitch !== true) throw Object.assign(new Error('A9_PAYLOAD_INVALID: invalid quick switch'), { code: 'A9_PAYLOAD_INVALID' });
+  }
+  for (const key of Object.keys(payload)) {
+    if (!PROVIDER_CONFIGURE_FIELDS.includes(key)) throw Object.assign(new Error(`A9_PAYLOAD_INVALID: unknown '${key}'`), { code: 'A9_PAYLOAD_INVALID' });
+  }
+}
+
+/**
+ * ADR-0414：模型设置是全应用设置。没有活动工作区时，不带作用域的 v9 配置与测试连接由注册表的
+ * 全局设置宿主执行（不建工作区、不开状态库）；有活动工作区时注册表拒绝并要求带作用域。
+ * 带作用域的请求仍走下方原路径并严格校验作用域。其他动作的作用域要求不变。
+ */
+const GLOBAL_PROVIDER_ACTIONS = Object.freeze([A9_ACTIONS.PROVIDER_CONFIGURE, A9_ACTIONS.PROVIDER_PROBE]);
+function isGlobalProviderRequest(registry, request) {
+  return Boolean(registry) && request.schemaVersion === 9 && request.scope === undefined
+    && GLOBAL_PROVIDER_ACTIONS.includes(request.action) && typeof registry.configureProviderUnscoped === 'function'
+    && !registry.getActive();
+}
+async function handleGlobalProviderAction(registry, request) {
+  if (request.action === A9_ACTIONS.PROVIDER_CONFIGURE) {
+    validateProviderConfigurePayload(request.payload);
+    return await registry.configureProviderUnscoped(request.payload);
+  }
+  exactObject(request.payload, [], 'A9_PAYLOAD_INVALID');
+  return { ok: true, probe: await registry.probeProviderUnscoped() };
+}
+/** 未选工作区时随 A9_WORKSPACE_REQUIRED 一起返回已保存的全局模型设置；读取失败只给出诊断码。 */
+function globalProviderSnapshot(registry) {
+  if (!registry || typeof registry.providerSnapshot !== 'function') return null;
+  try { return registry.providerSnapshot(); }
+  catch (error) {
+    const code = error && typeof error.code === 'string' && /^A9_[A-Z0-9_]{1,60}$/.test(error.code) ? error.code : 'A9_PROVIDER_SETTINGS_UNAVAILABLE';
+    return { configured: false, diagnostics: { code, detail: '暂时无法读取全局模型设置。' } };
+  }
+}
+
 function validateToolScenario(scenario) {
-  if (scenario !== undefined && !['general', 'development', 'office'].includes(scenario)) {
+  if (scenario !== undefined && !['general', 'development', 'office', 'knowledge'].includes(scenario)) {
     throw Object.assign(new Error('A9_PAYLOAD_INVALID: invalid tool scenario'), { code: 'A9_PAYLOAD_INVALID' });
   }
 }
@@ -216,8 +338,8 @@ function createA9ProductRequestHandler(options) {
       }
       if (HOST_ONLY_ACTIONS.includes(request.action)) return await handleHostOnlyAction(config, request);
       const registry = config.workspaceRegistry;
-      if ([A9_ACTIONS.CONVERSATION_BROWSE, A9_ACTIONS.HISTORY_SEARCH, A9_ACTIONS.HISTORY_LOCATE, A9_ACTIONS.DELIVERY_GET, A9_ACTIONS.TURN_STEER].includes(request.action) &&
-          (request.schemaVersion !== 9 || !request.scope || !registry)) {
+      if (([A9_ACTIONS.CONVERSATION_BROWSE, A9_ACTIONS.HISTORY_SEARCH, A9_ACTIONS.HISTORY_LOCATE, A9_ACTIONS.DELIVERY_GET, A9_ACTIONS.TURN_STEER].includes(request.action)
+          || KNOWLEDGE_ACTIONS.includes(request.action)) && (request.schemaVersion !== 9 || !request.scope || !registry)) {
         throw Object.assign(new Error('A9_SCOPE_REQUIRED'), { code: 'A9_SCOPE_REQUIRED' });
       }
       // ADR-0358: reminders only change a timestamped record, so like ADR-0322 they may target any resident workspace.
@@ -237,7 +359,7 @@ function createA9ProductRequestHandler(options) {
       const restrictedRuntime = inboxAction ? null : restrictedScopeRuntime(registry, request);
       if (request.scope !== undefined && !restrictedRuntime) {
         exactObject(request.scope, ['workspaceId', 'conversationId'], 'A9_SCOPE_INVALID');
-        if (request.schemaVersion !== 9 || !/^[a-f0-9]{64}$/.test(request.scope.workspaceId)
+        if (request.schemaVersion !== 9 || typeof request.scope.workspaceId !== 'string' || !/^[a-f0-9]{64}$/.test(request.scope.workspaceId)
           || typeof request.scope.conversationId !== 'string' || !request.scope.conversationId || request.scope.conversationId.length > 256) {
           throw Object.assign(new Error('A9_SCOPE_INVALID'), { code: 'A9_SCOPE_INVALID' });
         }
@@ -328,6 +450,7 @@ function createA9ProductRequestHandler(options) {
           return { ok: true, scope: { workspaceId: entry.workspaceId, conversationId: activeConversationIdOf(entry.runtime) } };
         } finally { selectionInFlight = false; }
       }
+      if (isGlobalProviderRequest(registry, request)) return await handleGlobalProviderAction(registry, request);
       if (registry && request.schemaVersion < 9 && request.action !== A9_ACTIONS.SNAPSHOT_GET) {
         throw Object.assign(new Error('A9_SCOPE_REQUIRED'), { code: 'A9_SCOPE_REQUIRED' });
       }
@@ -344,6 +467,7 @@ function createA9ProductRequestHandler(options) {
       const runtime = restrictedRuntime || (registry && request.scope ? resolveRuntime()
         : config.getA9Runtime ? await config.getA9Runtime() : registry ? resolveRuntime() : null);
       if (runtime && runtime.__a9WorkspaceRequired === true) {
+        const provider = request.action === A9_ACTIONS.SNAPSHOT_GET ? globalProviderSnapshot(registry) : null;
         return {
           ok: false,
           error: {
@@ -351,6 +475,8 @@ function createA9ProductRequestHandler(options) {
             message: '尚未选择工作区：A9 runtime 只能绑定主进程确认的活动工作区。',
             recommendedAction: '在产品中选择一个本地工作区后重试。',
           },
+          // ADR-0414：设置抽屉在未选工作区时也显示已保存的模型设置、密钥保存方式与最近一次测试结果。
+          ...(provider ? { provider } : {}),
         };
       }
       if (!runtime) throw Object.assign(new Error('A9_RUNTIME_UNAVAILABLE'), { code: 'A9_RUNTIME_UNAVAILABLE' });
@@ -469,18 +595,12 @@ function createA9ProductRequestHandler(options) {
           return await runtime.setMode(payload.mode, payload.autoApprove === undefined ? undefined : { autoApprove: payload.autoApprove });
         }
         case A9_ACTIONS.PROVIDER_CONFIGURE: {
-          if (Object.prototype.hasOwnProperty.call(payload, 'quickSwitch')) {
-            exactObject(payload, ['quickSwitch', 'baseUrl', 'model'], 'A9_PAYLOAD_INVALID');
-            if (payload.quickSwitch !== true) throw Object.assign(new Error('A9_PAYLOAD_INVALID: invalid quick switch'), { code: 'A9_PAYLOAD_INVALID' });
-          }
-          const allowed = ['baseUrl', 'model', 'apiKey', 'rememberApiKey', 'customHeaders', 'caBundle', 'proxy', 'imageInputEnabled', 'contextBudgetChars', 'composerMaxChars', 'contextWindowTokens', 'requestTimeoutMs', 'idleTimeoutMs', 'thinkingEnabled', 'reasoningEffort', 'quickModels', 'quickSwitch'];
-          for (const key of Object.keys(payload)) {
-            if (!allowed.includes(key)) throw Object.assign(new Error(`A9_PAYLOAD_INVALID: unknown '${key}'`), { code: 'A9_PAYLOAD_INVALID' });
-          }
+          validateProviderConfigurePayload(payload);
           return registry ? await registry.configureProvider(runtime, payload) : await runtime.configureProvider(payload);
         }
         case A9_ACTIONS.PROVIDER_PROBE:
-          return { ok: true, probe: await runtime.probeProvider() };
+          return { ok: true, probe: registry && typeof registry.probeProvider === 'function'
+            ? await registry.probeProvider(runtime) : await runtime.probeProvider() };
         case A9_ACTIONS.IMAGE_PREVIEW:
           exactObject(payload, ['conversationId', 'reference'], 'A9_PAYLOAD_INVALID');
           if (typeof payload.conversationId !== 'string' || !payload.conversationId || payload.conversationId.length > 256 ||
@@ -781,6 +901,20 @@ function createA9ProductRequestHandler(options) {
             throw Object.assign(new Error('A9_PAYLOAD_INVALID: limit must be an integer between 1 and 1000 when supplied'), { code: 'A9_PAYLOAD_INVALID' });
           }
           return await runtime.queryEvents(payload);
+        }
+        case A9_ACTIONS.KNOWLEDGE_STATUS:
+        case A9_ACTIONS.KNOWLEDGE_SYNC:
+        case A9_ACTIONS.KNOWLEDGE_SYNC_CANCEL:
+        case A9_ACTIONS.KNOWLEDGE_SEARCH:
+        case A9_ACTIONS.KNOWLEDGE_MEMORIES:
+        case A9_ACTIONS.KNOWLEDGE_MEMORY:
+        case A9_ACTIONS.KNOWLEDGE_PREVIEW:
+        case A9_ACTIONS.KNOWLEDGE_CONFIRM:
+        case A9_ACTIONS.KNOWLEDGE_DISCARD: {
+          validateKnowledgePayload(request.action, request.payload);
+          const method = KNOWLEDGE_METHODS[request.action];
+          if (typeof runtime[method] !== 'function') throw Object.assign(new Error('A9_ACTION_UNAVAILABLE'), { code: 'A9_ACTION_UNAVAILABLE' });
+          return await runtime[method](request.payload);
         }
         default:
           throw Object.assign(new Error('A9_ACTION_UNAVAILABLE'), { code: 'A9_ACTION_UNAVAILABLE' });

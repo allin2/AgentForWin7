@@ -99,12 +99,14 @@ describe('A9-70 P6 UI, skills installer & full product closure', () => {
         reportAvailable: true,
         mailAvailable: true,
       };
-      const workflow = createOfficeWorkflow({ ...options, documents: { extract: jest.fn(), diff: jest.fn(), search: jest.fn() }, reconcileExcel: jest.fn() });
+      const knowledge = { status: jest.fn(), sync: jest.fn(), search: jest.fn(), summary: jest.fn(), refresh: jest.fn() };
+      const workflow = createOfficeWorkflow({ ...options, documents: { extract: jest.fn(), diff: jest.fn(), search: jest.fn() }, reconcileExcel: jest.fn(), knowledge });
       const expectedAll = [...OFFICE_READ_TOOLS, ...OFFICE_WRITE_TOOLS].sort();
       expect([...workflow.supportedTools].sort()).toEqual(expectedAll);
       expect(createOfficeWorkflow(options).supportedTools).toEqual(
         workflow.supportedTools.filter((tool: string) => ![
           'document_extract', 'document_diff', 'document_search', 'excel_reconcile_preview', 'excel_reconcile_write',
+          'knowledge_status', 'knowledge_sync', 'knowledge_search', 'knowledge_memory_save', 'knowledge_memory_supersede',
         ].includes(tool)),
       );
     } finally {
@@ -121,20 +123,21 @@ describe('A9-70 P6 UI, skills installer & full product closure', () => {
 
     const f = await setup({ mode: 'full_access' });
     const snapBefore = f.runtime.getSnapshot();
-    expect(snapBefore.builtinOfficeSkills).toHaveLength(4);
+    expect(snapBefore.builtinOfficeSkills).toHaveLength(7);
     expect(snapBefore.builtinOfficeSkills.every((s: any) => s.installed === false)).toBe(true);
 
     const scope = snapBefore.scope;
     const res = await f.ipc()({}, { schemaVersion: 9, scope, action: 'a9.office.installSkills', payload: { confirmed: true } });
     expect(res.ok).toBe(true);
     expect(res.result.status).toBe('completed');
-    expect(res.result.installed).toHaveLength(4);
+    expect(res.result.installed).toHaveLength(7);
     expect(typeof res.turnId).toBe('string');
 
-    // Core loadSkillCatalog picks up all 3 skills immediately.
+    // Core loadSkillCatalog picks up all built-in skills immediately.
     const catalog = loadSkillCatalog(f.workspaceRoot, { containsSensitiveData: () => false });
     expect(catalog.status).toBe('loaded');
     expect(catalog.entries.map((e: any) => e.name).sort()).toEqual([
+      'knowledge-curate', 'knowledge-memory-capture', 'knowledge-qa-cited',
       'office-document-review', 'office-file-organize', 'office-mail-triage', 'office-template-report',
     ]);
 
@@ -150,7 +153,7 @@ describe('A9-70 P6 UI, skills installer & full product closure', () => {
     // Registered UI checkpoint supports real IPC diff & undoTurn cleanly!
     const diffRes = await f.ipc()({}, { schemaVersion: 9, scope, action: 'a9.diff.get', payload: { turnId: res.turnId } });
     expect(diffRes.ok).toBe(true);
-    expect(diffRes.review.files).toHaveLength(4);
+    expect(diffRes.review.files).toHaveLength(7);
     const undoRes = await f.ipc()({}, { schemaVersion: 9, scope, action: 'a9.checkpoint.undoTurn', payload: { turnId: res.turnId } });
     expect(undoRes.ok).toBe(true);
     expect(undoRes.outcome.errors).toEqual([]);
@@ -158,23 +161,26 @@ describe('A9-70 P6 UI, skills installer & full product closure', () => {
     await f.close();
   });
 
-  it('folds budget/thinking into advanced settings while preserving initial setup, and drives organize checklist & sample confirmation in workbench DOM', async () => {
+  it('folds budget into advanced settings, keeps thinking in common options after initial setup, and drives organize checklist & sample confirmation in workbench DOM', async () => {
     const productRoot = path.join(__dirname, '../../product');
     const html = fs.readFileSync(path.join(productRoot, 'renderer/workbench.html'), 'utf8');
     const script = fs.readFileSync(path.join(productRoot, 'renderer/a9-workbench.js'), 'utf8');
 
-    // Initial model setup stays top-level; budget/thinking folded in #a9-provider-advanced.
+    // Initial model setup stays top-level; budget folded in #a9-provider-advanced.
+    // ADR-0414: thinking mode/effort are common options between the required fields and the advanced block.
     expect(html).toContain('id="a9-provider-advanced"');
     const advStart = html.indexOf('id="a9-provider-advanced"');
     const advEnd = html.indexOf('</details>', advStart);
     const advBlock = html.slice(advStart, advEnd);
     expect(advBlock).toContain('id="a9-provider-budget"');
     expect(advBlock).toContain('id="a9-provider-composer-max"');
-    expect(advBlock).toContain('id="a9-provider-thinking"');
-    expect(advBlock).toContain('id="a9-provider-effort"');
     expect(html.indexOf('id="a9-provider-url"')).toBeLessThan(advStart);
     expect(html.indexOf('id="a9-provider-model"')).toBeLessThan(advStart);
     expect(html.indexOf('id="a9-provider-key"')).toBeLessThan(advStart);
+    for (const id of ['a9-provider-thinking', 'a9-provider-effort']) {
+      expect(html.indexOf(`id="${id}"`)).toBeGreaterThan(html.indexOf('id="a9-provider-key"'));
+      expect(html.indexOf(`id="${id}"`)).toBeLessThan(advStart);
+    }
 
     // 3 office onboarding prompts present.
     expect(html).toContain('办公：整理去重与归档');

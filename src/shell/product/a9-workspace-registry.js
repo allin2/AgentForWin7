@@ -67,8 +67,12 @@ function createA9WorkspaceRegistry(options) {
   let activeId = null;
   let selectionClosed = false;
   let persistenceOutcome = null;
+  // The holder of the newest Provider facts: a workspace Runtime, or the global settings host when
+  // the Provider was configured or probed without an active workspace (ADR-0414).
   let providerSource = null;
+  let providerHost = null;
   let providerChanging = false;
+  let scopedProbeRevision = 0;
   let closingAll = false;
   const closing = new Set();
   const transferReservations = new Set();
@@ -240,9 +244,11 @@ function createA9WorkspaceRegistry(options) {
   }
 
   function getComposerMaxChars() {
-    const providerMax = providerSource && typeof providerSource.getSnapshot === 'function'
-      ? providerSource.getSnapshot({ conversationPage: true })?.provider?.composerMaxChars
-      : undefined;
+    const providerMax = providerSource && typeof providerSource.getComposerMaxChars === 'function'
+      ? providerSource.getComposerMaxChars()
+      : providerSource && typeof providerSource.getSnapshot === 'function'
+        ? providerSource.getSnapshot({ conversationPage: true })?.provider?.composerMaxChars
+        : undefined;
     if (Number.isSafeInteger(providerMax) && providerMax >= 1_000 && providerMax <= 1_000_000) return providerMax;
     if (typeof config.getDataRoot === 'function') {
       try {
@@ -481,6 +487,9 @@ function createA9WorkspaceRegistry(options) {
       // (restricted or fake) keep the previous full-snapshot path.
       const snapshot = entry && (typeof entry.runtime.getDirectorySummary === 'function'
         ? entry.runtime.getDirectorySummary() : entry.runtime.getSnapshot({ conversationPage: true }));
+      // A closed entry has no runtime. Expose the persisted identity without
+      // opening it or asserting that the directory has been created on disk.
+      const workdir = snapshot?.workdir || (!entry && autoWorkdir(workspace)?.origin === 'auto' ? { origin: 'auto' } : null);
       const activeList = snapshot ? (snapshot.conversations || []).filter(item => item.state === 'active') : [];
       const liveItem = activeList.find(item => liveStatuses.includes(liveStatus(item.activity)));
       const status = snapshot
@@ -489,7 +498,7 @@ function createA9WorkspaceRegistry(options) {
           : liveItem ? liveStatus(liveItem.activity) : snapshot.agentStatus || snapshot.status)
         : 'closed';
       return { workspaceId: id, workspaceRoot: workspace, displayName: path.basename(workspace),
-        ...(snapshot && snapshot.workdir ? { workdir: snapshot.workdir } : {}),
+        ...(workdir ? { workdir } : {}),
         opened: Boolean(entry), active: id === activeId,
         status,
         activeConversationId: snapshot && snapshot.activeConversationId,
@@ -601,13 +610,24 @@ function createA9WorkspaceRegistry(options) {
     return entry.runtime;
   }
 
-  async function configureProvider(runtime, values) {
+  function assertProviderReconfigureAllowed() {
     if (transferReservations.size) throw failure('A9_TRANSFER_BUSY', '文件转移完成或停止后才能更改模型配置。');
     assertExecutionAllowed();
     if (Array.from(entries.values()).some(entry => entry.runtime.canLeaveWorkspace && !entry.runtime.canLeaveWorkspace().allowed)
       || (persistenceOutcome?.status === 'ready' && persistenceOutcome.manager.listPendingQuestionConversationIds().length)) {
       throw failure('A9_PROVIDER_RECONFIGURE_BUSY', '请先处理所有工作区的待答问询，并完成或停止任务、队列及后台进程，再修改全应用模型配置。');
     }
+  }
+
+  /** The global settings host mirrors the newest Provider facts so they survive closing every workspace. */
+  function mirrorProviderState(source) {
+    if (providerHost && source && source !== providerHost && source.status === 'ready' && source.shareProviderState) {
+      source.shareProviderState(providerHost.acceptProviderState);
+    }
+  }
+
+  async function configureProvider(runtime, values) {
+    assertProviderReconfigureAllowed();
     providerChanging = true;
     try { return await runtime.configureProvider(values); }
     finally {
@@ -615,9 +635,75 @@ function createA9WorkspaceRegistry(options) {
       if (runtime.status === 'ready' && runtime.shareProviderState) {
         providerSource = runtime;
         for (const entry of entries.values()) if (entry.runtime !== runtime && entry.runtime.status === 'ready' && entry.runtime.acceptProviderState) runtime.shareProviderState(entry.runtime.acceptProviderState);
+        mirrorProviderState(runtime);
       }
       providerChanging = false;
     }
+  }
+
+  /** A scoped manual probe updates only its Runtime; it then holds the newest probe result. */
+  async function probeProvider(runtime) {
+    const revision = ++scopedProbeRevision;
+    const result = await runtime.probeProvider();
+    if (revision === scopedProbeRevision && runtime.status === 'ready' && runtime.shareProviderState && entries.get(activeId)?.runtime === runtime) {
+      providerSource = runtime;
+      mirrorProviderState(runtime);
+    }
+    return result;
+  }
+
+  // ADR-0414: Provider settings are application-wide. Without an active workspace they are read, saved
+  // and probed through the global settings host, which never opens the state database or a workspace.
+  // While a workspace is active the request must carry that workspace's scope (ADR-0319 unchanged).
+  function globalProviderHost() {
+    if (!providerHost) {
+      if (typeof config.createProviderHost !== 'function') throw failure('A9_PROVIDER_SETTINGS_UNAVAILABLE', '全局模型设置不可用。');
+      providerHost = config.createProviderHost({ wrapProvider, isProviderConfiguring: () => providerChanging });
+      mirrorProviderState(providerSource);
+      if (!providerSource && providerHost.hasProviderState()) providerSource = providerHost;
+    }
+    return providerHost;
+  }
+  function assertNoActiveWorkspace() {
+    if (entries.has(activeId)) {
+      throw failure('A9_SCOPE_REQUIRED', '已打开工作区：请在该工作区的设置中修改或测试模型连接。');
+    }
+  }
+  async function configureProviderUnscoped(values) {
+    assertNoActiveWorkspace();
+    assertProviderReconfigureAllowed();
+    const host = globalProviderHost();
+    providerChanging = true;
+    try { return await host.configureProvider(values); }
+    finally {
+      // Resident Runtimes (none is active here) take the saved settings the same way siblings do.
+      if (host.hasProviderState()) {
+        providerSource = host;
+        for (const entry of entries.values()) if (entry.runtime.status === 'ready' && entry.runtime.acceptProviderState) host.shareProviderState(entry.runtime.acceptProviderState);
+      }
+      providerChanging = false;
+    }
+  }
+  async function probeProviderUnscoped() {
+    assertNoActiveWorkspace();
+    assertExecutionAllowed();
+    const host = globalProviderHost();
+    const revision = scopedProbeRevision;
+    return host.probeProvider({
+      isCurrent: () => revision === scopedProbeRevision,
+      onProbed: probe => {
+        providerSource = host;
+        // A workspace can open while the global request is on the wire. Share only
+        // the measurement so its loaded conversations and queues stay intact.
+        for (const { runtime } of entries.values()) {
+          if (runtime.status === 'ready') runtime.acceptProviderState?.({ providerProbe: probe }, { probeOnly: true });
+        }
+      },
+    });
+  }
+  /** Read-only: the saved global settings, key storage state and latest probe; creates no file. */
+  function providerSnapshot() {
+    return globalProviderHost().getProviderSnapshot();
   }
 
   async function close(id, shutdownOptions) {
@@ -661,6 +747,7 @@ function createA9WorkspaceRegistry(options) {
 
   return { reminderRecords, dueReminders, describeWorkspace, markReminderDue, markReminderNotified,
     admit, open, activate, startDefaultConversation, getComposerMaxChars, changeWorkdir, resolve, resolveWorkdirLinkScope, resolveInboxScope, resolveBrowseScope, assertRuntimeAvailable, directory, configureProvider, close, shutdown,
+    probeProvider, configureProviderUnscoped, probeProviderUnscoped, providerSnapshot,
     getActive: () => entries.get(activeId) || null,
     getById: id => entries.get(id) || null,
     get size() { return entries.size; },

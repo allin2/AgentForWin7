@@ -38,7 +38,7 @@ import {
 } from './a9-edit-feedback';
 import { WorkspaceError } from './types';
 import { copyTreeAsync, removeTreeAsync } from './async-tree';
-import { IoGuard, captureNearestAnchor, identityChanged, samePath } from './directory-identity';
+import { IoGuard, captureAnchor, captureNearestAnchor, identityChanged, samePath } from './directory-identity';
 import type { OfficeBatchService, OfficeBatchApprovalPort, OfficeBatchIdentity, OfficeScanOptions,
   OfficeOrganizeActionInput, OfficeBatchExecuteOptions, OfficeMetadataScan, OfficeOrganizePlan, OfficeBatchResult } from './a9-office-batch';
 import type {
@@ -65,6 +65,10 @@ import type {
   OfficeSkillsService, OfficeSkillsApprovalPort, OfficeSkillsInstallInput,
   OfficeSkillsInstallPlan, OfficeSkillsApprovalBinding, OfficeSkillsInstallResult,
 } from './a9-office-skills';
+import type {
+  KnowledgeMemoryService, KnowledgeMemoryApprovalPort, KnowledgeMemoryInput, KnowledgeMemoryPlan,
+  KnowledgeMemoryApprovalBinding, KnowledgeMemoryResult, KnowledgeMemoryPlanContext,
+} from './a9-knowledge-memory';
 
 /** list/search 的 skipped 明细中，reason=ignored 最多占用的条目数（计数 skippedTotal 不受限）。 */
 const IGNORED_SKIP_DETAIL_LIMIT = 25;
@@ -126,7 +130,18 @@ export type SearchSkippedReason =
   | 'binary_or_ambiguous'
   | 'read_failed';
 
+export interface WorkspaceArtifactCheck {
+  kind: 'workspace_write';
+  matched: boolean;
+  expectedSha256: string;
+  actualSha256?: string;
+  identityVerified: boolean;
+  noOp?: boolean;
+  mismatchReason?: 'identity_unverified' | 'sha256_mismatch' | 'checkpoint_failed' | 'readback_failed' | 'cleanup_failed';
+}
+
 export interface A9WriteResult {
+  artifactCheck: WorkspaceArtifactCheck;
   path: string;
   bytesWritten: number;
   encoding: string;
@@ -135,6 +150,7 @@ export interface A9WriteResult {
 }
 
 export interface A9EditResult {
+  artifactCheck: WorkspaceArtifactCheck;
   path: string;
   replaced: boolean;
   encoding: string;
@@ -176,6 +192,25 @@ const MAX_BASELINE_FILES = 2000;
 // A9-19 P03：全树基线/变化收集在 Electron 主进程执行；每累计约 25ms 同步工作即让出一次事件循环，
 // 使快照轮询与取消在扫描期间仍可响应。遍历顺序、忽略规则、上限与哈希完全不变。
 const BASELINE_YIELD_SLICE_MS = 25;
+
+/** Hash at most the observed size, never follow a growing file indefinitely. */
+function hashDescriptor(fd: number, size: number): string {
+  if (!Number.isSafeInteger(size)) throw new Error('File too large');
+  const hash = crypto.createHash('sha256');
+  const chunk = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, size));
+  for (let offset = 0; offset < size;) {
+    const count = fs.readSync(fd, chunk, 0, Math.min(chunk.length, size - offset), offset);
+    if (!count) throw new Error('Short read');
+    hash.update(chunk.subarray(0, count));
+    offset += count;
+  }
+  return hash.digest('hex');
+}
+
+function sameRegularFile(left: fs.BigIntStats, right: fs.BigIntStats): boolean {
+  return left.isFile() && right.isFile() && left.ino !== 0n && left.ino === right.ino && left.dev === right.dev &&
+    left.size === right.size && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
+}
 
 function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
@@ -273,6 +308,7 @@ export class A9WorkspaceService {
   private officeReport: OfficeReportService | undefined;
   private officeMail: OfficeMailService | undefined;
   private officeSkills: OfficeSkillsService | undefined;
+  private knowledgeMemory: KnowledgeMemoryService | undefined;
   private readonly officeOptions: {
     officeBatchApproval?: OfficeBatchApprovalPort;
     officeArchiveApproval?: OfficeArchiveApprovalPort;
@@ -285,6 +321,7 @@ export class A9WorkspaceService {
     officeMailApproval?: OfficeMailApprovalPort;
     officeMailEmlAdapter?: MailSourceAdapter;
     officeSkillsApproval?: OfficeSkillsApprovalPort;
+    knowledgeMemoryApproval?: KnowledgeMemoryApprovalPort;
   };
   private readonly baselines = new Map<string, BaselineFact>();
   private readonly containsSensitiveData: (value: string | Buffer) => boolean;
@@ -325,7 +362,8 @@ export class A9WorkspaceService {
       officeReportWorker?: OfficeReportWorkerPort;
       officeMailApproval?: OfficeMailApprovalPort;
       officeMailEmlAdapter?: MailSourceAdapter;
-      officeSkillsApproval?: OfficeSkillsApprovalPort } = {},
+      officeSkillsApproval?: OfficeSkillsApprovalPort;
+      knowledgeMemoryApproval?: KnowledgeMemoryApprovalPort } = {},
   ) {
     // 规范化工作区根本身（macOS /var → /private/var、junction 等），
     // 否则 realpathSync 的文件会得到跨前缀的 ../../ 相对路径。
@@ -391,6 +429,7 @@ export class A9WorkspaceService {
       officeMailApproval: options.officeMailApproval,
       officeMailEmlAdapter: options.officeMailEmlAdapter,
       officeSkillsApproval: options.officeSkillsApproval,
+      knowledgeMemoryApproval: options.knowledgeMemoryApproval,
     };
     if (!sharedCheckpointManager && fs.existsSync(this.checkpointManager.getRecoveryRoot())) {
       this.checkpointManager.ensureRecoveryIgnore();
@@ -433,7 +472,7 @@ export class A9WorkspaceService {
       this.officeTemplate = new Service(
         this.workspaceRoot,
         this.checkpointManager,
-        value => this.resolvePath(value),
+        value => this.mutationPath(value),
         this.officeOptions.officeTemplateApproval ?? (this.officeOptions.officeBatchApproval as unknown as OfficeTemplateApprovalPort | undefined),
         this.officeOptions.officeTemplateWorker,
         this.officeOptions.officeTemplateSamples,
@@ -449,7 +488,7 @@ export class A9WorkspaceService {
       this.officeReport = new Service(
         this.workspaceRoot,
         this.checkpointManager,
-        value => this.resolvePath(value),
+        value => this.mutationPath(value),
         this.officeOptions.officeReportApproval ?? (this.officeOptions.officeBatchApproval as unknown as OfficeReportApprovalPort | undefined),
         this.officeOptions.officeReportWorker,
       );
@@ -464,7 +503,7 @@ export class A9WorkspaceService {
       this.officeMail = new Service(
         this.workspaceRoot,
         this.checkpointManager,
-        value => this.resolvePath(value),
+        value => this.mutationPath(value),
         this.officeOptions.officeMailApproval ?? (this.officeOptions.officeBatchApproval as unknown as OfficeMailApprovalPort | undefined),
         this.officeOptions.officeMailEmlAdapter,
       );
@@ -484,6 +523,21 @@ export class A9WorkspaceService {
       );
     }
     return this.officeSkills;
+  }
+
+  private getKnowledgeMemory(): KnowledgeMemoryService {
+    if (!this.knowledgeMemory) {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { KnowledgeMemoryService: Service } = require('./a9-knowledge-memory') as typeof import('./a9-knowledge-memory');
+      this.knowledgeMemory = new Service(
+        this.workspaceRoot,
+        this.checkpointManager,
+        value => this.resolvePath(value),
+        this.officeOptions.knowledgeMemoryApproval ?? (this.officeOptions.officeBatchApproval as unknown as KnowledgeMemoryApprovalPort | undefined),
+        value => this.containsSensitiveData(value),
+      );
+    }
+    return this.knowledgeMemory;
   }
 
   getCheckpointManager(): CheckpointManager {
@@ -631,9 +685,40 @@ export class A9WorkspaceService {
     return this.getOfficeSkills().executeInstall(options);
   }
 
+  /** Only memory plans include version metadata. A preview never confers approval. */
+  planKnowledgeMemory(identity: OfficeBatchIdentity, input: Exclude<KnowledgeMemoryInput, { action: 'wiki' }>,
+    context?: KnowledgeMemoryPlanContext, signal?: AbortSignal): Promise<KnowledgeMemoryPlan & { memory: NonNullable<KnowledgeMemoryPlan['memory']> }>;
+  planKnowledgeMemory(identity: OfficeBatchIdentity, input: KnowledgeMemoryInput,
+    context?: KnowledgeMemoryPlanContext, signal?: AbortSignal): Promise<KnowledgeMemoryPlan>;
+  planKnowledgeMemory(identity: OfficeBatchIdentity, input: KnowledgeMemoryInput, context: KnowledgeMemoryPlanContext = {}, signal?: AbortSignal): Promise<KnowledgeMemoryPlan> {
+    return this.getKnowledgeMemory().plan(identity, input, context, signal);
+  }
+
+  prepareKnowledgeMemory(planId: string, identity: OfficeBatchIdentity, signal?: AbortSignal): Promise<KnowledgeMemoryApprovalBinding> {
+    return this.getKnowledgeMemory().prepare(planId, identity, signal);
+  }
+
+  /** Host-only entry: consumes the exact target-bound approval and records checkpoints. */
+  executeKnowledgeMemory(options: { planId: string; identity: OfficeBatchIdentity; approvalId: string; signal?: AbortSignal }): Promise<KnowledgeMemoryResult> {
+    return this.getKnowledgeMemory().execute(options);
+  }
+
   // -------------------------------------------------------------------------
   // 路径与基线
   // -------------------------------------------------------------------------
+
+  /** Reject both lexical paths redirected out and aliases resolving into managed assets. */
+  private mutationPath(target: string) {
+    const resolved = this.resolvePath(target);
+    const lexical = path.relative(this.workspaceRoot, path.resolve(this.workspaceRoot, target));
+    const protectedPath = /(?:^|[\\/])\.knowledge[. ]*(?:[\\/:]|$)/i;
+    const ancestor = path.relative(resolved.absPath, this.workspaceRoot);
+    if (protectedPath.test(lexical) || protectedPath.test(resolved.relPath) ||
+        (!path.isAbsolute(ancestor) && ancestor !== '..' && !ancestor.startsWith('..' + path.sep))) {
+      throw new WorkspaceError('KNOWLEDGE_PROTECTED_PATH', '通用文件变更不能修改知识库资产或工作区根目录。');
+    }
+    return resolved;
+  }
 
   private resolvePath(targetPath: string): { absPath: string; relPath: string; isOutside: boolean } {
     if (this.rootIdentityError) throw this.rootIdentityError;
@@ -700,12 +785,15 @@ export class A9WorkspaceService {
     relPath: string,
     absPath: string,
     binding?: { encoding: WritableEncoding; bom: boolean },
-  ): void {
-    if (fs.existsSync(absPath) && fs.statSync(absPath).isFile()) {
-      this.baselines.set(relPath, { ...this.fileHash(absPath), ...(binding || {}) });
-    } else {
+    published?: BaselineFact,
+  ): BaselineFact | undefined {
+    if (!published && (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile())) {
       this.baselines.delete(relPath);
+      return undefined;
     }
+    const fact = { ...(published ?? this.fileHash(absPath)), ...binding };
+    this.baselines.set(relPath, fact);
+    return fact;
   }
 
   /**
@@ -1267,18 +1355,27 @@ export class A9WorkspaceService {
   // write
   // -------------------------------------------------------------------------
 
-  /** Office outputs create new files and participate in the existing undo chain. */
-  async writeDocumentCopy(target: string, buffer: Buffer, options: { turnId: string }): Promise<A9WriteResult> {
-    const resolved = officePath(this.workspaceRoot, target, true);
-    this.checkpointManager.recordPreMutation(options.turnId, resolved.relative);
-    const relative = createOfficeCopy(this.workspaceRoot, target, buffer);
-    this.checkpointManager.recordPostMutation(options.turnId, relative, 'create');
-    this.recordBaseline(relative, resolved.absolute);
-    return { path: relative, bytesWritten: buffer.length, encoding: 'binary', created: true, outsideWorkspace: false };
+  /** Host-only binding across asynchronous generation and target-bound approval. */
+  officeOutputIdentity(target: string): string {
+    const { absolute } = officePath(this.workspaceRoot, target, true);
+    const anchors = [captureAnchor(this.workspaceRoot), captureAnchor(path.dirname(absolute))];
+    return crypto.createHash('sha256').update(JSON.stringify([absolute, anchors])).digest('hex');
   }
 
-  /** Bind ownership before GBK preparation; validate in the caller's turn after await. */
-  private bindEncodingMutationPath(
+  /** Office outputs create new files and participate in the existing undo chain. */
+  async writeDocumentCopy(target: string, buffer: Buffer, options: { turnId: string }): Promise<A9WriteResult> {
+    const resolved = this.mutationPath(target);
+    const validate = this.bindMutationPath(target, resolved);
+    const output = officePath(this.workspaceRoot, target, true);
+    if (!samePath(output.absolute, resolved.absPath)) throw identityChanged('Office target');
+    const artifactCheck = this.publishChecked(resolved, validate, buffer, options.turnId, 'create',
+      (pin, cleanupFailed) => createOfficeCopy(this.workspaceRoot, target, buffer, pin, cleanupFailed));
+    return { path: output.relative, bytesWritten: buffer.length, encoding: 'binary', created: true,
+      outsideWorkspace: false, artifactCheck };
+  }
+
+  /** Keep the original anchors across GBK preparation, checkpointing and publication. */
+  private bindMutationPath(
     targetPath: string,
     resolved: { absPath: string; relPath: string; isOutside: boolean },
   ): () => void {
@@ -1287,13 +1384,150 @@ export class A9WorkspaceService {
       captureNearestAnchor(path.dirname(resolved.absPath)),
     ]);
     return () => {
-      guard.assertAnchors();
       guard.check(resolved.absPath);
       this.checkpointManager.validateRecoveryIdentity();
       const current = this.resolvePath(targetPath);
       if (!samePath(current.absPath, resolved.absPath) || current.relPath !== resolved.relPath ||
-          current.isOutside !== resolved.isOutside) throw identityChanged('GBK mutation path');
+          current.isOutside !== resolved.isOutside) throw identityChanged('mutation path');
     };
+  }
+
+  /** Pin the sibling before rename/link. A same-name, byte-identical replacement is not our file. */
+  private publishChecked(
+    { absPath, relPath }: { absPath: string; relPath: string },
+    validate: () => void,
+    bytes: Buffer,
+    turnId: string,
+    action: 'create' | 'modify',
+    publish: (pin: (file: string) => () => void, cleanupFailed: () => void) => void,
+    binding?: { encoding: WritableEncoding; bom: boolean },
+  ): WorkspaceArtifactCheck {
+    validate();
+    this.checkpointManager.recordPreMutation(turnId, relPath, { checkedPublication: true });
+    validate();
+    const parent = path.dirname(absPath);
+    if (!fs.existsSync(parent)) fs.mkdirSync(parent, { recursive: true });
+    validate();
+    // Also bind directories that did not exist before recordPreMutation.
+    const anchors = [captureAnchor(this.workspaceRoot), captureAnchor(parent)];
+    if (anchors.some(anchor => anchor.inoId === '0')) throw identityChanged('publication directory');
+    const guard = new IoGuard(anchors);
+    const check: WorkspaceArtifactCheck = {
+      kind: 'workspace_write', expectedSha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+      identityVerified: false, matched: false,
+    };
+    let checkpointError: Error | undefined;
+    const reportCheckpointError = (error: unknown) => {
+      checkpointError = error instanceof Error ? error : new Error('checkpoint failed');
+      check.mismatchReason = 'checkpoint_failed';
+    };
+    let fd: number | undefined;
+    const assertFile = (file: string, descriptor: number): fs.BigIntStats => {
+      validate();
+      guard.check(file);
+      const entry = fs.lstatSync(file, { bigint: true });
+      const held = fs.fstatSync(descriptor, { bigint: true });
+      if (!sameRegularFile(entry, held)) throw identityChanged('published file');
+      return held;
+    };
+    try {
+      let cleanupFailed = false;
+      publish(file => {
+        validate();
+        guard.check(file);
+        const source = fs.lstatSync(file, { bigint: true });
+        if (!source.isFile()) throw identityChanged('publication source');
+        const opened = fs.openSync(file, 'r');
+        fd = opened;
+        if (!sameRegularFile(source, assertFile(file, opened))) throw identityChanged('publication source');
+        return () => { assertFile(file, opened); };
+      }, () => { cleanupFailed = true; });
+      // From this point on the mutation has happened. Never throw an apparent
+      // pre-write failure or accept unverified bytes as a fresh writable baseline.
+      this.baselines.delete(relPath);
+      const descriptor = fd;
+      let reason: WorkspaceArtifactCheck['mismatchReason'] = 'identity_unverified';
+      try {
+        if (descriptor === undefined) throw identityChanged('publication source');
+        const readPublished = () => {
+          const before = assertFile(absPath, descriptor);
+          const size = Number(before.size);
+          reason = 'readback_failed';
+          const sha256 = hashDescriptor(descriptor, size);
+          reason = 'identity_unverified';
+          const after = assertFile(absPath, descriptor);
+          if (!sameRegularFile(before, after)) throw identityChanged('readback');
+          return { sha256, size, after };
+        };
+        let confirmPublication: ((verify: () => boolean) => boolean) | undefined;
+        let observed = readPublished();
+        if (observed.sha256 === check.expectedSha256) {
+          try {
+            this.checkpointManager.recordPostMutation(turnId, relPath, action, {
+              publishedFile: {
+                bytes,
+                stillBound: () => {
+                  try { assertFile(absPath, descriptor); return true; }
+                  catch { check.mismatchReason = 'identity_unverified'; return false; }
+                },
+                onPending: confirm => { confirmPublication = confirm; },
+              },
+            });
+          } catch (error) {
+            reportCheckpointError(error);
+          }
+          // Checkpoint I/O may itself race another writer. Keep the durable
+          // fact above, but never attest a changed or replaced destination.
+          observed = readPublished();
+        }
+        const { sha256, size, after } = observed;
+        if (sha256 === check.expectedSha256 && confirmPublication) {
+          const verify = () => {
+            try { return sameRegularFile(after, assertFile(absPath, descriptor)); }
+            catch { return false; }
+          };
+          let confirmed: boolean;
+          try {
+            confirmed = confirmPublication(verify);
+          } catch (error) {
+            reportCheckpointError(error);
+            confirmed = verify();
+          }
+          if (!confirmed) throw identityChanged('publication confirmation');
+        }
+        const fact = this.recordBaseline(relPath, absPath, binding, { sha256, size, mtimeMs: Number(after.mtimeNs) / 1e6 });
+        if (!fact) throw identityChanged('baseline');
+        check.actualSha256 = fact.sha256;
+        check.identityVerified = true;
+        if (check.actualSha256 !== check.expectedSha256) {
+          check.mismatchReason ??= 'sha256_mismatch';
+        }
+      } catch {
+        check.mismatchReason ??= reason;
+      }
+      if (cleanupFailed) check.mismatchReason ??= 'cleanup_failed';
+    } finally {
+      if (fd !== undefined) {
+        try { fs.closeSync(fd); }
+        catch { check.mismatchReason ??= 'readback_failed'; }
+      }
+    }
+    check.matched = check.identityVerified && !check.mismatchReason;
+    if (!check.matched) {
+      this.baselines.delete(relPath);
+      if (!checkpointError && check.mismatchReason !== 'cleanup_failed') {
+        this.checkpointManager.markPublicationDrift(turnId, relPath);
+      }
+    }
+    // Keep the existing rejection contract for recovery failures. Consumers
+    // must know that retrying this operation may overwrite an existing file.
+    if (checkpointError) {
+      throw Object.assign(new Error('文件已发布，但写后 checkpoint 失败。' + checkpointError.message), {
+        code: (checkpointError as NodeJS.ErrnoException).code ?? 'A9_POST_CHECKPOINT_FAILED',
+        published: true, path: relPath, bytesWritten: bytes.length, artifactCheck: check,
+      });
+    }
+    return check;
   }
 
   async write(
@@ -1301,14 +1535,15 @@ export class A9WorkspaceService {
     content: string,
     options: { encoding?: string; turnId?: string } = {},
   ): Promise<A9WriteResult> {
-    const { absPath, relPath, isOutside } = this.resolvePath(targetPath);
+    const resolved = this.mutationPath(targetPath);
+    const { absPath, relPath, isOutside } = resolved;
+    const validatePath = this.bindMutationPath(targetPath, resolved);
     const turnId = options.turnId || 'turn-default';
     // A9-66 F-025: build the GBK reverse table cooperatively before the first
     // GBK write; done before every baseline check so no new await gap appears
     // between validation and the atomic write.
     const boundEncoding = this.baselines.get(relPath)?.encoding;
     if (options.encoding === 'gbk' || (!options.encoding && fs.existsSync(absPath) && boundEncoding !== 'utf-8' && boundEncoding !== 'utf-16le')) {
-      const validatePath = this.bindEncodingMutationPath(targetPath, { absPath, relPath, isOutside });
       await prepareGbkEncodeTableAsync();
       validatePath();
     }
@@ -1319,7 +1554,7 @@ export class A9WorkspaceService {
       this.ensureWritableBaseline(absPath, relPath);
     }
 
-    this.checkpointManager.recordPreMutation(turnId, relPath);
+    validatePath();
 
     let buffer: Buffer;
     let encodingUsed: string;
@@ -1356,17 +1591,15 @@ export class A9WorkspaceService {
       encodingUsed = 'utf-8';
     }
 
-    this.ensureParentDir(absPath);
-    atomicWrite(absPath, buffer);
-
-    this.checkpointManager.recordPostMutation(turnId, relPath, isNew ? 'create' : 'modify');
     const writtenBom = encodingUsed === 'utf-8'
       ? buffer.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))
       : encodingUsed === 'utf-16le' && buffer.subarray(0, 2).equals(Buffer.from([0xff, 0xfe]));
-    this.recordBaseline(relPath, absPath, { encoding: encodingUsed as WritableEncoding, bom: writtenBom });
+    const artifactCheck = this.publishChecked(resolved, validatePath, buffer, turnId, isNew ? 'create' : 'modify',
+      verify => atomicWrite(absPath, buffer, { verify }), { encoding: encodingUsed as WritableEncoding, bom: writtenBom });
 
     return {
       path: relPath,
+      artifactCheck,
       bytesWritten: buffer.length,
       encoding: encodingUsed,
       created: isNew,
@@ -1384,11 +1617,12 @@ export class A9WorkspaceService {
     newText: string,
     options: { turnId?: string } = {},
   ): Promise<A9EditResult> {
-    const { absPath, relPath, isOutside } = this.resolvePath(targetPath);
+    const resolved = this.mutationPath(targetPath);
+    const { absPath, relPath, isOutside } = resolved;
+    const validatePath = this.bindMutationPath(targetPath, resolved);
     const turnId = options.turnId || 'turn-default';
     const boundEncoding = this.baselines.get(relPath)?.encoding;
     if (boundEncoding !== 'utf-8' && boundEncoding !== 'utf-16le') {
-      const validatePath = this.bindEncodingMutationPath(targetPath, { absPath, relPath, isOutside });
       await prepareGbkEncodeTableAsync();
       validatePath();
     }
@@ -1398,7 +1632,7 @@ export class A9WorkspaceService {
     }
     // 编辑必须基于新鲜读取基线；外部变化后拒绝覆盖。
     const baseline = this.ensureWritableBaseline(absPath, relPath)!;
-
+    const original = fs.lstatSync(absPath, { bigint: true });
     const raw = fs.readFileSync(absPath);
     const detection = detectEncoding(raw);
     const encoding = baseline.encoding || (detection.encoding === 'ambiguous' ? undefined : detection.encoding as WritableEncoding);
@@ -1460,7 +1694,17 @@ export class A9WorkspaceService {
     }
 
     if (noOp) {
+      // No publication or new checkpoint. Bind the bytes already read for
+      // the edit to the original regular file, even across feedback hooks.
+      validatePath();
+      const identityVerified = sameRegularFile(original, fs.lstatSync(absPath, { bigint: true }));
+      const expectedSha256 = crypto.createHash('sha256').update(preserved.buffer).digest('hex');
+      const matched = identityVerified && expectedSha256 === baseline.sha256;
+      if (!matched) this.baselines.delete(relPath);
       return {
+        artifactCheck: { kind: 'workspace_write', identityVerified, matched, expectedSha256, noOp: true,
+          ...(identityVerified ? { actualSha256: baseline.sha256 } : {}),
+          ...(!matched ? { mismatchReason: identityVerified ? 'sha256_mismatch' : 'identity_unverified' } : {}) },
         path: relPath,
         replaced: false,
         encoding: preserved.encoding,
@@ -1472,14 +1716,13 @@ export class A9WorkspaceService {
       };
     }
 
-    this.checkpointManager.recordPreMutation(turnId, relPath);
-    this.ensureParentDir(absPath);
-    atomicWrite(absPath, preserved.buffer);
-
-    this.checkpointManager.recordPostMutation(turnId, relPath, 'modify');
-    this.recordBaseline(relPath, absPath, { encoding: preserved.encoding, bom: preserved.buffer.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) || preserved.buffer.subarray(0, 2).equals(Buffer.from([0xff, 0xfe])) });
+    const binding = { encoding: preserved.encoding, bom: preserved.buffer.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) ||
+      preserved.buffer.subarray(0, 2).equals(Buffer.from([0xff, 0xfe])) };
+    const artifactCheck = this.publishChecked(resolved, validatePath, preserved.buffer, turnId, 'modify',
+      verify => atomicWrite(absPath, preserved.buffer, { verify }), binding);
 
     return {
+      artifactCheck,
       path: relPath,
       replaced: true,
       encoding: preserved.encoding,
@@ -1555,7 +1798,7 @@ export class A9WorkspaceService {
     options: { overwrite?: boolean; turnId?: string; signal?: AbortSignal } = {},
   ): Promise<{ source: string; destination: string; copied: boolean; outsideWorkspace: boolean }> {
     const { absPath: srcAbs, relPath: srcRel, isOutside: srcOutside } = this.resolvePath(sourcePath);
-    const { absPath: destAbs, relPath: destRel, isOutside: destOutside } = this.resolvePath(destinationPath);
+    const { absPath: destAbs, relPath: destRel, isOutside: destOutside } = this.mutationPath(destinationPath);
     const turnId = options.turnId || 'turn-default';
 
     if (!fs.existsSync(srcAbs)) {
@@ -1598,8 +1841,8 @@ export class A9WorkspaceService {
     destinationPath: string,
     options: { overwrite?: boolean; turnId?: string; signal?: AbortSignal } = {},
   ): Promise<{ source: string; destination: string; moved: boolean; outsideWorkspace: boolean }> {
-    const { absPath: srcAbs, relPath: srcRel, isOutside: srcOutside } = this.resolvePath(sourcePath);
-    const { absPath: destAbs, relPath: destRel, isOutside: destOutside } = this.resolvePath(destinationPath);
+    const { absPath: srcAbs, relPath: srcRel, isOutside: srcOutside } = this.mutationPath(sourcePath);
+    const { absPath: destAbs, relPath: destRel, isOutside: destOutside } = this.mutationPath(destinationPath);
     const turnId = options.turnId || 'turn-default';
 
     if (!fs.existsSync(srcAbs)) {
@@ -1655,7 +1898,7 @@ export class A9WorkspaceService {
     targetPath: string,
     options: { recursive?: boolean; permanent?: boolean; turnId?: string; signal?: AbortSignal } = {},
   ): Promise<A9DeleteResult> {
-    const { absPath, relPath, isOutside } = this.resolvePath(targetPath);
+    const { absPath, relPath, isOutside } = this.mutationPath(targetPath);
     const turnId = options.turnId || 'turn-default';
 
     if (!fs.existsSync(absPath)) {
@@ -2290,12 +2533,5 @@ export class A9WorkspaceService {
       }
     }
     return map;
-  }
-
-  private ensureParentDir(absPath: string): void {
-    const parent = path.dirname(absPath);
-    if (!fs.existsSync(parent)) {
-      fs.mkdirSync(parent, { recursive: true });
-    }
   }
 }

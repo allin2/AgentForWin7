@@ -87,7 +87,7 @@ function createScenarioHarness() {
   select.value = 'general';
   const menu = el('a9-tool-scenario-menu');
   menu.hidden = true;
-  ['general', 'development', 'office', 'all'].forEach((key) => menu.children.push(el(`a9-tool-scenario-opt-${key}`)));
+  ['general', 'development', 'office', 'knowledge', 'all'].forEach((key) => menu.children.push(el(`a9-tool-scenario-opt-${key}`)));
   const button = el('a9-tool-scenario-button');
   button.rect = { left: 312.4, top: 520.6, width: 64, height: 28 };
   const documentListeners = new Map<string, Listener[]>();
@@ -233,7 +233,7 @@ describe('A9-82 Batch 1 static shell contract', () => {
     const picker = between(html, '<div class="capsule-select">', '</ul></div>');
     expect(picker).toMatch(/<select id="a9-tool-scenario" aria-label="发送工具场景"[^>]*tabindex="-1" hidden>/);
     const values = Array.from(picker.matchAll(/<option value="([^"]*)">/g)).map((match) => match[1]);
-    expect(values).toEqual(['general', 'development', 'office', '']);
+    expect(values).toEqual(['general', 'development', 'office', 'knowledge', '']);
     expect(picker).toMatch(/<button id="a9-tool-scenario-button" class="capsule-button" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="a9-tool-scenario-menu"/);
     expect(picker).toMatch(/<ul id="a9-tool-scenario-menu" class="capsule-menu" role="listbox" aria-label="发送工具场景" tabindex="-1" hidden>/);
     const options = Array.from(picker.matchAll(/<li id="([^"]+)" role="option" aria-selected="(true|false)" data-value="([^"]*)">/g))
@@ -242,6 +242,7 @@ describe('A9-82 Batch 1 static shell contract', () => {
       ['a9-tool-scenario-opt-general', 'general'],
       ['a9-tool-scenario-opt-development', 'development'],
       ['a9-tool-scenario-opt-office', 'office'],
+      ['a9-tool-scenario-opt-knowledge', 'knowledge'],
       ['a9-tool-scenario-opt-all', ''],
     ]);
     // 弹出层脱离输入区滚动容器，避免被 overflow 裁切。
@@ -285,6 +286,12 @@ describe('A9-82 Batch 1 renderer behaviour', () => {
     expect(h.button.title).toBe('发送工具场景：办公资料');
     expect(h.option('office').getAttribute('aria-selected')).toBe('true');
     expect(h.option('general').getAttribute('aria-selected')).toBe('false');
+
+    h.select.value = 'knowledge';
+    h.syncScenarioPicker();
+    expect(h.el('a9-tool-scenario-label').textContent).toBe('知识管理');
+    expect(h.option('knowledge').getAttribute('aria-selected')).toBe('true');
+    expect(h.option('office').getAttribute('aria-selected')).toBe('false');
 
     h.select.value = '';
     h.select.fire('change');

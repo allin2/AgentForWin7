@@ -375,3 +375,15 @@ r2 的 4 例失败保留原判。`A9F6-MODE-INVALID-PRECISE` 与 `A9-15-EVENTS-C
 | `WORKDIR_RENAME_RELINK` | `true` | `PASS` |
 
 原始材料位于本地 `outputs/win7-dev/a983-9a90541c-r3/`。`HANDOFF.md` 记录上机前的开发机结果。执行代理在运行结束后依据原始时间戳和台账回写 `RUN_LOG.md`，本节以实机报告、控制器汇总及后飞行记录核对 r3 结论。
+
+#### r4 开发构建与公开发布
+
+2026-12-10 UTC，执行代理在物理 Win7 SP1 x64 build 7601 的普通用户控制台验证完成发布包卫生修复后的新构建。r4 的 12/12 项定向检查 `PASS`，证据层级为 `DEV_CHANNEL`。
+
+| 字段 | 实测值 |
+|---|---|
+| 构建与运行 | 源码 `ee68c948…`，ZIP SHA-256 `63902435…`，run `aafe7ecb-0a3a-4ba5-802a-aa4cdd58ced5` |
+| 验证环境 | 模型使用本地回环夹具，文件选择器使用隔离夹具。包内 SQLite 3.43.1，Electron ABI 110，`sqliteHostOverride: false` |
+| 证据与后飞行 | 8/8 张 PNG 哈希一致，`RUN_SHA256SUMS` 411/411 `OK`，410 个文件密钥扫描 0 命中。进程基线 97→97，产品相关进程、计划任务及运行锁均无残留 |
+
+负责人限定接受同一 ZIP 为内部开发预览，公开归档为 GitHub Pre-release `v0.3.0-a9.80.dev.1-c276e5f4`。正式门 A/B、冻结、双干净构建和同包 Win10 验收为 `NOT_PERFORMED`。 [发布附件](https://github.com/allin2/AgentForWin7/releases/tag/v0.3.0-a9.80.dev.1-c276e5f4) · [ADR-0412](../DECISIONS.md#adr-0412-a9-83-内部开发预览限定接受与同字节发布)

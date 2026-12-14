@@ -16,7 +16,6 @@ const crypto = require('crypto');
 const os = require('os');
 const { serializeError } = require('./desktop-host');
 const { resolveProductSibling } = require('./a9-package-runtime');
-const { createDpapiCredentialVault } = require('./credential-vault');
 const { createComposerState } = require('./a9-composer-state');
 const { createWorkspaceLock } = require('./a9-workspace-lock');
 const { createProviderContextState } = require('./a9-provider-context-state');
@@ -29,7 +28,9 @@ const {
 } = require('./a9-runtime-model-failure');
 const { createOfficeWorkerPorts } = require('./a9-runtime-office');
 const { composeAttachmentPrompt, materializeAttachments, removeMaterializedAttachments } = require('./a9-attachments');
-const { validateProviderBaseUrl, redactUrlUserinfo, percentEquivalentRegex } = require('./a9-runtime-redaction');
+const { redactUrlUserinfo } = require('./a9-runtime-redaction');
+// ADR-0414：与工作区无关的 Provider 规则（校验、保存格式、保险库、脱敏、探测、快照投影）与全局设置宿主共用。
+const providerSettings = require('./a9-provider-settings');
 const {
   PROVIDER_CONTEXT_MAX_ROUNDS, buildPersistedTextContext, buildPersistedTextContextFromSummary,
 } = require('./a9-runtime-persisted-context');
@@ -382,6 +383,8 @@ function createA9AgentRuntime(options) {
         const root = fs.realpathSync.native(dataRoot);
         const id = crypto.createHash('sha256').update(canonicalWorkspace).digest('hex');
         return { dataRoot: root, file: path.join(root, `a9-document-index-${id}.sqlite`),
+          // A9-81: optional cap below the 256 MiB default; the index rejects values outside 8..256 MiB.
+          ...(config.documentIndexMaxBytes !== undefined ? { maxPages: Math.floor(config.documentIndexMaxBytes / 4096) } : {}),
           sqliteModule: config.electronSqliteRoot
             ? path.resolve(config.electronSqliteRoot, 'node_modules', 'better-sqlite3') : require.resolve('better-sqlite3') };
       },
@@ -614,11 +617,15 @@ function createA9AgentRuntime(options) {
   }
   async function restoreProviderContextAsync(sessionId, signal) {
     assertProviderBoundaryUsable(sessions.get(sessionId));
+    const providerContextGeneration = providerContextGenerationOf(sessionId);
     const summary = await persistence.scanConversationFactsAsync(sessionId, {
-      providerContextGeneration: providerContextGenerationOf(sessionId),
+      providerContextGeneration,
       maxRecent: PROVIDER_CONTEXT_MAX_ROUNDS,
       signal,
     });
+    if (signal.aborted || providerContextGeneration !== providerContextGenerationOf(sessionId)) {
+      throw Object.assign(new Error('A9_SCOPE_STALE'), { code: 'A9_SCOPE_STALE' });
+    }
     return buildPersistedTextContextFromSummary(summary);
   }
   function sessionActiveInWorkspace(sessionId) {
@@ -802,38 +809,18 @@ function createA9AgentRuntime(options) {
   }
 
   // ----- Provider（R4：非秘密配置版本化持久化；秘密仅 DPAPI；未配置即拒绝执行） -----
-  const PROVIDER_CONFIG_SCHEMA_VERSION = 1;
-  const DEFAULT_CONTEXT_BUDGET_CHARS = 400_000;
-  const DEFAULT_COMPOSER_MAX_CHARS = 128_000;
-  // B2/B3：模型上下文窗口（Token）与 Provider 总/空闲超时均为可选 Provider 设置；缺省沿用内置默认。
-  const CONTEXT_WINDOW_TOKENS_MIN = 8_000;
-  const CONTEXT_WINDOW_TOKENS_MAX = 2_000_000;
-  const validContextWindowTokens = (value) => Number.isSafeInteger(value)
-    && value >= CONTEXT_WINDOW_TOKENS_MIN && value <= CONTEXT_WINDOW_TOKENS_MAX;
-  const validProviderTimeoutMs = (value) => modules.gateway.isValidProviderTimeoutMs(value);
-  const providerTimeoutRangeText = () => `${modules.gateway.PROVIDER_TIMEOUT_MIN_MS / 1000}～${modules.gateway.PROVIDER_TIMEOUT_MAX_MS / 1000} 秒`;
-  const providerConfigPath = path.join(dataRoot, 'a9-provider-config.v1.json');
+  // ADR-0414：校验、保存格式、保险库、已知秘密脱敏与探测在 a9-provider-settings.js；本 Runtime 只保留
+  // 与工作区相关的步骤（任务/审批/后台进程互斥、对话 endpoint 边界、检查点复核、审计）。
+  const { DEFAULT_CONTEXT_BUDGET_CHARS, DEFAULT_COMPOSER_MAX_CHARS, hasSecretMaterial } = providerSettings;
+  const providerConfigPath = path.join(dataRoot, providerSettings.PROVIDER_CONFIG_FILE);
   function activeComposerMaxChars() {
     return providerConfig?.composerMaxChars ?? DEFAULT_COMPOSER_MAX_CHARS;
   }
 
   // DPAPI 不可用时降级为仅内存（vault 构造抛错 → 捕获），不另造明文凭据文件。
   let apiKeySource = 'none'; // 'dpapi' | 'memory' | 'none'
-  function createVaultFor(slot) {
-    try {
-      return createDpapiCredentialVault({
-        safeStorage: config.safeStorage,
-        // vaultPlatform 仅供开发/测试用 fake safeStorage 验证 DPAPI 合同；
-        // 生产路径保持 process.platform（真实 DPAPI 仅 Windows）。
-        platform: config.vaultPlatform || process.platform,
-        userDataPath: path.join(dataRoot, slot),
-      });
-    } catch (_err) {
-      return null;
-    }
-  }
-  const apiKeyVault = createVaultFor('a9-vault-apikey');
-  const secretsVault = createVaultFor('a9-vault-secrets');
+  const providerVaults = providerSettings.createProviderVaults({ dataRoot, safeStorage: config.safeStorage, vaultPlatform: config.vaultPlatform });
+  let providerRevision = 0;
 
   let providerConfig = null;       // 非秘密配置（可持久化）
   let memoryApiKey = null;         // DPAPI 不可用/未记住时仅内存
@@ -843,148 +830,20 @@ function createA9AgentRuntime(options) {
   let contextBudgetDiagnostics = null;
   let provider = null;
   let providerConfigurationInFlight = false;
-  const knownSecrets = new Set();  // 仅内存；保留本进程见过的旧值用于切换后继续脱敏。
-  let knownSecretGeneration = 0;
-  // A9-38：代理 Basic 认证发送 base64(用户名:密码)，其编码不含密码单值的任何编码变体。
-  // 仅内存保留本进程见过的组合，与 knownSecrets 同生命周期；不写盘。
-  const knownBasicCredentials = new Set();
+  // 已知秘密仅在内存：保留本进程见过的旧值与代理 Basic 组合，切换后继续脱敏。
+  const knownProviderSecrets = providerSettings.createProviderSecretRedactor({
+    currentValues: () => providerSettings.currentSecretValues(memoryApiKey, memorySecrets),
+  });
+  const {
+    rememberSecret, rememberBasicCredential, knownSecretMaterial, environmentSensitiveValues, redactSecrets,
+    // Checkpoints keep original bytes: only known credential values prove a secret there. Project
+    // instructions go to the Provider and keep the conservative credential heuristics as well.
+    containsKnownSecretData: containsSensitiveCheckpointData,
+    containsSensitiveData: containsSensitiveProjectInstructionData,
+  } = knownProviderSecrets;
 
-  function rememberSecret(value) {
-    if (typeof value === 'string' && value.length > 0 && !knownSecrets.has(value)) {
-      knownSecrets.add(value);
-      knownSecretGeneration += 1;
-    }
-  }
-
-  function rememberBasicCredential(username, password) {
-    if (typeof username === 'string' && username.length > 0 && typeof password === 'string' && password.length > 0) {
-      const composite = `${username}:${password}`;
-      if (!knownBasicCredentials.has(composite)) {
-        knownBasicCredentials.add(composite);
-        knownSecretGeneration += 1;
-      }
-    }
-  }
-
-  function hasSecretMaterial(secrets) {
-    return Boolean(secrets) && (
-      Boolean(secrets.proxyPassword) ||
-      Boolean(secrets.headerValues && Object.keys(secrets.headerValues).length > 0)
-    );
-  }
-
-  function knownSecretValues() {
-    return Array.from(new Set([memoryApiKey, memorySecrets && memorySecrets.proxyPassword,
-      ...(memorySecrets && memorySecrets.headerValues ? Object.values(memorySecrets.headerValues) : []),
-      ...knownSecrets]));
-  }
-
-  // Composites first: a single value's encoding must not split a longer composite match.
-  function knownSecretMaterial() {
-    return [...knownBasicCredentials, ...knownSecretValues()];
-  }
-
-  // 网关以 btoa 生成代理头：组合含 U+0080～U+00FF 且无更高码位时，头部是 Latin-1 字节的 base64。
-  function latin1CompositeBase64(composite) {
-    if (!/[\u0080-\u00ff]/.test(composite) || /[^\u0000-\u00ff]/.test(composite)) return null;
-    return Buffer.from(composite, 'latin1').toString('base64');
-  }
-
-  // Shell 环境覆盖与 Runner 只按 UTF-8 计算编码，Latin-1 组合以去 padding 的原文形式交给它们匹配。
-  function environmentSensitiveValues() {
-    const values = [...knownBasicCredentials, ...knownSecrets];
-    for (const composite of knownBasicCredentials) {
-      const latin1 = latin1CompositeBase64(composite);
-      if (latin1) {
-        const unpadded = latin1.replace(/=+$/g, '');
-        values.push(unpadded, unpadded.replace(/\+/g, '-').replace(/\//g, '_'));
-      }
-    }
-    return values;
-  }
-
-  function redactKnownSecrets(text) {
-    let out = String(text);
-    const secrets = knownSecretMaterial();
-    for (const secret of secrets) {
-      if (typeof secret !== 'string' || secret.length === 0) continue;
-      const base64Forms = [Buffer.from(secret, 'utf8').toString('base64')];
-      const latin1 = knownBasicCredentials.has(secret) ? latin1CompositeBase64(secret) : null;
-      if (latin1) base64Forms.push(latin1);
-      const percent = encodeURIComponent(secret);
-      const baseEncodings = base64Forms.flatMap((base64) => {
-        const base64url = base64.replace(/\+/g, '-').replace(/\//g, '_');
-        return [base64, base64.replace(/=+$/g, ''), base64url, base64url.replace(/=+$/g, '')];
-      });
-      const encodedBaseVariants = baseEncodings.flatMap((value) => {
-        const encoded = encodeURIComponent(value);
-        return [encoded, encoded.toLowerCase(), encoded.toUpperCase(), encoded.replace(/%20/gi, '+')];
-      });
-      const variants = [secret, ...baseEncodings, percent, percent.toLowerCase(), percent.toUpperCase(),
-        percent.replace(/%20/gi, '+'), percent.toLowerCase().replace(/%20/g, '+'),
-        percent.toUpperCase().replace(/%20/g, '+'), ...encodedBaseVariants];
-      for (const variant of variants) {
-        if (variant && variant !== '***redacted***') out = out.split(variant).join('***redacted***');
-      }
-      // Percent-escape hex digits are case-insensitive and form encoding may
-      // spell spaces as '+'. Match those equivalent encodings without making
-      // the unescaped secret itself case-insensitive.
-      for (const source of [secret, ...baseEncodings]) {
-        try { out = out.replace(percentEquivalentRegex(source), '***redacted***'); } catch (_err) { /* exact variants already applied */ }
-      }
-    }
-    return out;
-  }
-
-  function redactSecrets(text) {
-    let out = redactKnownSecrets(text);
-    out = redactUrlUserinfo(out);
-    // A9-38：Basic、NTLM 等单令牌方案连同凭据整体替换；方案名按 RFC 7235 token（首字符同为 tchar），
-    // 方案名后只跨空格/制表符，不吞下一行。
-    out = out.replace(/(authorization\s*[:=]\s*)(?:bearer\s+|[a-z0-9!#$%&'*+.^_`|~-]+[ \t]+(?=[^\s,;]))?[^\s,;]+/gi, '$1***redacted***');
-    return out;
-  }
-
-  // Checkpoints preserve original bytes. Projection heuristics also redact code
-  // variables and documentation examples, so only known credential values can
-  // prove a secret here. Keep the conservative heuristics on logs/projections.
-  function containsSensitiveCheckpointData(value) {
-    if (!Buffer.isBuffer(value)) {
-      const text = String(value);
-      return redactKnownSecrets(text) !== text;
-    }
-    const decoded = [value.toString('utf8'), value.toString('utf16le')];
-    try { decoded.push(new TextDecoder('gbk', { fatal: true }).decode(value)); } catch (_err) { /* binary/unsupported */ }
-    return decoded.some((text) => redactKnownSecrets(text) !== text);
-  }
-
-  // Project instructions are sent to the Provider, so retain the conservative
-  // pre-A9-37 gate, including decoding and unregistered credential heuristics.
-  function containsSensitiveProjectInstructionData(value) {
-    if (!Buffer.isBuffer(value)) {
-      const text = String(value);
-      return redactSecrets(text) !== text;
-    }
-    const decoded = [value.toString('utf8'), value.toString('utf16le')];
-    try { decoded.push(new TextDecoder('gbk', { fatal: true }).decode(value)); } catch (_err) { /* binary/unsupported */ }
-    return decoded.some((text) => redactSecrets(text) !== text);
-  }
-
-  const SENSITIVE_FIELD = /(?:authorization|api[-_]?key|password|secret|access[-_]?token|refresh[-_]?token)/i;
   function redactForProjection(value, key, seen) {
-    if (value === null || value === undefined) return value;
-    if (SENSITIVE_FIELD.test(String(key || ''))) return '***redacted***';
-    if (typeof value === 'string') return redactSecrets(value);
-    if (typeof value !== 'object') return value;
-    const visited = seen || new WeakSet();
-    if (visited.has(value)) return '[Circular]';
-    visited.add(value);
-    if (Array.isArray(value)) return value.map((item) => redactForProjection(item, '', visited));
-    const output = {};
-    for (const [field, item] of Object.entries(value)) {
-      output[field] = redactForProjection(item, field, visited);
-    }
-    return output;
+    return providerSettings.redactProjection(value, redactSecrets, key, seen);
   }
 
   function redactApproval(approval) {
@@ -998,232 +857,34 @@ function createA9AgentRuntime(options) {
     };
   }
 
-  function normalizeQuickModels(model, choices) {
-    if (choices === undefined) return undefined;
-    if (!Array.isArray(choices) || choices.length > 8 ||
-      choices.some(value => typeof value !== 'string' || !value.trim() || value.length > 256 || /[\x00-\x1f\x7f]/.test(value))) {
-      throw Object.assign(new Error('A9_PROVIDER_QUICK_MODELS_INVALID: 填写最多 8 个有效的模型 ID。'), { code: 'A9_PROVIDER_QUICK_MODELS_INVALID' });
-    }
-    const result = Array.from(new Set([model.trim(), ...choices.map(value => value.trim())]));
-    if (result.length > 8 || result.some(value => value.length > 256 || /[\x00-\x1f\x7f]/.test(value))) {
-      throw Object.assign(new Error('A9_PROVIDER_QUICK_MODELS_INVALID: 填写最多 8 个有效的模型 ID。'), { code: 'A9_PROVIDER_QUICK_MODELS_INVALID' });
-    }
-    return result;
-  }
-
-  function readPersistedProviderConfig() {
-    try {
-      if (!fs.existsSync(providerConfigPath)) return null;
-      const doc = JSON.parse(fs.readFileSync(providerConfigPath, 'utf8'));
-      if (!doc || doc.schemaVersion !== PROVIDER_CONFIG_SCHEMA_VERSION) {
-        providerDiagnostics = { code: 'A9_PROVIDER_CONFIG_SCHEMA_MISMATCH', detail: `schemaVersion=${doc && doc.schemaVersion}` };
-        return null;
-      }
-      if (doc.allowInsecureTLS === true) {
-        const error = new Error('A9_PROVIDER_INSECURE_TLS_FORBIDDEN: TLS certificate verification cannot be disabled');
-        error.code = 'A9_PROVIDER_INSECURE_TLS_FORBIDDEN';
-        throw error;
-      }
-      doc.baseUrl = validateProviderBaseUrl(doc.baseUrl);
-      if (doc.imageInputEnabled !== undefined && typeof doc.imageInputEnabled !== 'boolean') {
-        throw Object.assign(new Error('A9_PROVIDER_CONFIG_INVALID: imageInputEnabled'), { code: 'A9_PROVIDER_CONFIG_INVALID' });
-      }
-      if (typeof doc.model !== 'string' || doc.model.trim().length === 0 ||
-          !Array.isArray(doc.customHeaderNames || []) ||
-          (doc.customHeaderNames || []).some((name) => typeof name !== 'string' || !name.trim() || /[\r\n]/.test(name)) ||
-          (doc.caBundle !== undefined && typeof doc.caBundle !== 'string')) {
-        throw Object.assign(new Error('A9_PROVIDER_CONFIG_INVALID: 已保存的 Provider 非秘密字段无效'), {
-          code: 'A9_PROVIDER_CONFIG_INVALID',
-        });
-      }
-      doc.quickModels = normalizeQuickModels(doc.model, doc.quickModels);
-      if (doc.proxy !== undefined) {
-        const proxy = doc.proxy;
-        if (!proxy || typeof proxy !== 'object' || Array.isArray(proxy) ||
-            typeof proxy.host !== 'string' || !proxy.host.trim() ||
-            !Number.isSafeInteger(Number(proxy.port)) || Number(proxy.port) < 1 || Number(proxy.port) > 65535 ||
-            (proxy.protocol !== undefined && typeof proxy.protocol !== 'string') ||
-            (proxy.username !== undefined && typeof proxy.username !== 'string')) {
-          throw Object.assign(new Error('A9_PROVIDER_CONFIG_INVALID: 已保存的 proxy 非秘密字段无效'), {
-            code: 'A9_PROVIDER_CONFIG_INVALID',
-          });
-        }
-        // Never carry unknown persisted keys (for example a plaintext password)
-        // into Provider state or the Renderer snapshot.
-        doc.proxy = {
-          host: proxy.host.trim(),
-          port: Number(proxy.port),
-          ...(proxy.protocol ? { protocol: proxy.protocol } : {}),
-          ...(proxy.username !== undefined ? { username: proxy.username } : {}),
-        };
-      }
-      if (doc.contextBudgetChars !== undefined && (!Number.isSafeInteger(doc.contextBudgetChars)
-        || doc.contextBudgetChars < 16_000 || doc.contextBudgetChars > 1_000_000)) {
-        contextBudgetDiagnostics = { code: 'A9_CONTEXT_BUDGET_INVALID', detail: `已保存的上下文预算无效，使用默认 ${DEFAULT_CONTEXT_BUDGET_CHARS} 字符` };
-        doc.contextBudgetChars = DEFAULT_CONTEXT_BUDGET_CHARS;
-      }
-      if (doc.composerMaxChars !== undefined && (!Number.isSafeInteger(doc.composerMaxChars)
-        || doc.composerMaxChars < 1_000 || doc.composerMaxChars > 1_000_000)) doc.composerMaxChars = 128_000;
-      // 已保存的可选设置无效时回到内置默认并留下诊断，不阻止启动（它们不影响凭据或 endpoint 边界）。
-      for (const [key, valid, label] of [
-        ['contextWindowTokens', validContextWindowTokens, `${CONTEXT_WINDOW_TOKENS_MIN}～${CONTEXT_WINDOW_TOKENS_MAX} Token`],
-        ['requestTimeoutMs', validProviderTimeoutMs, providerTimeoutRangeText()],
-        ['idleTimeoutMs', validProviderTimeoutMs, providerTimeoutRangeText()],
-      ]) {
-        if (doc[key] !== undefined && !valid(doc[key])) {
-          providerDiagnostics = providerDiagnostics || {
-            code: 'A9_PROVIDER_SETTING_INVALID', detail: `已保存的 ${key} 无效（应为 ${label}），已使用默认值`,
-          };
-          delete doc[key];
-        }
-      }
-      if (doc.thinkingEnabled !== undefined && typeof doc.thinkingEnabled !== 'boolean') throw Object.assign(new Error('A9_PROVIDER_CONFIG_INVALID: thinkingEnabled'), { code: 'A9_PROVIDER_CONFIG_INVALID' });
-      if (doc.reasoningEffort !== undefined && !['low', 'medium', 'high'].includes(doc.reasoningEffort)) throw Object.assign(new Error('A9_PROVIDER_CONFIG_INVALID: reasoningEffort'), { code: 'A9_PROVIDER_CONFIG_INVALID' });
-      return doc;
-    } catch (err) {
-      providerDiagnostics = {
-        code: err && err.code ? err.code : 'A9_PROVIDER_CONFIG_UNPARSABLE',
-        detail: redactSecrets(err && err.message ? err.message : String(err)),
-      };
-      return null;
-    }
-  }
-
   function writeConfigDocument(filePath, doc) {
-    const content = Buffer.from(`${JSON.stringify(doc, null, 2)}\n`, 'utf8');
-    const temporary = `${filePath}.tmp-${crypto.randomBytes(8).toString('hex')}`;
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    const fd = fs.openSync(temporary, 'wx', 0o600);
-    let writeComplete = false;
-    try {
-      try {
-        let offset = 0;
-        while (offset < content.length) {
-          const written = fs.writeSync(fd, content, offset, content.length - offset, null);
-          if (written === 0) throw new Error('Configuration temporary write made no progress');
-          offset += written;
-        }
-        fs.fsyncSync(fd);
-        writeComplete = true;
-      } finally {
-        try {
-          fs.closeSync(fd);
-        } catch (error) {
-          if (writeComplete) throw error;
-          const code = 'A9_CONFIG_TEMP_CLOSE_FAILED';
-          const errno = error && typeof error.code === 'string' ? error.code : 'UNKNOWN';
-          process.emitWarning(`${code}: ${errno}`, { type: 'A9CleanupWarning', code });
-        }
-      }
-      fs.renameSync(temporary, filePath);
-    } catch (error) {
-      try {
-        fs.unlinkSync(temporary);
-      } catch (cleanupError) {
-        const errno = cleanupError && typeof cleanupError.code === 'string' ? cleanupError.code : 'UNKNOWN';
-        if (errno !== 'ENOENT') {
-          const code = 'A9_CONFIG_TEMP_CLEANUP_FAILED';
-          error.cleanupFailure = { code, operation: 'config.remove_temporary_file', errno };
-          process.emitWarning(`${code}: ${errno}`, { type: 'A9CleanupWarning', code });
-        }
-      }
-      throw error;
-    }
-  }
-
-  function writePersistedProviderConfig(doc) {
-    writeConfigDocument(providerConfigPath, doc);
-  }
-
-  /** 加载已保存的秘密：DPAPI 优先；解密失败 fail-closed（保留诊断证据，不删除）。 */
-  function loadPersistedSecrets() {
-    let apiKey = null;
-    let secrets = null;
-    if (apiKeyVault && apiKeyVault.getStatus().saved) {
-      try {
-        apiKey = apiKeyVault.loadApiKey();
-      } catch (err) {
-        providerDiagnostics = { code: err && err.code ? err.code : 'A9_PROVIDER_SECRET_LOAD_FAILED', detail: redactSecrets(err.message) };
-      }
-    }
-    if (secretsVault && secretsVault.getStatus().saved) {
-      try {
-        secrets = JSON.parse(secretsVault.loadApiKey());
-      } catch (err) {
-        providerDiagnostics = providerDiagnostics || { code: err && err.code ? err.code : 'A9_PROVIDER_SECRET_LOAD_FAILED', detail: redactSecrets(err.message) };
-      }
-    }
-    return { apiKey, secrets };
-  }
-
-  function buildProviderInstance(probeMode) {
-    const headerValues = (memorySecrets && memorySecrets.headerValues) || {};
-    const headers = {};
-    for (const name of providerConfig.customHeaderNames || []) {
-      if (typeof headerValues[name] === 'string' && headerValues[name]) headers[name] = headerValues[name];
-    }
-    const proxy = providerConfig.proxy
-      ? {
-        host: providerConfig.proxy.host,
-        port: providerConfig.proxy.port,
-        ...(providerConfig.proxy.protocol ? { protocol: providerConfig.proxy.protocol } : {}),
-        ...(providerConfig.proxy.username ? { auth: { username: providerConfig.proxy.username, password: (memorySecrets && memorySecrets.proxyPassword) || '' } } : {}),
-      }
-      : undefined;
-    const instance = new modules.gateway.OpenAICompatibleProvider({
-      baseUrl: providerConfig.baseUrl,
-      model: providerConfig.model,
-      ...(memoryApiKey ? { apiKey: memoryApiKey } : {}),
-      ...(Object.keys(headers).length > 0 ? { customHeaders: headers } : {}),
-      ...(providerConfig.caBundle ? { tlsConfig: { caBundle: providerConfig.caBundle, verifyCertificate: true } } : {}),
-      ...(providerConfig.thinkingEnabled !== undefined ? { thinkingEnabled: providerConfig.thinkingEnabled } : {}),
-      ...(providerConfig.reasoningEffort ? { reasoningEffort: providerConfig.reasoningEffort } : {}),
-      ...(proxy ? { proxyConfig: proxy } : {}),
-      // B3：正式请求使用用户配置的总/空闲超时（60～1800 秒）；缺省保持网关默认 300 秒 / 120 秒。
-      ...(!probeMode && providerConfig.requestTimeoutMs ? { totalTimeoutMs: providerConfig.requestTimeoutMs } : {}),
-      ...(!probeMode && providerConfig.idleTimeoutMs ? { noDataTimeoutMs: providerConfig.idleTimeoutMs } : {}),
-      ...(probeMode ? {
-        // 探测使用短超时/低重试：不可达服务快速分类，不阻塞保存流程。
-        timeoutMs: 5_000,
-        totalTimeoutMs: 45_000,
-        noDataTimeoutMs: 30_000,
-        retryConfig: { maxRetries: 1, initialDelayMs: 200, maxDelayMs: 500, backoffMultiplier: 2 },
-      } : {}),
-    });
-    return config.wrapProvider ? config.wrapProvider(instance) : instance;
+    providerSettings.writeConfigDocument(filePath, doc, fs);
   }
 
   function rebuildProvider() {
-    if (!providerConfig) { provider = null; return; }
     for (const session of sessions.values()) session.loop = null;
-    provider = buildProviderInstance(false);
+    if (!providerConfig) { provider = null; return; }
+    const restored = providerSettings.restoreProviderInstance(modules.gateway, config, { providerConfig, memoryApiKey, memorySecrets, providerDiagnostics });
+    provider = restored.instance;
+    if (!provider) {
+      providerDiagnostics = restored.diagnostics;
+      providerProbe = restored.probe;
+    }
   }
 
   // 启动时恢复：非秘密配置 + DPAPI 秘密（失败 fail-closed 进入诊断，不覆盖）。
   (function restoreProviderConfig() {
-    const doc = readPersistedProviderConfig();
+    const loaded = providerSettings.readProviderConfigDocument(providerConfigPath, modules.gateway, redactSecrets, fs);
+    providerDiagnostics = loaded.diagnostics;
+    contextBudgetDiagnostics = loaded.contextBudgetDiagnostics;
+    const doc = loaded.doc;
     if (!doc) return;
-    providerConfig = {
-      baseUrl: doc.baseUrl,
-      model: doc.model,
-      quickModels: doc.quickModels,
-      imageInputEnabled: doc.imageInputEnabled === true,
-      customHeaderNames: doc.customHeaderNames || [],
-      contextBudgetChars: doc.contextBudgetChars ?? DEFAULT_CONTEXT_BUDGET_CHARS,
-      composerMaxChars: doc.composerMaxChars ?? 128_000,
-      ...(doc.contextWindowTokens !== undefined ? { contextWindowTokens: doc.contextWindowTokens } : {}),
-      ...(doc.requestTimeoutMs !== undefined ? { requestTimeoutMs: doc.requestTimeoutMs } : {}),
-      ...(doc.idleTimeoutMs !== undefined ? { idleTimeoutMs: doc.idleTimeoutMs } : {}),
-      ...(doc.thinkingEnabled !== undefined ? { thinkingEnabled: doc.thinkingEnabled } : {}),
-      ...(doc.reasoningEffort ? { reasoningEffort: doc.reasoningEffort } : {}),
-      ...(doc.caBundle ? { caBundle: doc.caBundle } : {}),
-      ...(doc.proxy ? { proxy: doc.proxy } : {}),
-      keyRemembered: doc.keyRemembered === true,
-    };
+    providerConfig = providerSettings.providerConfigFromDocument(doc);
     providerProbe = doc.probe || null;
-    const loaded = loadPersistedSecrets();
-    memoryApiKey = loaded.apiKey;
-    memorySecrets = loaded.secrets;
+    const loadedSecrets = providerSettings.loadPersistedProviderSecrets(providerVaults, providerConfig, providerDiagnostics);
+    providerDiagnostics = loadedSecrets.diagnostics;
+    memoryApiKey = loadedSecrets.apiKey;
+    memorySecrets = loadedSecrets.secrets;
     rememberSecret(memoryApiKey);
     if (memorySecrets) {
       rememberSecret(memorySecrets.proxyPassword);
@@ -1232,9 +893,6 @@ function createA9AgentRuntime(options) {
     }
     const restoredSecret = Boolean(memoryApiKey) || hasSecretMaterial(memorySecrets);
     apiKeySource = restoredSecret ? 'dpapi' : 'none';
-    if (providerConfig.keyRemembered && !restoredSecret && !providerDiagnostics) {
-      providerDiagnostics = { code: 'A9_PROVIDER_KEY_NOT_RESTORED', detail: '标记为已记住但 DPAPI 秘密未恢复（可能已被清除）' };
-    }
     rebuildProvider();
   })();
   getSessionState(a9SessionId, initialConversation);
@@ -2495,6 +2153,15 @@ function createA9AgentRuntime(options) {
         },
       }));
       const auditedEvents = new WeakMap();
+      function readKnowledge(method, args, signal) {
+        if (!ensureWorkdir(mode === 'full_access', sessionId)) {
+          return Promise.resolve({ schemaVersion: 1, status: 'uninitialized',
+            note: '默认工作目录尚未创建，知识库为空。',
+            ...(method === 'knowledgeSearch' ? { total: 0, nextStart: null, truncated: false,
+              data: require('./a9-knowledge-chunks').wrapKnowledge([]) } : {}) });
+        }
+        return getOfficeService()[method](args, signal).then(redactForProjection);
+      }
       session.loop = new modules.core.A9AgentLoop({
         workspaceRoot,
         targetOs: `${detectedPlatform} ${detectedRelease} ${detectedArch}`,
@@ -2564,6 +2231,15 @@ function createA9AgentRuntime(options) {
               return getOfficeService().searchDocuments(args, signal).then(redactForProjection);
             },
           } : undefined,
+          // A9-81: workspace knowledge base. Reads originals, writes only the app-data index; memory writes go through
+          // workspaceService.planKnowledgeMemory and the target-bound office approval authority.
+          knowledge: officeModule.officeAvailable() ? {
+            status: (args, signal) => readKnowledge('knowledgeStatus', args, signal),
+            sync: (args, signal) => readKnowledge('knowledgeSync', args, signal),
+            search: (args, signal) => readKnowledge('knowledgeSearch', args, signal),
+            summary: signal => getOfficeService().knowledgeSummary(signal),
+            refresh: (signal, published) => getOfficeService().knowledgeRefresh(signal, published),
+          } : undefined,
         }) } : {}),
         runner: runnerAdapter,
         ...(packagedOffice ? { runPython(script, options) {
@@ -2616,6 +2292,7 @@ function createA9AgentRuntime(options) {
           taskId: session.activeLifecycle?.taskId,
         }),
         externalChangePort: workspaceService,
+        systemMessagePolicy: providerConfig?.systemMessagePolicy,
         contextBudgetChars: providerConfig?.contextBudgetChars ?? DEFAULT_CONTEXT_BUDGET_CHARS,
         ...(providerConfig?.contextWindowTokens ? { contextWindowTokens: providerConfig.contextWindowTokens } : {}),
         thinkingEnabled: providerConfig?.thinkingEnabled,
@@ -2639,7 +2316,8 @@ function createA9AgentRuntime(options) {
         },
         onAuditEvent: (event) => {
           if (managedAuditFailure) throw new Error('A9_MANAGED_AUDIT_BLOCKED');
-          if (event.type === 'tool_start' && !['update_plan', 'ask_user'].includes(event.data.toolName)) ensureWorkdir(true, sessionId);
+          if (event.type === 'tool_start' && !['update_plan', 'ask_user', 'knowledge_status', 'knowledge_sync', 'knowledge_search']
+            .includes(event.data.toolName)) ensureWorkdir(true, sessionId);
           if (event.type === 'model_thinking') {
             session.liveGenerationHighSurrogate = false;
             session.liveGeneration = { turnId: event.turnId, step: Number(event.data && event.data.step) || 0,
@@ -2862,212 +2540,10 @@ function createA9AgentRuntime(options) {
       error.code = 'A9_PROVIDER_RECONFIGURE_BUSY';
       throw error;
     }
-    const validatedBaseUrl = validateProviderBaseUrl(values.baseUrl);
-    if (values.allowInsecureTLS === true) {
-      const error = new Error('A9_PROVIDER_INSECURE_TLS_FORBIDDEN: TLS certificate verification cannot be disabled');
-      error.code = 'A9_PROVIDER_INSECURE_TLS_FORBIDDEN';
-      throw error;
-    }
-    if (typeof values.model !== 'string' || values.model.trim().length === 0) {
-      throw new Error('A9_PROVIDER_CONFIG_INVALID: model 必须是手工填写的模型 ID');
-    }
-    if (values.quickSwitch === true && (Object.keys(values).some(key => !['quickSwitch', 'baseUrl', 'model'].includes(key)) ||
-      providerConfig?.baseUrl !== validatedBaseUrl || !providerConfig?.quickModels?.includes(values.model))) {
-      throw Object.assign(new Error('A9_PROVIDER_QUICK_MODEL_UNAVAILABLE: 快捷模型或服务地址已变化，请刷新后重试。'), { code: 'A9_PROVIDER_QUICK_MODEL_UNAVAILABLE' });
-    }
-    const keepQuickModels = providerConfig?.baseUrl === validatedBaseUrl && providerConfig.quickModels?.includes(values.model.trim());
-    const quickModels = normalizeQuickModels(values.model, values.quickModels !== undefined ? values.quickModels
-      : keepQuickModels ? providerConfig.quickModels : undefined);
-    if (quickModels?.some(value => containsSensitiveProjectInstructionData(value) || value === values.apiKey)) {
-      throw Object.assign(new Error('A9_PROVIDER_QUICK_MODELS_INVALID: 模型 ID 不能包含凭据。'), { code: 'A9_PROVIDER_QUICK_MODELS_INVALID' });
-    }
-    // 新配置尝试从干净诊断状态开始；本次 DPAPI/probe 失败会重新写入真实原因。
-    providerDiagnostics = null;
-
-    const previousBaseUrl = providerConfig ? providerConfig.baseUrl : null;
-    const baseUrlChanged = previousBaseUrl !== validatedBaseUrl;
-    const sameImageModel = !baseUrlChanged && providerConfig && providerConfig.model === values.model.trim();
-    if (values.imageInputEnabled !== undefined && typeof values.imageInputEnabled !== 'boolean') {
-      throw Object.assign(new Error('A9_PROVIDER_CONFIG_INVALID: imageInputEnabled'), { code: 'A9_PROVIDER_CONFIG_INVALID' });
-    }
-    const imageInputEnabled = values.imageInputEnabled !== undefined ? values.imageInputEnabled === true
-      : Boolean(sameImageModel && providerConfig.imageInputEnabled);
-    const hasInput = (key) => Object.prototype.hasOwnProperty.call(values, key);
-    if (hasInput('rememberApiKey') && typeof values.rememberApiKey !== 'boolean') {
-      const error = new Error('A9_PROVIDER_CONFIG_INVALID: rememberApiKey 必须是 boolean');
-      error.code = 'A9_PROVIDER_CONFIG_INVALID';
-      throw error;
-    }
-    const remember = hasInput('rememberApiKey')
-      ? values.rememberApiKey === true
-      : Boolean(providerConfig && providerConfig.keyRemembered === true);
-
-    let nextApiKey = baseUrlChanged ? null : memoryApiKey;
-    if (hasInput('apiKey')) {
-      if (values.apiKey === null || values.apiKey === '') nextApiKey = null;
-      else if (typeof values.apiKey === 'string') nextApiKey = values.apiKey;
-      else {
-        const error = new Error('A9_PROVIDER_CONFIG_INVALID: apiKey 必须是 string、null 或省略');
-        error.code = 'A9_PROVIDER_CONFIG_INVALID';
-        throw error;
-      }
-    }
-
-    const previousHeaderNames = providerConfig && Array.isArray(providerConfig.customHeaderNames)
-      ? providerConfig.customHeaderNames
-      : [];
-    const previousHeaderValues = memorySecrets && memorySecrets.headerValues
-      ? memorySecrets.headerValues
-      : {};
-    let customHeaderNames = [];
-    const headerValues = {};
-    if (!hasInput('customHeaders')) {
-      if (!baseUrlChanged) {
-        customHeaderNames = previousHeaderNames.slice();
-        for (const name of customHeaderNames) {
-          if (typeof previousHeaderValues[name] !== 'string' || previousHeaderValues[name].length === 0) {
-            const error = new Error('A9_PROVIDER_SECRET_REQUIRED: 已保存 Header 值不可用；请重新输入或显式清除 Header');
-            error.code = 'A9_PROVIDER_SECRET_REQUIRED';
-            throw error;
-          }
-          headerValues[name] = previousHeaderValues[name];
-        }
-      }
-    } else {
-      if (!values.customHeaders || typeof values.customHeaders !== 'object' || Array.isArray(values.customHeaders)) {
-        const error = new Error('A9_PROVIDER_CONFIG_INVALID: customHeaders 必须是对象；空对象表示清除');
-        error.code = 'A9_PROVIDER_CONFIG_INVALID';
-        throw error;
-      }
-      customHeaderNames = Object.keys(values.customHeaders);
-      for (const name of customHeaderNames) {
-        if (!name.trim() || /[\r\n]/.test(name)) {
-          const error = new Error('A9_PROVIDER_CONFIG_INVALID: Header 名称不能为空或包含换行');
-          error.code = 'A9_PROVIDER_CONFIG_INVALID';
-          throw error;
-        }
-        const supplied = values.customHeaders[name];
-        if (supplied === null) {
-          if (baseUrlChanged || !previousHeaderNames.includes(name)
-            || typeof previousHeaderValues[name] !== 'string' || previousHeaderValues[name].length === 0) {
-            const error = new Error('A9_PROVIDER_SECRET_REQUIRED: Header 值未提供或已不可用；名称变化后必须重新输入');
-            error.code = 'A9_PROVIDER_SECRET_REQUIRED';
-            throw error;
-          }
-          headerValues[name] = previousHeaderValues[name];
-        } else if (typeof supplied === 'string' && supplied.length > 0) {
-          headerValues[name] = supplied;
-        } else {
-          const error = new Error('A9_PROVIDER_CONFIG_INVALID: Header 值必须是非空 string；null 仅可保留同 endpoint 的既有值');
-          error.code = 'A9_PROVIDER_CONFIG_INVALID';
-          throw error;
-        }
-      }
-    }
-
-    let caBundle = providerConfig && providerConfig.caBundle ? providerConfig.caBundle : undefined;
-    if (hasInput('caBundle')) {
-      if (values.caBundle === null || values.caBundle === '') caBundle = undefined;
-      else if (typeof values.caBundle === 'string') caBundle = values.caBundle;
-      else {
-        const error = new Error('A9_PROVIDER_CONFIG_INVALID: caBundle 必须是 string、null 或省略');
-        error.code = 'A9_PROVIDER_CONFIG_INVALID';
-        throw error;
-      }
-    }
-
-    const previousProxy = providerConfig && providerConfig.proxy ? providerConfig.proxy : null;
-    const previousProxyPassword = memorySecrets && typeof memorySecrets.proxyPassword === 'string'
-      ? memorySecrets.proxyPassword
-      : null;
-    let proxyConfig = previousProxy ? { ...previousProxy } : null;
-    let proxyPassword = baseUrlChanged ? null : previousProxyPassword;
-    if (hasInput('proxy')) {
-      if (values.proxy === null) {
-        proxyConfig = null;
-        proxyPassword = null;
-      } else if (!values.proxy || typeof values.proxy !== 'object' || Array.isArray(values.proxy)) {
-        const error = new Error('A9_PROVIDER_CONFIG_INVALID: proxy 必须是对象、null 或省略');
-        error.code = 'A9_PROVIDER_CONFIG_INVALID';
-        throw error;
-      } else {
-        const proxyInput = values.proxy;
-        const host = typeof proxyInput.host === 'string' ? proxyInput.host.trim() : '';
-        const port = Number(proxyInput.port);
-        if (!host || !Number.isSafeInteger(port) || port < 1 || port > 65535) {
-          const error = new Error('A9_PROVIDER_CONFIG_INVALID: proxy host/port 无效');
-          error.code = 'A9_PROVIDER_CONFIG_INVALID';
-          throw error;
-        }
-        proxyConfig = {
-          host,
-          port,
-          ...(proxyInput.protocol ? { protocol: String(proxyInput.protocol) } : {}),
-          ...(proxyInput.username !== undefined ? { username: String(proxyInput.username) } : {}),
-        };
-        const sameProxy = !baseUrlChanged && previousProxy
-          && previousProxy.host === proxyConfig.host
-          && Number(previousProxy.port) === proxyConfig.port
-          && String(previousProxy.protocol || '') === String(proxyConfig.protocol || '')
-          && String(previousProxy.username || '') === String(proxyConfig.username || '');
-        if (Object.prototype.hasOwnProperty.call(proxyInput, 'password')) {
-          if (proxyInput.password === null || proxyInput.password === '') proxyPassword = null;
-          else if (typeof proxyInput.password === 'string') proxyPassword = proxyInput.password;
-          else {
-            const error = new Error('A9_PROVIDER_CONFIG_INVALID: proxy password 必须是 string、null 或省略');
-            error.code = 'A9_PROVIDER_CONFIG_INVALID';
-            throw error;
-          }
-        } else {
-          proxyPassword = sameProxy ? previousProxyPassword : null;
-        }
-      }
-    }
-
-    // 上下文预算：保留旧值或默认，除非显式提供新值。
-    let contextBudgetChars = providerConfig?.contextBudgetChars ?? DEFAULT_CONTEXT_BUDGET_CHARS;
-    if (hasInput('contextBudgetChars')) {
-      const budgetValue = values.contextBudgetChars;
-      if (!Number.isSafeInteger(budgetValue) || budgetValue < 16_000 || budgetValue > 1_000_000) {
-        const error = new Error('A9_PROVIDER_CONFIG_INVALID: contextBudgetChars 必须是 16000～1000000 的整数');
-        error.code = 'A9_PROVIDER_CONFIG_INVALID';
-        throw error;
-      }
-      contextBudgetChars = budgetValue;
-    }
-    let composerMaxChars = providerConfig?.composerMaxChars ?? 128_000;
-    if (hasInput('composerMaxChars')) {
-      const value = values.composerMaxChars;
-      if (!Number.isSafeInteger(value) || value < 1_000 || value > 1_000_000) throw Object.assign(new Error('A9_PROVIDER_CONFIG_INVALID: composerMaxChars 必须是 1000～1000000 的整数'), { code: 'A9_PROVIDER_CONFIG_INVALID' });
-      composerMaxChars = value;
-    }
-    // B2/B3：null 表示恢复默认；省略表示保留当前值。
-    const optionalSetting = (key, valid, rangeText, current) => {
-      if (!hasInput(key)) return current;
-      if (values[key] === null) return undefined;
-      if (!valid(values[key])) {
-        throw Object.assign(new Error(`A9_PROVIDER_CONFIG_INVALID: ${key} 必须是 ${rangeText} 的整数，或 null 恢复默认`), { code: 'A9_PROVIDER_CONFIG_INVALID' });
-      }
-      return values[key];
-    };
-    const contextWindowTokens = optionalSetting('contextWindowTokens', validContextWindowTokens,
-      `${CONTEXT_WINDOW_TOKENS_MIN}～${CONTEXT_WINDOW_TOKENS_MAX}`, providerConfig?.contextWindowTokens);
-    const requestTimeoutMs = optionalSetting('requestTimeoutMs', validProviderTimeoutMs,
-      `${modules.gateway.PROVIDER_TIMEOUT_MIN_MS}～${modules.gateway.PROVIDER_TIMEOUT_MAX_MS} 毫秒（${providerTimeoutRangeText()}）`, providerConfig?.requestTimeoutMs);
-    const idleTimeoutMs = optionalSetting('idleTimeoutMs', validProviderTimeoutMs,
-      `${modules.gateway.PROVIDER_TIMEOUT_MIN_MS}～${modules.gateway.PROVIDER_TIMEOUT_MAX_MS} 毫秒（${providerTimeoutRangeText()}）`, providerConfig?.idleTimeoutMs);
-    let thinkingEnabled = providerConfig?.thinkingEnabled;
-    if (hasInput('thinkingEnabled')) {
-      if (values.thinkingEnabled === null) thinkingEnabled = undefined;
-      else if (typeof values.thinkingEnabled === 'boolean') thinkingEnabled = values.thinkingEnabled;
-      else throw Object.assign(new Error('A9_PROVIDER_CONFIG_INVALID: thinkingEnabled 必须是 boolean 或 null'), { code: 'A9_PROVIDER_CONFIG_INVALID' });
-    }
-    let reasoningEffort = providerConfig?.reasoningEffort;
-    if (hasInput('reasoningEffort')) {
-      if (values.reasoningEffort === null) reasoningEffort = undefined;
-      else if (['low', 'medium', 'high'].includes(values.reasoningEffort)) reasoningEffort = values.reasoningEffort;
-      else throw Object.assign(new Error('A9_PROVIDER_CONFIG_INVALID: reasoningEffort 必须是 low/medium/high 或 null'), { code: 'A9_PROVIDER_CONFIG_INVALID' });
-    }
+    const providerState = { providerConfig, memoryApiKey, memorySecrets, providerDiagnostics };
+    const endpoint = providerSettings.resolveProviderEndpoint(values, providerState, containsSensitiveProjectInstructionData);
+    const settings = providerSettings.resolveProviderSettings(values, providerState, endpoint, modules.gateway);
+    const { validatedBaseUrl, baseUrlChanged, nextApiKey, headerValues, proxyConfig, proxyPassword } = settings;
 
     // Register newly supplied secrets before checking the fields documented as
     // non-secret. Reject the config instead of persisting a redacted-but-invalid
@@ -3084,14 +2560,9 @@ function createA9AgentRuntime(options) {
       await standaloneWorkspaceService.getCheckpointManager().revalidatePersistedTurnsAsync();
     }
     assertAvailable();
-    const nonSecretFields = [validatedBaseUrl, String(values.model), ...customHeaderNames,
-      proxyConfig && proxyConfig.host, proxyConfig && proxyConfig.protocol, proxyConfig && proxyConfig.username,
-      caBundle].filter((value) => value !== null && value !== undefined).map(String);
-    if (nonSecretFields.some((value) => redactSecrets(value) !== value)) {
-      const error = new Error('A9_PROVIDER_CONFIG_CONTAINS_SECRET: Base URL/model/Header 名称/代理/CA 字段不得包含已知秘密');
-      error.code = 'A9_PROVIDER_CONFIG_CONTAINS_SECRET';
-      throw error;
-    }
+    providerSettings.assertNonSecretProviderFields(values, settings, redactSecrets);
+    const next = providerSettings.prepareProviderState(values, settings);
+    const nextProvider = providerSettings.buildProviderInstance(modules.gateway, config, next, false);
     // 同一精确 Base URL 的模型切换保留经过脱敏的上下文；endpoint 路径、
     // origin 或端口任一改变，都必须清空旧上下文和旧凭据绑定。
     if (!baseUrlChanged && session.providerContext.isRestorePending() && !session.providerBoundaryBlocked) {
@@ -3109,10 +2580,16 @@ function createA9AgentRuntime(options) {
         throw error;
       }
     }
-    // H-P2-18：需要清除已保存凭据时，在任何配置/上下文状态变化之前执行；清除失败显式失败，
-    // 不让用户误以为 Key 已清除，也不留下半切换的配置。
-    if ((previousBaseUrl && baseUrlChanged) || remember === false) {
-      clearStoredProviderCredentials(previousBaseUrl && baseUrlChanged ? 'Base URL 已变化，旧 endpoint 的凭据必须清除' : '用户未选择记住凭据');
+    const nextProbe = await providerSettings.probeForSave(modules.gateway, config, next, {
+      skipProbe: values.skipProbe === true, redactSecrets, recoveryToVerify: settings.recoveryToVerify,
+    });
+    assertAvailable();
+    // H-P2-18：构造与探测结束后先确认旧凭据清除成功，再更改对话边界。
+    try {
+      providerSettings.clearReplacedCredentials(providerVaults, settings, redactSecrets);
+    } catch (error) {
+      if (error.providerDiagnostics) providerDiagnostics = error.providerDiagnostics;
+      throw error;
     }
     if (baseUrlChanged) {
       // 为本工作区所有（含归档）对话持久化 endpoint 边界；之后切换或
@@ -3152,101 +2629,14 @@ function createA9AgentRuntime(options) {
       }
     }
 
-    const retainedContextBudgetChars = contextBudgetChars;
-    providerConfig = {
-      baseUrl: validatedBaseUrl,
-      model: values.model.trim(),
-      quickModels,
-      imageInputEnabled,
-      customHeaderNames,
-      contextBudgetChars: retainedContextBudgetChars,
-      composerMaxChars,
-      ...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}),
-      ...(requestTimeoutMs !== undefined ? { requestTimeoutMs } : {}),
-      ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
-      ...(thinkingEnabled !== undefined ? { thinkingEnabled } : {}),
-      ...(reasoningEffort ? { reasoningEffort } : {}),
-      ...(caBundle ? { caBundle } : {}),
-      ...(proxyConfig ? { proxy: proxyConfig } : {}),
-    };
-    memoryApiKey = nextApiKey;
-    memorySecrets = {
-      headerValues,
-      ...(proxyPassword ? { proxyPassword } : {}),
-    };
-    rememberSecret(memoryApiKey);
-    rememberSecret(memorySecrets.proxyPassword);
-    Object.values(memorySecrets.headerValues || {}).forEach(rememberSecret);
-
-    // API Key / 秘密仅经 DPAPI 保存；失败保留诊断并降级仅内存（不写明文）。
-    // F4：secretsVault（Header 值/代理密码）的保存不依赖 API Key 是否存在。
-    apiKeySource = 'none';
-    let apiKeyPersisted = false;
-    let secretsPersisted = false;
-    if (remember && memoryApiKey) {
-      if (apiKeyVault) {
-        try {
-          apiKeyVault.saveApiKey(memoryApiKey);
-          apiKeyPersisted = true;
-        } catch (err) {
-          providerDiagnostics = { code: err && err.code ? err.code : 'A9_PROVIDER_KEY_SAVE_FAILED', detail: redactSecrets(err.message) };
-        }
-      } else {
-        providerDiagnostics = { code: 'A9_PROVIDER_DPAPI_UNAVAILABLE', detail: '当前环境无 DPAPI（非 Windows 或 safeStorage 不可用）：API Key 仅保存在进程内存' };
-      }
-    }
-    if (remember && secretsVault) {
-      try {
-        secretsVault.saveApiKey(JSON.stringify(memorySecrets));
-        secretsPersisted = Boolean(memorySecrets)
-          && (Object.keys(memorySecrets.headerValues || {}).length > 0 || Boolean(memorySecrets.proxyPassword));
-      } catch (err) {
-        providerDiagnostics = providerDiagnostics || { code: err && err.code ? err.code : 'A9_PROVIDER_SECRET_SAVE_FAILED', detail: redactSecrets(err.message) };
-      }
-    } else if (remember && hasSecretMaterial(memorySecrets)) {
-      providerDiagnostics = providerDiagnostics || { code: 'A9_PROVIDER_DPAPI_UNAVAILABLE', detail: '当前环境无 DPAPI（非 Windows 或 safeStorage 不可用）：Header/代理秘密仅保存在进程内存' };
-    }
-    const persistedSecret = apiKeyPersisted || secretsPersisted;
-    apiKeySource = persistedSecret ? 'dpapi'
-      : (memoryApiKey || hasSecretMaterial(memorySecrets)) ? 'memory' : 'none';
-
-    rebuildProvider();
-
-    // 保存配置时执行最小真实 Tool Calling probe（分类进入持久化与审计）。
-    if (values.skipProbe === true) {
-      providerProbe = { classification: 'skipped', checkedAt: new Date().toISOString(), note: '显式跳过（仅测试注入）' };
-    } else {
-      providerProbe = await classifyProviderWithProbe();
-    }
-
-    assertAvailable();
-
-    const keyRemembered = remember === true && persistedSecret === true && (await verifyPersistedSecretsReadable());
-    assertAvailable();
-    // 返回值、当前快照、审计和重启后的 JSON 必须使用同一个已验证事实。
-    providerConfig.keyRemembered = keyRemembered;
-    writePersistedProviderConfig({
-      schemaVersion: PROVIDER_CONFIG_SCHEMA_VERSION,
-      baseUrl: providerConfig.baseUrl,
-      model: providerConfig.model,
-      ...(providerConfig.quickModels ? { quickModels: providerConfig.quickModels } : {}),
-      customHeaderNames,
-      imageInputEnabled: providerConfig.imageInputEnabled,
-      contextBudgetChars: providerConfig.contextBudgetChars,
-      composerMaxChars: providerConfig.composerMaxChars,
-      ...(providerConfig.contextWindowTokens !== undefined ? { contextWindowTokens: providerConfig.contextWindowTokens } : {}),
-      ...(providerConfig.requestTimeoutMs !== undefined ? { requestTimeoutMs: providerConfig.requestTimeoutMs } : {}),
-      ...(providerConfig.idleTimeoutMs !== undefined ? { idleTimeoutMs: providerConfig.idleTimeoutMs } : {}),
-      ...(providerConfig.thinkingEnabled !== undefined ? { thinkingEnabled: providerConfig.thinkingEnabled } : {}),
-      ...(providerConfig.reasoningEffort ? { reasoningEffort: providerConfig.reasoningEffort } : {}),
-      ...(providerConfig.caBundle ? { caBundle: providerConfig.caBundle } : {}),
-      ...(providerConfig.proxy ? { proxy: providerConfig.proxy } : {}),
-      // F4：keyRemembered=true 仅表示秘密（API Key 或 Header/代理密码）已成功经 DPAPI
-      // 持久化且当前可读取；仅内存（memory）在返回值与快照中都显示未记住。
-      keyRemembered,
-      probe: providerProbe,
-      updatedAt: new Date().toISOString(),
-    });
+    const saved = providerSettings.commitProviderState(providerConfigPath, providerVaults, next, nextProbe, fs);
+    providerRevision += 1;
+    ({ providerConfig, memoryApiKey, memorySecrets } = next);
+    providerDiagnostics = saved.diagnostics;
+    apiKeySource = saved.apiKeySource;
+    providerProbe = nextProbe;
+    provider = nextProvider;
+    for (const loaded of sessions.values()) loaded.loop = null;
     persistence.recordToolEvent(session.sessionId, null, 'provider.configure', {
       baseUrl: providerConfig.baseUrl,
       model: providerConfig.model,
@@ -3272,83 +2662,27 @@ function createA9AgentRuntime(options) {
     }
   }
 
-  /**
-   * 清除 DPAPI 保存的凭据（API Key 与 Header/代理秘密两个保险库）。两个保险库都会尝试清除；
-   * 任一失败则记录脱敏诊断并抛出 A9_PROVIDER_CREDENTIAL_CLEAR_FAILED，绝不静默吞掉（H-P2-18）。
-   */
-  function clearStoredProviderCredentials(reason) {
-    const failures = [];
-    for (const [name, vault] of [['apiKey', apiKeyVault], ['secrets', secretsVault]]) {
-      if (!vault) continue;
-      try {
-        vault.clearApiKey();
-      } catch (err) {
-        failures.push({
-          vault: name,
-          code: err && err.code ? String(err.code) : 'UNKNOWN',
-          detail: redactSecrets(String(err && err.message ? err.message : err)).slice(0, 200),
-        });
-      }
-    }
-    if (failures.length === 0) return;
-    const summary = failures.map((item) => `${item.vault}:${item.code}`).join(', ');
-    providerDiagnostics = {
-      code: 'A9_PROVIDER_CREDENTIAL_CLEAR_FAILED',
-      detail: `${reason}；清除失败：${summary}。已保存的凭据可能仍在磁盘上，请关闭占用凭据文件的程序后重试。`,
-    };
-    const error = new Error(`A9_PROVIDER_CREDENTIAL_CLEAR_FAILED: 无法清除已保存的凭据（${summary}）；配置未应用。`);
-    error.code = 'A9_PROVIDER_CREDENTIAL_CLEAR_FAILED';
-    error.diagnostics = failures;
-    throw error;
-  }
-
-  /** F4：验证 DPAPI 秘密已持久化且当前可读取（不返回明文）。 */
-  async function verifyPersistedSecretsReadable() {
-    const failed = detail => {
-      providerDiagnostics = { code: 'A9_PROVIDER_SECRET_VERIFY_FAILED', detail };
-      return false;
-    };
-    try {
-      if (apiKeyVault && memoryApiKey && apiKeyVault.loadApiKey() !== memoryApiKey) return failed('内容不一致');
-      if (secretsVault && memorySecrets && Object.keys(memorySecrets.headerValues || {}).length + (memorySecrets.proxyPassword ? 1 : 0) > 0) {
-        // Read and parse separately: never copy exception messages or secret bytes.
-        const text = secretsVault.loadApiKey();
-        let loaded;
-        try { loaded = JSON.parse(text); }
-        catch (_error) { return failed('内容不是合法 JSON'); }
-        if (JSON.stringify(loaded) !== JSON.stringify(memorySecrets)) return failed('内容不一致');
-      }
-      return true;
-    } catch (_error) { return failed('读取失败'); }
-  }
-
-  /** B3：探测失败时附带中文“原因 + 下一步”；原始错误仍保留在 error 字段（经脱敏）。 */
-  function withFailureGuidance(result) {
-    const guidance = result.error ? describeModelFailure(result.error) : null;
-    return guidance ? { ...result, guidance } : result;
-  }
-
-  async function classifyProviderWithProbe() {
-    if (!providerConfig) return { classification: 'unavailable', checkedAt: new Date().toISOString(), error: 'provider not built' };
-    try {
-      const probe = await buildProviderInstance(true).probeCapability();
-      return withFailureGuidance({
-        classification: probe.ok && probe.hasToolCalling ? 'tool_calling' : probe.ok ? 'chat_only' : 'unavailable',
-        checkedAt: new Date().toISOString(),
-        latencyMs: probe.latencyMs,
-        hasStreaming: probe.hasStreaming,
-        ...(probe.error ? { error: redactSecrets(probe.error) } : {}),
-      });
-    } catch (err) {
-      return withFailureGuidance({ classification: 'unavailable', checkedAt: new Date().toISOString(), error: redactSecrets(err.message) });
-    }
-  }
-
   async function probeProvider() {
-    if (!provider) throw new Error('A9_PROVIDER_UNCONFIGURED');
-    const probe = await provider.probeCapability();
-    providerProbe = await classifyProviderWithProbe();
-    return redactForProjection(probe);
+    if (!providerConfig) throw Object.assign(new Error('A9_PROVIDER_UNCONFIGURED'), { code: 'A9_PROVIDER_UNCONFIGURED' });
+    if (providerConfigurationInFlight || config.isProviderConfiguring?.()) {
+      throw Object.assign(new Error('模型设置正在保存，请稍后重试。'), { code: 'A9_PROVIDER_RECONFIGURE_BUSY' });
+    }
+    const instance = providerSettings.buildProviderInstance(modules.gateway, config, { providerConfig, memoryApiKey, memorySecrets, providerDiagnostics }, true);
+    const revision = ++providerRevision;
+    const probed = await providerSettings.probeProviderCapability(instance, redactSecrets);
+    providerSettings.assertCurrentProbe(revision, providerRevision, providerConfigurationInFlight || config.isProviderConfiguring?.());
+    acceptProviderProbe(probed.classification);
+    return providerSettings.probeReply(probed, redactSecrets);
+  }
+
+  function acceptProviderProbe(probe) {
+    providerProbe = { ...probe };
+    // 自定义 CA 可能在探测期间恢复。保留构造失败时的诊断和不可用分类。
+    if (!provider) {
+      rebuildProvider();
+      if (provider) providerDiagnostics = null;
+    }
+    notifySnapshotChanged('provider_probe');
   }
 
   function statusesForOutcome(outcome) {
@@ -3377,10 +2711,14 @@ function createA9AgentRuntime(options) {
     return {
       schemaVersion: 1,
       ...(lifecycle.requestPrompt ? { requestPrompt: lifecycle.requestPrompt } : {}),
+      ...(lifecycle.userText !== undefined ? { userText: lifecycle.userText } : {}),
       appliedSteering,
       outcome: result.outcome,
       verification: result.verification || 'not_applicable',
       finalMessage: redactSecrets(presentFinalMessage(result)),
+      // Keep the UI text intact. A completion can be a local fallback (e.g.
+      // empty stop or a truncation notice) even with a successful outcome.
+      ...(session.loop?.hasModelAnswer?.(result.turnId) === false ? { hasModelAnswer: false } : {}),
       toolCallsExecuted: Number.isFinite(result.toolCallsExecuted) ? result.toolCallsExecuted : 0,
       externalChanges: safeExternalChanges,
       providerContextGeneration: session.providerContextGeneration,
@@ -3646,7 +2984,8 @@ function createA9AgentRuntime(options) {
       const refreshedReason = continuationBlockReason(session, ownedController);
       if (refreshedReason) throw Object.assign(new Error(refreshedReason), { code: refreshedReason });
       if (ownedController.signal.aborted) throw Object.assign(new Error('继续已取消。'), { code: 'A9_CONTINUE_CANCELLED' });
-      const result = await activeLoop.runTurn(requestPrompt, { signal: ownedController.signal, continuation: {
+      const result = await activeLoop.runTurn(requestPrompt, { signal: ownedController.signal,
+        historyRequest: fact.historyRequest ?? fact.originalGoal, previousSteering: fact.appliedSteering, continuation: {
         turnId: continuation.turnId, taskId: input.taskId, interruptedTurnId: input.interruptedTurnId,
         recoveryRevision: input.recoveryRevision,
         unknownPaths: [...new Set(summary.unknownResults.flatMap((unknown) => unknown.paths))],
@@ -3825,21 +3164,26 @@ function createA9AgentRuntime(options) {
       // F5：Turn 开始前创建并持久化 active task。
       createdTaskId = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const persistedRequestPrompt = redactSecrets(requestPrompt);
+      const originalText = rawPrompt !== requestPrompt ? { userText: redactSecrets(rawPrompt) } : {};
       // A9-71 FR-01：执行事实绑定请求自己的会话，不读可变的全局前台身份。
       persistence.upsertTask(createdTaskId, sessionId, 'active');
       markInboxActive(sessionId);
+      // Reserve the task for Stop/audit first. A new request cannot become
+      // its own missing-answer barrier while the previous history is read.
+      if (session.providerContext.isRestorePending()) await awaitProviderContextForEntry(session);
       persistence.recordModelEvent(sessionId, null, 'conversation.request', {
+        providerContextGeneration: session.providerContextGeneration,
+        ...originalText,
         schemaVersion: 1,
         taskId: createdTaskId,
         requestPrompt: persistedRequestPrompt,
       });
       session.record = persistence.maybeSetAutomaticTitle(sessionId, persistedRequestPrompt);
       if (!options.preserveDraft) saveDraft('', sessionId);
-      session.activeLifecycle = { sessionId, taskId: createdTaskId, turnId: null, runId: null, requestPrompt: persistedRequestPrompt };
-      if (session.providerContext.isRestorePending()) await awaitProviderContextForEntry(session);
+      session.activeLifecycle = { sessionId, taskId: createdTaskId, turnId: null, runId: null, requestPrompt: persistedRequestPrompt, ...originalText };
       const activeLoop = ensureRuntime(session);
       if (options.onAccepted) options.onAccepted({ ok: true, accepted: true });
-      const result = await activeLoop.runTurn(requestPrompt, { signal: ownedController.signal, toolScenario: options.toolScenario,
+      const result = await activeLoop.runTurn(requestPrompt, { signal: ownedController.signal, historyRequest: rawPrompt, toolScenario: options.toolScenario,
         ...(attachmentImages.length ? { images: attachmentImages } : {}) });
       const auditFailure = turnAuditFailure(session, result);
       if (auditFailure) return presentAuditFailure(session, auditFailure);
@@ -3854,6 +3198,7 @@ function createA9AgentRuntime(options) {
         taskId: createdTaskId,
         turnId: result.turnId,
         runId,
+        ...originalText,
         requestPrompt: session.activeLifecycle && session.activeLifecycle.requestPrompt ? session.activeLifecycle.requestPrompt : persistedRequestPrompt,
       };
       session.activeLifecycle = lifecycle;
@@ -4223,6 +3568,7 @@ function createA9AgentRuntime(options) {
         const refreshedReason = continuationBlockReason(session, ownedController, input.questionId);
         if (refreshedReason) throw Object.assign(new Error(refreshedReason), { code: refreshedReason });
         result = await recoveredLoop.runTurn(requestPrompt, {
+          historyRequest: fact.historyRequest ?? fact.originalGoal, previousSteering: fact.appliedSteering,
           signal: ownedController.signal,
           continuation: {
             turnId: continuation.turnId, taskId: original.taskId,
@@ -4582,44 +3928,8 @@ function createA9AgentRuntime(options) {
         .slice(0, 20).map(({ code, detail }) => ({ code, detail: redactSecrets(detail) })),
       recoveryIgnoreDiagnostics: standaloneWorkspaceService.getCheckpointManager().getRecoveryDiagnostics(),
       shell: shellSelection,
-      provider: providerConfig
-        ? {
-          configured: true,
-          baseUrl: providerConfig.baseUrl,
-          model: providerConfig.model,
-          ...(providerConfig.quickModels ? { quickModels: providerConfig.quickModels.slice() } : {}),
-          contextBudgetChars: providerConfig.contextBudgetChars,
-          composerMaxChars: providerConfig.composerMaxChars,
-          ...(providerConfig.contextWindowTokens !== undefined ? { contextWindowTokens: providerConfig.contextWindowTokens } : {}),
-          ...(providerConfig.requestTimeoutMs !== undefined ? { requestTimeoutMs: providerConfig.requestTimeoutMs } : {}),
-          ...(providerConfig.idleTimeoutMs !== undefined ? { idleTimeoutMs: providerConfig.idleTimeoutMs } : {}),
-          ...(providerConfig.thinkingEnabled !== undefined ? { thinkingEnabled: providerConfig.thinkingEnabled } : {}),
-          ...(providerConfig.reasoningEffort ? { reasoningEffort: providerConfig.reasoningEffort } : {}),
-          imageInputEnabled: providerConfig.imageInputEnabled === true,
-          imageInputAvailable: providerConfig.imageInputEnabled === true && Boolean(config.nativeImage),
-          imageInputEvidence: 'user_declared_not_probed',
-          customHeaderNames: (providerConfig.customHeaderNames || []).slice(),
-          customHeaderValuesAvailable: (providerConfig.customHeaderNames || []).every((name) =>
-            Boolean(memorySecrets && memorySecrets.headerValues && memorySecrets.headerValues[name])),
-          ...(providerConfig.caBundle ? { caBundle: providerConfig.caBundle } : {}),
-          ...(providerConfig.proxy ? {
-            proxy: {
-              ...providerConfig.proxy,
-              passwordAvailable: Boolean(memorySecrets && memorySecrets.proxyPassword),
-            },
-          } : {}),
-          probe: providerProbe,
-          apiKey: {
-            // F4：remembered 仅在 DPAPI 持久化成功且当前可读取时为 true；memory 表示未记住。
-            remembered: providerConfig.keyRemembered === true,
-            source: apiKeySource,
-            available: Boolean(memoryApiKey),
-            ...(apiKeySource === 'memory' ? { note: '未记住：仅保存在进程内存（DPAPI 不可用或未启用）' } : {}),
-            vaultAvailable: Boolean(apiKeyVault),
-          },
-          ...(providerDiagnostics ? { diagnostics: providerDiagnostics } : {}),
-        }
-        : { configured: false, note: '正式产品使用真实 OpenAI-compatible Provider；Replay 仅测试入口', ...(providerDiagnostics ? { diagnostics: providerDiagnostics } : {}) },
+      provider: providerSettings.providerSnapshotProjection({ providerConfig, memoryApiKey, memorySecrets, providerProbe,
+        providerDiagnostics, apiKeySource, vaultAvailable: Boolean(providerVaults.apiKeyVault), imageInputSupported: Boolean(config.nativeImage) }),
       agentStatus: session.agentStatus,
       ...(session.agentStatus === 'needs_input' ? { questionState: { awaitingReply: true } } : {}),
       activeConversationId: a9SessionId,
@@ -4937,13 +4247,13 @@ function createA9AgentRuntime(options) {
     assertCheckpointForConversation(turnId, sessionId);
     const manager = standaloneWorkspaceService.getCheckpointManager();
     // A9-61: one cooperative cold load and one preview per record; same result as the sync pair.
-    const generation = knownSecretGeneration;
+    const generation = knownProviderSecrets.generation();
     return manager.getTurnDiffAndReviewAsync(String(turnId)).then(({ diff, review }) => {
       // Also covers failed configuration before manager revalidation and a
       // sibling workspace replacing Provider state while the old manager runs.
       // Sibling secrets arrive in Registry's finally; reject while its update
       // is pending as well, before that sibling generation can be propagated.
-      if (generation !== knownSecretGeneration || (config.isProviderConfiguring && config.isProviderConfiguring())) {
+      if (generation !== knownProviderSecrets.generation() || (config.isProviderConfiguring && config.isProviderConfiguring())) {
         throw new Error('A9_CHECKPOINT_VALIDATION_STALE: preview secret state changed');
       }
       return { ok: true, diff, review };
@@ -5016,6 +4326,48 @@ function createA9AgentRuntime(options) {
     catch (error) { end(error); throw error; }
   }
 
+  // A9-81 阶段 2（ADR-0400、ADR-0416）：检查器「知识库」与消息「存入知识库」的主进程服务（随运行时关闭一并中止）。
+  // 读取从不创建预留的默认工作目录、只写应用数据索引；写入先预览全部字节，再按预览摘要显式确认，
+  // 两步都经 withWorkspaceMutation（只读、忙碌或写槽位不可用时拒绝）。
+  let knowledgePanelCache = null;
+  function getKnowledgePanel() {
+    if (!knowledgePanelCache) knowledgePanelCache = require('./a9-knowledge-panel').createKnowledgePanel({ // eslint-disable-line global-require
+      available: () => officeModule.officeAvailable(),
+      office: getOfficeService,
+      activeSessionId: () => a9SessionId,
+      workdirReady: sessionId => ensureWorkdir(false, sessionId),
+      track: trackAsyncStateOperation,
+      mutate: (reason, operation) => withWorkspaceMutation(activeSession(), reason, operation),
+      service: sessionId => guardedWorkspaceService(sharedWorkspaceService, sessionId),
+      authority: getOfficeAuthority,
+      identity: (sessionId, turnId) => ({ workspaceId: shellWorkspaceKey, conversationId: sessionId, turnId }),
+      assertScope: assertOperationScope,
+      containsSensitiveData: containsSensitiveProjectInstructionData,
+      redact: value => redactForProjection(value),
+      record: (sessionId, type, data) => persistence.recordToolEvent(sessionId, null, type, data),
+      blockPersistence: (sessionId, turnId, failedEvent) => {
+        const session = sessions.get(sessionId);
+        const code = 'A9_AUDIT_PERSISTENCE_FAILED';
+        const message = '知识库必需记录保存失败，已暂停此对话的后续操作。请核对「改动」和记忆列表，修复持久化问题后重新打开工作区。';
+        session.auditFailureBlock = { turnId, outcome: 'failed', finalMessage: message, auditIncomplete: { code, failedEvent } };
+        recordRuntimeDiagnostic(code, new Error(failedEvent));
+        return { code, message, failedEvent };
+      },
+      // Same task/turn/checkpoint rows as the desktop skills install: the write is listed under 改动 and undoable there.
+      persistTurn: (sessionId, turnId, status, message) => {
+        const taskId = `task-${turnId}`;
+        persistence.upsertTask(taskId, sessionId, status);
+        persistence.upsertTurn(turnId, taskId, sessionId, status, {
+          turnId, outcome: status, finalMessage: message, totalSteps: 0, toolCallsExecuted: 1,
+        });
+        persistence.saveCheckpoint({ turnId, sessionId, payload: { turnId, outcome: status, verification: 'not_applicable' } });
+        invalidateSnapshotCaches({ checkpoints: true });
+      },
+      notify: reason => notifySnapshotChanged(reason),
+    });
+    return knowledgePanelCache;
+  }
+
   function shutdown(options = {}) {
     const stopManaged = options.stopManaged !== false;
     if (shutdownPromise) {
@@ -5030,6 +4382,7 @@ function createA9AgentRuntime(options) {
     for (const sessionState of sessions.values()) sessionState.queueClosed = true;
     pauseAllQueues();
     if (imageService) imageService.clear();
+    if (knowledgePanelCache) knowledgePanelCache.abort();
     const manager = loopTrustedRunner.getBackgroundManager();
     const cancelPending = options.cancelPending && workspaceLock.isHeld();
     // Returns false and keeps the lock when the final State transaction finds blockers.
@@ -5211,19 +4564,23 @@ function createA9AgentRuntime(options) {
     status: 'ready',
     // Main-only state transfer; these methods are never actions in product IPC.
     shareProviderState: accept => accept({ providerConfig, memoryApiKey, memorySecrets, providerProbe, providerDiagnostics, apiKeySource,
-      knownSecrets: Array.from(knownSecrets), knownBasicCredentials: Array.from(knownBasicCredentials) }),
-    acceptProviderState: value => {
+      ...knownProviderSecrets.exportKnown() }),
+    acceptProviderState: (value, { probeOnly = false } = {}) => {
+      if (probeOnly) {
+        acceptProviderProbe(value.providerProbe);
+        return;
+      }
       pauseAllQueues();
       const endpointChanged = providerConfig?.baseUrl !== value.providerConfig?.baseUrl;
-      knownSecretGeneration += 1;
+      providerRevision += 1;
+      knownProviderSecrets.invalidate();
       providerConfig = value.providerConfig ? JSON.parse(JSON.stringify(value.providerConfig)) : null;
       memoryApiKey = value.memoryApiKey;
       memorySecrets = value.memorySecrets ? JSON.parse(JSON.stringify(value.memorySecrets)) : null;
       providerProbe = value.providerProbe ? { ...value.providerProbe } : null;
       providerDiagnostics = value.providerDiagnostics ? { ...value.providerDiagnostics } : null;
       apiKeySource = value.apiKeySource;
-      value.knownSecrets.forEach(secret => knownSecrets.add(secret));
-      value.knownBasicCredentials.forEach(secret => knownBasicCredentials.add(secret));
+      knownProviderSecrets.importKnown(value);
       for (const session of sessions.values()) {
         if (endpointChanged) {
           alignConversationProviderBoundary(session);
@@ -5330,6 +4687,16 @@ function createA9AgentRuntime(options) {
       }
       return config.openLocalPreview({ workspaceRoot, relativePath: target.relative, placement: input.placement === 'window' ? 'window' : 'panel' });
     }),
+    // A9-81 阶段 2：检查器「知识库」。输入已由 v9 IPC 白名单校验；见 a9-knowledge-panel.js。
+    knowledgeStatus: input => getKnowledgePanel().status(input),
+    knowledgeSync: () => getKnowledgePanel().sync(),
+    knowledgeCancelSync: () => getKnowledgePanel().cancelSync(),
+    knowledgeSearch: input => getKnowledgePanel().search(input),
+    knowledgeMemories: input => getKnowledgePanel().memories(input),
+    knowledgeMemory: input => getKnowledgePanel().memory(input),
+    knowledgePreview: input => getKnowledgePanel().preview(input),
+    knowledgeConfirm: input => getKnowledgePanel().confirm(input),
+    knowledgeDiscard: input => getKnowledgePanel().discard(input),
     installOfficeSkills: input => trackAsyncStateOperation(() => withWorkspaceMutation(activeSession(), '正在安装内置办公技能', async () => {
       if (!input || input.confirmed !== true) {
         throw Object.assign(new Error('SKILLS_APPROVAL_REQUIRED'), { code: 'SKILLS_APPROVAL_REQUIRED' });
