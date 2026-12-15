@@ -269,9 +269,17 @@ describe('R3: honest verification semantics (real loop)', () => {
     }
   }, 20_000);
 
-  it('edit then a real node test that imports the module becomes verified', async () => {
+  function writeCalcProject() {
     fs.writeFileSync(path.join(workspaceRoot, 'calc.js'), 'exports.add = (a, b) => a - b;\n');
     fs.writeFileSync(path.join(workspaceRoot, 'verify.js'), "const c = require('./calc.js'); if (c.add(1,2)!==3) process.exit(1); console.log('real test passed');\n");
+  }
+
+  it.each([
+    ['node --test verify.js', TurnOutcome.COMPLETED, 'verified'],
+    ['node verify.js', TurnOutcome.COMPLETED_WITH_WARNINGS, 'unverified'],
+  ] as const)('edit then a successful %s is %s / %s', async (command, outcome, verification) => {
+    writeCalcProject();
+    let shellResult: string | undefined;
     const model = await startBehaviorModel((seen) => {
       if (!seen.some((e) => e.startsWith('read:'))) {
         return { tool: { id: 'r1', name: 'read', args: { path: 'calc.js' } } };
@@ -279,28 +287,23 @@ describe('R3: honest verification semantics (real loop)', () => {
       if (!seen.some((e) => e.startsWith('edit:'))) {
         return { tool: { id: 'e1', name: 'edit', args: { path: 'calc.js', oldText: 'a - b', newText: 'a + b' } } };
       }
-      if (!seen.some((e) => e.startsWith('shell:'))) {
-        return {
-          tool: {
-            id: 's1',
-            name: 'shell',
-            args: { command: 'node verify.js' },
-          },
-        };
-      }
+      shellResult = seen.find(e => e.startsWith('shell:'));
+      if (!shellResult) return { tool: { id: 's1', name: 'shell', args: { command } } };
       return { content: 'verified' };
     });
     try {
       const result = await makeLoop(model.baseUrl).runTurn('fix and verify');
-      expect(result.outcome).toBe(TurnOutcome.COMPLETED);
-      expect(result.verification).toBe('verified');
+      expect(shellResult).toMatch(/"exitCode":\s*0\b/);
+      expect(result.outcome).toBe(outcome);
+      expect(result.verification).toBe(verification);
+      expect(result.verificationEvidence).toEqual(verification === 'verified' ? { command, exitCode: 0 } : undefined);
     } finally {
       await model.close();
     }
   }, 20_000);
 
   it('a later edit after a passing test resets to unverified', async () => {
-    fs.writeFileSync(path.join(workspaceRoot, 'calc.js'), 'exports.add = (a, b) => a - b;\n');
+    writeCalcProject();
     const model = await startBehaviorModel((seen) => {
       const edits = seen.filter((e) => e.startsWith('edit:')).length;
       const tested = seen.some((e) => e.startsWith('shell:') && e.includes('exitCode'));
@@ -311,7 +314,7 @@ describe('R3: honest verification semantics (real loop)', () => {
           tool: {
             id: 's1',
             name: 'shell',
-            args: { command: 'node -e "const c = require(\'./calc.js\'); if (c.add(1,2)!==3) process.exit(1)"' },
+            args: { command: 'node --test verify.js' },
           },
         };
       }
@@ -321,6 +324,7 @@ describe('R3: honest verification semantics (real loop)', () => {
     try {
       const result = await makeLoop(model.baseUrl).runTurn('fix, test, tweak');
       // 测试后又修改源码 → 重新 unverified。
+      expect(fs.readFileSync(path.join(workspaceRoot, 'calc.js'), 'utf8')).toContain('a + b + 0');
       expect(result.outcome).toBe(TurnOutcome.COMPLETED_WITH_WARNINGS);
       expect(result.verification).toBe('unverified');
     } finally {

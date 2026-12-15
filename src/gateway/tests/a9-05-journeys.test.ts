@@ -171,15 +171,15 @@ describe('J2 (FIXTURE MODEL): bug fix with a real failing-then-passing test', ()
   it('runs the real test before (fails) and after (passes) the fix; completion is verified', async () => {
     const model = await startBehaviorModel((seen) => {
       if (!seen.some((e) => e.startsWith('shell:'))) {
-        return { tool: { id: 't0', name: 'shell', args: { command: 'node test.js' } } };
+        return { tool: { id: 't0', name: 'shell', args: { command: 'node --test test.js' } } };
       }
       const tested = seen.some((e) => e.startsWith('shell:') && e.includes('PASS: add works'));
       if (!tested) {
         if (!seen.some((e) => e.startsWith('read:'))) return { tool: { id: 'r1', name: 'read', args: { path: 'calc.js' } } };
         if (!seen.some((e) => e.startsWith('edit:'))) return { tool: { id: 'e1', name: 'edit', args: { path: 'calc.js', oldText: 'a - b', newText: 'a + b' } } };
-        return { tool: { id: 't1', name: 'shell', args: { command: 'node test.js' } } };
+        return { tool: { id: 't1', name: 'shell', args: { command: 'node --test test.js' } } };
       }
-      return { done: true, content: 'calc.js add fixed; node test.js now passes (was failing before the fix).' };
+      return { done: true, content: 'calc.js add fixed; node --test test.js now passes (was failing before the fix).' };
     });
     try {
       const { loop } = makeLoop(workspaceRoot, model.baseUrl);
@@ -212,7 +212,7 @@ describe('J2 (FIXTURE MODEL): bug fix with a real failing-then-passing test', ()
           // 测试仍失败 → 根据失败继续修复。
           return { tool: { id: 'e2', name: 'edit', args: { path: 'calc.js', oldText: 'a - b - 0', newText: 'a + b' } } };
         }
-        return { tool: { id: 't1', name: 'shell', args: { command: 'node test.js' } } };
+        return { tool: { id: 't1', name: 'shell', args: { command: 'node --test test.js' } } };
       }
       return { done: true, content: 'Second fix landed after the first attempt still failed the real test.' };
     });
@@ -261,7 +261,7 @@ describe('J3 (FIXTURE MODEL): cross-file feature with real project script', () =
         return { tool: { id: 'w2', name: 'write', args: { path: 'testSlug.js', content: "const { slugify, capitalize } = require('./stringUtils.js');\nconst slug = require('./slug.js');\nif (slugify('Hello World') !== 'hello-world') { console.error('SLUG FAIL'); process.exit(1); }\nif (slug.kebab('A B') !== 'a-b') { console.error('SLUG FAIL'); process.exit(1); }\nif (capitalize('x') !== 'X') { console.error('SLUG FAIL'); process.exit(1); }\nconsole.log('SLUG PASS');\n" } } };
       }
       if (!scriptRan) {
-        return { tool: { id: 's1', name: 'shell', args: { command: 'node run-checks.js' } } };
+        return { tool: { id: 's1', name: 'shell', args: { command: 'node --test run-checks.js' } } };
       }
       return { done: true, content: 'slugify implemented across stringUtils.js + slug.js with testSlug.js; project script run-checks.js passes.' };
     });

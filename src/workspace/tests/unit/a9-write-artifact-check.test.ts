@@ -76,22 +76,59 @@ it('keeps the published edit and undo evidence but rejects a tampered baseline',
   expect(fs.readFileSync(file, 'utf8')).toBe('tampered');
 });
 
-it.each(['leaf', 'parent', 'root', 'symlink'])('refuses same bytes after %s replacement', async location => {
+// NTFS can deny an ancestor rename while the publication descriptor is open.
+function denyDirectoryRename(directory: string, rename = fs.renameSync) {
+  return jest.spyOn(require('fs') as typeof fs, 'renameSync').mockImplementation((from, to) => {
+    if (from === directory) throw Object.assign(new Error('open descendant'), { code: 'EPERM' });
+    rename(from, to);
+  });
+}
+
+// Return the directory holding the original publication. If an open child
+// blocks the move, expose a different real directory's identity at this path.
+// Keep the published file and its descriptor intact so only the anchor can
+// reveal drift. Move just the temporary leaf to make room for a real decoy.
+function displaceDirectory(directory: string, moved: string, temporary?: string): string {
+  try {
+    fs.renameSync(directory, moved);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+    fs.mkdirSync(moved);
+    if (temporary) fs.renameSync(temporary, path.join(moved, path.basename(temporary)));
+    const stat = fs.statSync;
+    jest.spyOn(require('fs') as typeof fs, 'statSync').mockImplementation((target, options) =>
+      stat(target === directory ? moved : target, options));
+    return directory;
+  }
+  fs.mkdirSync(directory);
+  return moved;
+}
+
+it.each(['leaf', 'parent', 'root', 'symlink', 'locked parent', 'locked root'])('refuses same bytes after %s replacement', async location => {
   const moved = path.join(root, 'moved');
-  const target = location === 'parent' ? path.dirname(file) : location === 'root' ? work : file;
+  const target = location.endsWith('parent') ? path.dirname(file) : location.endsWith('root') ? work : file;
+  const denied = location.startsWith('locked') && denyDirectoryRename(target);
+  let original = moved;
   const post = afterPost(() => {
-    fs.renameSync(target, moved);
+    if (target === file) fs.renameSync(target, moved);
+    else original = displaceDirectory(target, moved);
+    if (original === target) return;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     if (location === 'symlink') fs.symlinkSync(moved, file);
     else fs.writeFileSync(file, 'same');
   });
   const result = await service.write(name, 'same', { turnId });
+  if (denied) expect(denied).toHaveBeenCalledWith(target, moved);
   expect(post).toHaveBeenCalledTimes(1);
   expect(result).toMatchObject({ created: true, artifactCheck: { identityVerified: false, matched: false,
     mismatchReason: 'identity_unverified', expectedSha256: sha('same') } });
   // Cold recovery requires the original absolute paths and refuses redirected entries.
-  fs.renameSync(target, path.join(root, 'replacement'));
-  fs.renameSync(moved, target);
+  jest.restoreAllMocks();
+  if (original !== target) {
+    fs.renameSync(target, path.join(root, 'replacement'));
+    fs.renameSync(moved, target);
+  }
+  expect(fs.readFileSync(file, 'utf8')).toBe('same');
   const manager = new A9WorkspaceService(work).getCheckpointManager();
   expect(manager.loadCheckpoint(turnId)?.changes[name].newHash).toBe(sha('same'));
 });
@@ -148,24 +185,28 @@ it('does not claim a match when read-back stops early', async () => {
   expect(fs.readFileSync(file, 'utf8')).toBe('data');
 });
 
-it('reports a linked Office copy after parent drift and never unlinks a replacement temporary', async () => {
+it.each(['native', 'locked'])('reports a linked Office copy after %s parent drift and never unlinks a replacement temporary', async mode => {
   const link = fs.linkSync;
   const destination = path.join(work, '目录', 'report.xlsx');
   const moved = path.join(root, 'moved');
+  const denied = mode === 'locked' && denyDirectoryRename(path.dirname(destination));
+  const warning = jest.spyOn(process, 'emitWarning').mockImplementation(() => {});
+  let original = '';
   let decoy = '';
   jest.spyOn(require('fs'), 'linkSync').mockImplementation((from: any, to: any) => {
     link(from, to);
     if (to !== destination) return;
-    fs.renameSync(path.dirname(destination), moved);
-    fs.mkdirSync(path.dirname(destination));
+    original = displaceDirectory(path.dirname(destination), moved, from);
     decoy = from;
     fs.writeFileSync(decoy, 'other');
   });
   const result = await service.writeDocumentCopy('目录/report.xlsx', Buffer.from('published'), { turnId });
+  if (denied) expect(denied).toHaveBeenCalledWith(path.dirname(destination), moved);
   expect(result).toMatchObject({ created: true, artifactCheck: {
     matched: false, identityVerified: false, mismatchReason: 'identity_unverified',
   } });
-  expect(fs.readFileSync(path.join(moved, 'report.xlsx'), 'utf8')).toBe('published');
+  expect(warning).toHaveBeenCalledWith(expect.any(String), { code: 'A9_OFFICE_TEMP_CLEANUP_FAILED' });
+  expect(fs.readFileSync(path.join(original, 'report.xlsx'), 'utf8')).toBe('published');
   expect(fs.readFileSync(decoy, 'utf8')).toBe('other');
 });
 
@@ -294,12 +335,15 @@ describe.each(['create', 'edit'])('%s publication confirmation', action => {
     const manifest = path.join(service.getCheckpointManager().getRecoveryRoot(), 'checkpoints', turnId + '.json');
     const { renameSync, writeSync } = fs;
     const held = path.join(root, 'held');
+    // Node 16 writeFileSync re-enters the manifest writeSync spy with raw file bytes.
+    const competing = path.join(root, 'competing');
+    fs.writeFileSync(competing, 'issued', 'utf8');
     let replacements = 0;
     let unlockRenames = 0;
     const replace = () => {
       replacements += 1;
       renameSync(file, held);
-      fs.writeFileSync(file, 'issued', 'utf8');
+      renameSync(competing, file);
     };
     afterPost(() => {
       jest.spyOn(mutable, 'renameSync').mockImplementation((from, to) => {
@@ -453,20 +497,21 @@ const gitAvailable = spawnSync('git', ['--version'], { stdio: 'ignore' }).status
 });
 
 describe.each(['text', 'office'])('%s temporary ownership', kind => {
-  it.each(['before pin', 'after pin', 'different inode'])('never unlinks an unrelated temporary %s', async phase => {
+  it.each(['before pin', 'after pin', 'different inode', 'locked before pin', 'locked after pin'])('never unlinks an unrelated temporary %s', async phase => {
     const mutable: typeof fs = require('fs');
     const { openSync, closeSync, writeFileSync, renameSync, linkSync } = fs;
     const directory = path.dirname(file);
     const warning = jest.spyOn(process, 'emitWarning').mockImplementation(() => {});
     let temporary = '', writer = -1, injections = 0;
     const swap = () => {
-      injections++;
+      writer = -1;
       if (phase === 'different inode') renameSync(temporary, path.join(root, 'held'));
       else {
-        renameSync(directory, path.join(root, 'held'));
-        fs.mkdirSync(directory);
+        if (phase.startsWith('locked')) denyDirectoryRename(directory, renameSync);
+        displaceDirectory(directory, path.join(root, 'held'), temporary);
       }
       writeFileSync(temporary, 'unrelated replacement');
+      injections++;
     };
     jest.spyOn(mutable, 'openSync').mockImplementation((target, flags, mode) => {
       const fd = openSync(target, flags, mode);
@@ -477,7 +522,7 @@ describe.each(['text', 'office'])('%s temporary ownership', kind => {
       }
       return fd;
     });
-    if (phase === 'after pin') {
+    if (phase.endsWith('after pin')) {
       // Fail publication after the read handle is pinned but before rename/link succeeds.
       const publish = kind === 'office' ? linkSync : renameSync;
       jest.spyOn(mutable, kind === 'office' ? 'linkSync' : 'renameSync').mockImplementation((from, to) => {
@@ -503,7 +548,7 @@ describe.each(['text', 'office'])('%s temporary ownership', kind => {
     await expect(result).rejects.toThrow();
     expect(injections).toBe(1);
     expect(warning).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
-      code: kind === 'office' && phase === 'after pin' ? 'A9_OFFICE_TEMP_CLEANUP_FAILED' : 'A9_ATOMIC_TEMP_CLEANUP_FAILED',
+      code: kind === 'office' && phase.endsWith('after pin') ? 'A9_OFFICE_TEMP_CLEANUP_FAILED' : 'A9_ATOMIC_TEMP_CLEANUP_FAILED',
     }));
     expect(fs.readFileSync(temporary, 'utf8')).toBe('unrelated replacement');
     expect(fs.existsSync(file)).toBe(false);

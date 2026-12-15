@@ -172,15 +172,18 @@ export async function readWorkspaceImage(
   if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) fail('A9_IMAGE_OUTSIDE_WORKSPACE');
   const linkStat = await fs.promises.lstat(requested);
   if (linkStat.isSymbolicLink()) fail('A9_IMAGE_NOT_REGULAR_FILE');
-  const stat = await fs.promises.lstat(absolute);
+  // NTFS file IDs can differ only in bits lost by Number conversion (ADR-0383).
+  const stat = await fs.promises.lstat(absolute, { bigint: true });
   if (!stat.isFile()) fail('A9_IMAGE_NOT_FILE');
   if (stat.size > MAX_IMAGE_BYTES) fail('A9_IMAGE_BYTE_LIMIT');
+  const assertUnchanged = (current: fs.BigIntStats) => {
+    if (!current.isFile() || current.dev !== stat.dev || current.ino !== stat.ino ||
+        current.size !== stat.size || current.mtimeNs !== stat.mtimeNs) fail('A9_IMAGE_CHANGED');
+  };
   const handle = await fs.promises.open(absolute, 'r');
   try {
-    const opened = await handle.stat();
-    if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino ||
-        opened.size !== stat.size || opened.mtimeMs !== stat.mtimeMs) fail('A9_IMAGE_CHANGED');
-    const buffer = Buffer.alloc(stat.size);
+    assertUnchanged(await handle.stat({ bigint: true }));
+    const buffer = Buffer.alloc(Number(stat.size));
     let offset = 0;
     while (offset < buffer.length) {
       cancelled();
@@ -188,13 +191,8 @@ export async function readWorkspaceImage(
       if (!read.bytesRead) fail('A9_IMAGE_CHANGED');
       offset += read.bytesRead;
     }
-    const after = await handle.stat();
-    if (!after.isFile() || after.dev !== opened.dev || after.ino !== opened.ino ||
-        after.size !== opened.size || after.mtimeMs !== opened.mtimeMs) fail('A9_IMAGE_CHANGED');
-    const finalPathStat = await fs.promises.lstat(absolute);
-    if (!finalPathStat.isFile() || finalPathStat.dev !== opened.dev ||
-        finalPathStat.ino !== opened.ino || finalPathStat.size !== opened.size ||
-        finalPathStat.mtimeMs !== opened.mtimeMs) fail('A9_IMAGE_CHANGED');
+    assertUnchanged(await handle.stat({ bigint: true }));
+    assertUnchanged(await fs.promises.lstat(absolute, { bigint: true }));
     const finalRealPath = await fs.promises.realpath(absolute);
     if (finalRealPath !== absolute) fail('A9_IMAGE_CHANGED');
     cancelled();

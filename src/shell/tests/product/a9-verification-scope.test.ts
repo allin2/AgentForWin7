@@ -9,6 +9,16 @@ const { createOfficeService } = require('../../product/a9-office-service');
 
 describe('PR 20 real command and publication evidence', () => {
   let root: string, office: ReturnType<typeof createOfficeService>;
+  // Electron runs Jest directly, without npm's PATH for child test commands.
+  const originalPath = process.env.PATH;
+  beforeAll(() => {
+    process.env.PATH = [path.resolve(__dirname, '../../node_modules/.bin'), originalPath].filter(Boolean).join(path.delimiter);
+  });
+  afterAll(() => {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+  });
+
   beforeEach(() => {
     root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'a9-verification-')));
   });

@@ -162,6 +162,7 @@ describe('A9-42 workspace image file identity', () => {
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -206,7 +207,6 @@ describe('A9-42 workspace image file identity', () => {
     await expect(readWorkspaceImage(root, 'large.png', { signal: controller.signal }))
       .rejects.toMatchObject(expectCode('A9_IMAGE_CANCELLED'));
     expect(open).not.toHaveBeenCalled();
-    open.mockRestore();
   });
 
   it('rejects append or hash changes during a read and closes the handle', async () => {
@@ -215,7 +215,7 @@ describe('A9-42 workspace image file identity', () => {
     fs.writeFileSync(target, bytes);
     const actualOpen = fs.promises.open.bind(fs.promises);
     let closed = false;
-    jest.spyOn(fs.promises, 'open').mockImplementation(async (...args: any[]) => {
+    const spy = jest.spyOn(fs.promises, 'open').mockImplementation(async (...args: any[]) => {
       const handle = await (actualOpen as any)(...args);
       const read = handle.read.bind(handle);
       const close = handle.close.bind(handle);
@@ -231,9 +231,10 @@ describe('A9-42 workspace image file identity', () => {
       handle.close = async () => { closed = true; await close(); };
       return handle;
     });
-    await expect(readWorkspaceImage(root, 'changing.png')).rejects.toMatchObject(expectCode('A9_IMAGE_CHANGED'));
-    expect(closed).toBe(true);
-    jest.restoreAllMocks();
+    try {
+      await expect(readWorkspaceImage(root, 'changing.png')).rejects.toMatchObject(expectCode('A9_IMAGE_CHANGED'));
+      expect(closed).toBe(true);
+    } finally { spy.mockRestore(); }
 
     fs.writeFileSync(target, bytes);
     await expect(readWorkspaceImage(root, 'changing.png', {
@@ -241,38 +242,71 @@ describe('A9-42 workspace image file identity', () => {
     })).rejects.toMatchObject(expectCode('A9_IMAGE_CHANGED'));
   });
 
-  it('rejects path replacement and truncation during a read', async () => {
+  it.each(['dev', 'ino'] as const)('detects a replacement when NTFS %s values round to the same Number', async field => {
+    fs.writeFileSync(path.join(root, 'changing.png'), png(1, 1));
+    const first = 2n ** 53n;
+    expect(Number(first)).toBe(Number(first + 1n));
+    const { open, lstat } = fs.promises;
+    let readDone = false;
+    let finalLookups = 0;
+    const identify = (stat: fs.Stats | fs.BigIntStats, id: bigint) => {
+      stat[field] = typeof stat[field] === 'bigint' ? id : Number(id);
+      return stat;
+    };
+    // The open descriptor keeps its ID. Only the path changes after the read.
+    jest.spyOn(fs.promises, 'lstat').mockImplementation(async (file, options) => {
+      const stat = await lstat(file, options);
+      if (readDone) finalLookups++;
+      return identify(stat, readDone ? first + 1n : first);
+    });
+    jest.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      const stat = handle.stat.bind(handle);
+      const read = handle.read.bind(handle);
+      handle.stat = (async (options?: fs.StatOptions) => identify(await stat(options), first)) as typeof handle.stat;
+      handle.read = (async (...params: any[]) => {
+        const result = await Reflect.apply(read, handle, params);
+        readDone = true;
+        return result;
+      }) as typeof handle.read;
+      return handle;
+    });
+    await expect(readWorkspaceImage(root, 'changing.png')).rejects.toMatchObject(expectCode('A9_IMAGE_CHANGED'));
+    expect(finalLookups).toBe(1);
+  });
+
+  it.each(['replace', 'truncate'])('rejects %s during a read and closes the handle', async mode => {
     const target = path.join(root, 'changing.png');
     const bytes = png(640, 480);
     const actualOpen = fs.promises.open.bind(fs.promises);
-    for (const mode of ['replace', 'truncate'] as const) {
-      fs.writeFileSync(target, bytes);
-      let closed = false;
-      jest.spyOn(fs.promises, 'open').mockImplementation(async (...args: any[]) => {
-        const handle = await (actualOpen as any)(...args);
-        const read = handle.read.bind(handle);
-        const close = handle.close.bind(handle);
-        let changed = false;
-        handle.read = (async (...readArgs: any[]) => {
-          const result = await read(...readArgs);
-          if (!changed) {
-            changed = true;
-            if (mode === 'replace') {
-              fs.renameSync(target, path.join(root, 'original.png'));
-              fs.writeFileSync(target, bytes);
-            } else {
-              fs.truncateSync(target, 1);
-            }
+    fs.writeFileSync(target, bytes);
+    let closed = false;
+    let changed = false;
+    const spy = jest.spyOn(fs.promises, 'open').mockImplementation(async (...args: any[]) => {
+      const handle = await (actualOpen as any)(...args);
+      const read = handle.read.bind(handle);
+      const close = handle.close.bind(handle);
+      handle.read = (async (...readArgs: any[]) => {
+        const result = await read(...readArgs);
+        if (!changed) {
+          if (mode === 'replace') {
+            fs.renameSync(target, path.join(root, 'original.png'));
+            fs.writeFileSync(target, bytes);
+          } else {
+            fs.truncateSync(target, 1);
           }
-          return result;
-        }) as any;
-        handle.close = async () => { closed = true; await close(); };
-        return handle;
-      });
+          changed = true;
+        }
+        return result;
+      }) as any;
+      handle.close = async () => { await close(); closed = true; };
+      return handle;
+    });
+    try {
       await expect(readWorkspaceImage(root, 'changing.png')).rejects.toMatchObject(expectCode('A9_IMAGE_CHANGED'));
+      expect(changed).toBe(true);
       expect(closed).toBe(true);
-      jest.restoreAllMocks();
-    }
+    } finally { spy.mockRestore(); }
   });
 
   it('accepts a real JPEG through the same file and hash path', async () => {

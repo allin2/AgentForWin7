@@ -49,7 +49,7 @@ function startFixture(): Promise<FixtureServer> {
           sse(res, { choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_edit', function: { name: 'edit', arguments: JSON.stringify({ path: 'calc.ts', oldText: 'return a - b;', newText: 'return a + b;' }) } }] }, finish_reason: 'tool_calls' }] });
         } else if (toolNames.includes('edit') && !toolNames.includes('shell')) {
           // 第 3 轮：运行验证命令。
-          sse(res, { choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_shell', function: { name: 'shell', arguments: JSON.stringify({ command: 'node verify.js' }) } }] }, finish_reason: 'tool_calls' }] });
+          sse(res, { choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_shell', function: { name: 'shell', arguments: JSON.stringify({ command: 'node --test verify.js' }) } }] }, finish_reason: 'tool_calls' }] });
         } else {
           // 第 4 轮：最终回答。
           sse(res, { choices: [{ delta: { content: 'Bug fixed: calc.ts now returns a + b; verification command passed.' }, finish_reason: 'stop' }] });
@@ -115,6 +115,7 @@ describe('A9-04 composition: real loop + real provider + local fixture + real wo
     const result = await loop.runTurn('Fix the bug in calc.ts and verify it');
 
     expect(result.outcome).toBe(TurnOutcome.COMPLETED);
+    expect(result.verificationEvidence).toEqual({ command: 'node --test verify.js', exitCode: 0 });
     expect(result.finalMessage).toContain('Bug fixed');
     expect(result.toolCallsExecuted).toBe(3);
 
