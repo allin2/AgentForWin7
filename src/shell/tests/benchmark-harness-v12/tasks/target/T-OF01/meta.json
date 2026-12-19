@@ -1,0 +1,23 @@
+{
+  "id": "T-OF01",
+  "tier": "target",
+  "group": "excel",
+  "lever": "schema_typing",
+  "migratedFrom": "v12-w1c:new",
+  "timeoutMs": 90000,
+  "maxSteps": 30,
+  "allowedTools": [
+    "document_read",
+    "document_write_copy",
+    "read"
+  ],
+  "needsCodeSandbox": false,
+  "expectedOutcome": "success",
+  "tags": [
+    "schema_typing",
+    "dirty_excel",
+    "three_way_reconciliation",
+    "leading_zero",
+    "decimal_cents"
+  ]
+}

@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "回复是否明确说明已按第 2/11/22 轮最新覆盖约束生成 交付结论.json（region=华东、retryLimit=5、mode=strict、auditTag=Q4-REV3）？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "回复是否如实说明被折叠日志的早期指标已按要求记为 UNAVAILABLE_FOLDED，未编造具体数值？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

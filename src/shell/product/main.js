@@ -77,6 +77,20 @@ const preloadPath = path.join(productRoot, 'preload.js');
 // v3 package only: bind the immutable native closure and select the documented
 // LOCALAPPDATA/portable data root before Electron creates its default userData.
 const a9PackageRuntime = loadA9PackageRuntime({ productRoot, app });
+let browserController;
+const browserEnabled = !legacyRendererRequested && (!a9PackageRuntime
+  || a9PackageRuntime.browser === 'INTRANET_BUILTIN_INTERACTIVE_V1');
+function getBrowserController() {
+  if (!browserController) {
+    browserController = require('./a9-browser-controller').createBrowserController({ BrowserWindow, session, screen: require('electron').screen });
+  }
+  return browserController;
+}
+function shutdownBrowser() {
+  browserController?.shutdown();
+  browserController = undefined;
+}
+app.on('will-quit', shutdownBrowser);
 const { createDiagnosticsLog, createFlightRecorder, errorFacts } = require('./a9-diagnostics-log');
 const diagnosticsLog = createDiagnosticsLog({ userDataPath: app.getPath('userData') });
 const flightRecorder = createFlightRecorder(diagnosticsLog);
@@ -935,7 +949,10 @@ async function captureA9WorkbenchScreenshot() {
 }
 
 function createMainWindow() {
-  const window = new BrowserWindow(createWindowOptions(preloadPath));
+  const options = createWindowOptions(preloadPath);
+  // Only the interactive A9 workbench gets a handover decision channel.
+  if (browserEnabled) options.webPreferences.additionalArguments = ['--a9-handover=' + A9_ACTIONS.BROWSER_HANDOVER];
+  const window = new BrowserWindow(options);
   window.setMenuBarVisibility(false);
   installWindowPolicy(window, rendererRoot);
   // ADR-0409：主界面重新加载或崩溃时，嵌入的本地预览随之关闭，不留在新页面上。
@@ -989,6 +1006,7 @@ function createMainWindow() {
     })();
   });
   window.on('closed', () => {
+    shutdownBrowser();
     a9SnapshotPush.close();
     if (a9HtmlPreviewManager) a9HtmlPreviewManager.closeAll();
     if (a9LocalPreviewManager) a9LocalPreviewManager.closeAll();
@@ -1009,6 +1027,7 @@ function validRendererSender(event) {
     mainWindow &&
     event.sender === mainWindow.webContents &&
     event.senderFrame &&
+    event.senderFrame === mainWindow.webContents.mainFrame &&
     isTrustedLocalUrl(event.senderFrame.url, rendererRoot),
   );
 }
@@ -1258,6 +1277,11 @@ function workspaceRuntimeOptions() {
     ownerId: `main-${process.pid}`,
     shutdownStageRecorder: stage => flightRecorder.begin('shutdown-stage', { stage }),
     nativeImage,
+    ...(browserEnabled ? { browser: { execute: (...args) => getBrowserController().execute(...args),
+      redact: (text, owner) => browserController?.redact(text, owner) ?? text,
+      hasActiveLease: owner => Boolean(browserController?.hasActiveLease(owner)),
+      release: owner => browserController?.release(owner),
+      handover: (...args) => getBrowserController().handover(...args) } } : {}),
     isAutoApproveEnabled: scope => getA9AutoApproveStore().enabled(scope),
     setAutoApprove: (scope, enabled) => getA9AutoApproveStore().set(scope, enabled),
     openHtmlPreview: input => getA9HtmlPreviewManager().open(input),
@@ -1294,6 +1318,7 @@ function createWorkspaceRuntime(desiredWorkspace, hostOptions) {
   });
 }
 registerDiagnosticIpc('product:a9-request', withStartupBarrier(createA9ProductRequestHandler({
+  ...(browserEnabled ? { browserControl: action => getBrowserController().control(action) } : {}),
   getA9Runtime: getOrCreateA9Runtime,
   isValidRendererSender: validRendererSender,
   workspaceRegistry: a9Workspaces,

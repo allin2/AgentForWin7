@@ -102,7 +102,7 @@ function findMatches(content: string, anchor: string): number[] {
   return matches;
 }
 
-function lineAt(content: string, offset: number): number {
+export function lineAt(content: string, offset: number): number {
   let line = 1;
   for (let index = 0; index < offset; index += 1) {
     const code = content.charCodeAt(index);
@@ -111,16 +111,24 @@ function lineAt(content: string, offset: number): number {
   return line;
 }
 
-function closestSnippet(content: string, anchor: string): { line: number; text: string } | undefined {
+const MAX_CLOSEST_CONTENT_CHARS = 256 * 1024;
+const MAX_CLOSEST_LINES = 4000;
+const MAX_CLOSEST_ANCHOR_CHARS = 4000;
+const MAX_CLOSEST_WINDOW_CHARS = 8000;
+
+export function closestSnippet(content: string, anchor: string): { line: number; text: string } | undefined {
+  if (content.length > MAX_CLOSEST_CONTENT_CHARS || anchor.length > MAX_CLOSEST_ANCHOR_CHARS) return undefined;
   const contentLines = content.split(/\r\n|\n|\r/);
-  if (contentLines.length === 0) return undefined;
+  if (contentLines.length === 0 || contentLines.length > MAX_CLOSEST_LINES) return undefined;
   const anchorLineCount = Math.max(1, anchor.split(/\r\n|\n|\r/).length);
   let best = { line: 1, text: '', score: -1 };
   for (let index = 0; index < contentLines.length; index += 1) {
     const text = contentLines.slice(index, index + anchorLineCount).join('\n');
+    if (text.length > MAX_CLOSEST_WINDOW_CHARS) continue;
     const score = diceSimilarity(anchor, text);
     if (score > best.score) best = { line: index + 1, text, score };
   }
+  if (best.score < 0) return undefined;
   const bounded = best.text.length > 400 ? best.text.slice(0, 400) + '…' : best.text;
   return { line: best.line, text: bounded };
 }

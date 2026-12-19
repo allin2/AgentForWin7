@@ -131,11 +131,16 @@ export function inspectV26Pe(bytes, profile) {
   check(imports.rva > 0 && imports.size >= 40 && imports.size <= 65536, 'PE_IMPORT_DIRECTORY_INVALID');
   const dlls = [];
   const apis = [];
+  const importsByDll = new Map();
   let terminated = false;
   for (let index = 0; index * 20 + 20 <= imports.size; index += 1) {
     const descriptor = rvaOffset(imports.rva + index * 20, 20);
     if (bytes.subarray(descriptor, descriptor + 20).every((byte) => byte === 0)) { terminated = true; break; }
-    dlls.push(cstring(u32(descriptor + 12)).toUpperCase());
+    const dll = cstring(u32(descriptor + 12));
+    dlls.push(dll.toUpperCase());
+    const dllKey = dll.toLowerCase();
+    const dllApis = importsByDll.get(dllKey) ?? [];
+    importsByDll.set(dllKey, dllApis);
     const thunk = u32(descriptor) || u32(descriptor + 16);
     let thunkTerminated = false;
     for (let entry = 0; entry < 65536; entry += 1) {
@@ -143,7 +148,9 @@ export function inspectV26Pe(bytes, profile) {
       const name = u32(offset);
       check(u32(offset + 4) === 0, 'PE_ORDINAL_OR_INVALID_IMPORT');
       if (name === 0) { thunkTerminated = true; break; }
-      apis.push(cstring(name + 2));
+      const api = cstring(name + 2);
+      apis.push(api);
+      dllApis.push(api);
     }
     check(thunkTerminated, 'PE_IMPORT_THUNKS_UNTERMINATED');
   }
@@ -181,7 +188,7 @@ export function inspectV26Pe(bytes, profile) {
     check(/requestedExecutionLevel\s+level="asInvoker"\s+uiAccess="false"/.test(xml)
       && xml.includes('35138b9a-5d96-4fbd-8e2d-a2440225f93a'), 'PE_MANIFEST_CONTRACT_INVALID');
   }
-  return { dlls, apis };
+  return { dlls, apis, importsByDll };
 }
 
 export function verifyV26ReturnEvidence(read, helperBytes, buildResult, profile) {

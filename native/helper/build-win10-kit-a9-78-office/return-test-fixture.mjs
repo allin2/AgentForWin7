@@ -277,14 +277,43 @@ function officeEvidence(evidence, { caseNames, fixtureRoot, runId, revision, sou
   }
 }
 
-export function syntheticOfficeReturn(kit, directory, label, buildNumber, mutate = () => {}) {
+function syntheticHelperPe(apis, additionalApisInAdvapi32) {
+  if (!Array.isArray(apis) || apis.length === 0) throw new Error('SURROGATE_APIS_REQUIRED');
+  const bytes = syntheticV25Pe({ api: apis[0] });
+  let thunk = 0x288;
+  if (additionalApisInAdvapi32) {
+    // Leave the first KERNEL32 thunk followed by its zero terminator.
+    thunk += 8;
+    const descriptor = 0x214;
+    bytes.writeUInt32LE(60, 0x98 + 124);
+    bytes.writeUInt32LE(0xe00 + thunk, descriptor);
+    bytes.writeUInt32LE(0x1120, descriptor + 12);
+    bytes.writeUInt32LE(0xe00 + thunk, descriptor + 16);
+    bytes.write('ADVAPI32.dll', 0x320, 'ascii');
+  }
+  // Names occupy unused .rdata between the first import name and the resource tree.
+  let name = Math.ceil((0x342 + Buffer.byteLength(apis[0], 'ascii') + 1) / 8) * 8;
+  for (const api of apis.slice(1)) {
+    const nameRva = 0xe00 + name;
+    bytes.writeUInt32LE(nameRva, thunk);
+    bytes.write(api, name + 2, 'ascii');
+    thunk += 8;
+    name += Math.ceil((api.length + 3 + 7) / 8) * 8;
+  }
+  if (thunk > 0x300 || name > 0x400) throw new Error('SURROGATE_PE_IMPORT_OVERFLOW');
+  return bytes;
+}
+
+export function syntheticOfficeReturn(kit, directory, label, buildNumber, mutate = () => {}, options = {}) {
   const runId = buildNumber === 1 ? 'ce58262a-ebbb-4cb3-b0a1-c417f8f9fa5a' : '88caea75-4857-407e-ba18-9357eee7160c';
   const fixtureRoot = 'C:\\Users\\Long Build User\\AppData\\Local\\Temp\\a9-78-d017-' + runId.slice(0, 12);
   const readKit = (name) => getZipEntry(kit, name);
   const kitLock = JSON.parse(readKit('input-lock.json'));
   const profile = JSON.parse(readKit('build-profile.json'));
   const identity = { run_id: runId, source_commit: kitLock.source_commit, status: 'PASS' };
-  const helper = syntheticV25Pe();
+  const requiredApis = profile.office_contract.perf_contract?.required_kernel32_apis ?? [];
+  const importedApis = options.importedApis ?? ['GetLastError', ...requiredApis];
+  const helper = syntheticHelperPe(importedApis, options.additionalApisInAdvapi32);
   const manifest = readKit('helper.exe.manifest');
   // RT_MANIFEST #1 starts at these offsets in the shared structural PE fixture.
   helper.writeUInt32LE(manifest.length, 0x44c);
@@ -311,11 +340,19 @@ export function syntheticOfficeReturn(kit, directory, label, buildNumber, mutate
   evidence.set('pe-helper-manifest.xml', manifest);
   evidence.set('pe-helper-headers.txt', '8664 machine (x64)\r\n20B magic # (PE32+)\r\n' +
     '6.01 operating system version\r\n6.01 subsystem version\r\n3 subsystem (Windows CUI)\r\n');
-  evidence.set('pe-helper-imports.txt', '    KERNEL32.dll\r\n                42 GetLastError\r\n');
+  const importedDlls = ['KERNEL32.DLL'];
+  const extraDllSection = options.additionalApisInAdvapi32 ? '    ADVAPI32.dll\r\n' : '';
+  if (extraDllSection) {
+    importedDlls.push('ADVAPI32.DLL');
+    evidence.set('pe-helper-dependents.txt', '    KERNEL32.dll\r\n' + extraDllSection);
+  }
+  // The text keeps every API under KERNEL32 even in the DLL mismatch fixture.
+  evidence.set('pe-helper-imports.txt', '    KERNEL32.dll\r\n' + importedApis.map((api, index) =>
+    '                ' + (0x42 + index).toString(16).toUpperCase().padStart(2, '0') + ' ' + api + '\r\n').join('') + extraDllSection);
   evidence.set('pe-api-crt-analysis.json', asJson({
     schema_version: 1, status: 'PASS', dumpbin: toolchain.files[1].path, files: [{
       path: 'helper.exe', sha256: helperSha, status: 'PASS', x64: true, win7_console: true, as_invoker: true,
-      imported_dlls: ['KERNEL32.DLL'], forbidden_imports: [], dynamic_crt_dependencies: [], unexpected_dlls: [],
+      imported_dlls: importedDlls, forbidden_imports: [], dynamic_crt_dependencies: [], unexpected_dlls: [],
     }],
   }));
   evidence.set('version-stdout.txt', profile.office_contract.helper_version + '\r\n');

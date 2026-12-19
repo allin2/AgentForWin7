@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { verifyStreamingEvidence, verifyV26ManagedEvidence } from '../../../scripts/release/a9-v26-return-evidence.mjs';
+import { inspectV26Pe, verifyStreamingEvidence, verifyV26ManagedEvidence } from '../../../scripts/release/a9-v26-return-evidence.mjs';
 import { readZipEntries, readZipEntry } from '../../../scripts/release/zip-utils.mjs';
 import { hash, officeLock, verifyKit } from './prepare-kit.mjs';
 import { verifyPdfKit } from './prepare-pdf-kit.mjs';
@@ -280,7 +280,55 @@ function checkOffice(read, build, helperSha, lockBytes, contract) {
   return { fixtureRoot, manifestSha };
 }
 
+function checkPerfContract(profile) {
+  const contract = profile.office_contract.perf_contract;
+  if (profile.revision !== 'a9-78-office-pdf-r3') {
+    requireThat(contract === undefined, 'PERF_CONTRACT');
+    return null;
+  }
+  requireThat(profile.office_contract.helper_version ===
+    'win7-agent-helper 1.4.5-d013-v27-office-pdf win7-x64 profiles=v1-low-risk,v2-current-user,v3-streaming,v3-managed-release,v3-package-office,v3-package-office-pdf' &&
+    profile.source_contract?.concurrency === '64k-blocking-reader-threads+256k-bounded-backpressure+single-file-sha256' &&
+    exactKeys(contract, ['schema_version', 'revision', 'helper_version', 'reader_threads', 'pipe_buffer_bytes',
+      'writer_queue_bytes', 'backpressure_wait_ms', 'single_file_sha256', 'required_kernel32_apis']) &&
+    contract.schema_version === 1 && contract.revision === 'v27' &&
+    contract.helper_version === profile.office_contract.helper_version &&
+    contract.reader_threads === true && contract.pipe_buffer_bytes === 65536 &&
+    contract.writer_queue_bytes === 262144 && contract.backpressure_wait_ms === 5000 &&
+    contract.single_file_sha256 === true &&
+    equal(contract.required_kernel32_apis, ['InitializeConditionVariable', 'SleepConditionVariableCS', 'WakeAllConditionVariable']),
+  'PERF_CONTRACT');
+  return contract;
+}
+
+function dumpbinKernel32Apis(raw) {
+  const sections = new Map();
+  let current = null;
+  for (const line of raw.replace(/\r\n?/g, '\n').split('\n')) {
+    const dll = /^\s*([A-Z0-9_.-]+\.DLL)\s*$/i.exec(line);
+    if (dll) {
+      current = dll[1].toUpperCase();
+      if (!sections.has(current)) sections.set(current, new Set());
+      continue;
+    }
+    if (/^\s*Summary\s*$/i.test(line)) { current = null; continue; }
+    if (current === null) continue;
+    const api = /^\s+[0-9A-Fa-f]+\s+([A-Za-z_][A-Za-z0-9_?@$]*)\s*$/.exec(line);
+    if (api) sections.get(current).add(api[1]);
+  }
+  return sections;
+}
+
+function checkPerfKernel32Apis(read, helper, profile, contract) {
+  if (contract === null) return;
+  const actual = inspectV26Pe(helper, profile).importsByDll.get('kernel32.dll');
+  const listed = dumpbinKernel32Apis(text(read('evidence/pe-helper-imports.txt'))).get('KERNEL32.DLL');
+  requireThat(Array.isArray(contract.required_kernel32_apis) && contract.required_kernel32_apis.length > 0 &&
+    contract.required_kernel32_apis.every((api) => actual?.includes(api) && listed?.has(api)), 'PERF_KERNEL32_API');
+}
+
 function checkBuild(archive, kit, profile) {
+  const perfContract = checkPerfContract(profile);
   const { files, rawHash, read } = archive;
   const description = parse(read('RETURN_PACKAGE_MANIFEST.json'));
   const build = parse(read('evidence/build-result.json'));
@@ -326,6 +374,7 @@ function checkBuild(archive, kit, profile) {
   'ORDINARY_USER_ENVIRONMENT');
   const toolchain = checkToolchain(read, environment, build, profile);
   checkBuildCapture(read, binding, build, helperSha, profile.office_contract.helper_version);
+  checkPerfKernel32Apis(read, helper, profile, perfContract);
   checkPe(read, helper, helperSha, profile, toolchain.dumpbin, kit.read('helper.exe.manifest'));
   verifyStreamingEvidence(read);
   verifyV26ManagedEvidence(read);

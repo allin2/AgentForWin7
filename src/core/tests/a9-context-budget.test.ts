@@ -62,7 +62,7 @@ describe('A9-26 request context budget', () => {
         .toHaveLength(20_000);
     } else {
       expect(history.find((message) => message.role === 'tool')?.content)
-        .toBe(JSON.stringify({ content: 'x'.repeat(20_000) }, null, 2));
+        .toBe(JSON.stringify({ content: 'x'.repeat(20_000) }));
     }
   });
 
@@ -133,9 +133,12 @@ describe('A9-26 request context budget', () => {
     const costs = requests.map(ms => ms.reduce((n, m) => n + m.content.length, 0));
     expect(costs[0]).toBeGreaterThan(8_000);
     expect(costs[1]).toBeLessThanOrEqual(8_000);
-    const rows = requests.map(ms => JSON.parse(ms.find(m => m.role === 'assistant')!.content.split('\n')[1]));
-    expect(rows[1].length).toBeGreaterThan(0);
-    expect(rows[1]).toEqual(rows[0].slice(-rows[1].length));
+    const cited = requests.map(ms => [
+      ...JSON.parse(ms.find(m => m.role === 'assistant')!.content.split('\n')[1]).map((row: any[]) => row[2]),
+      ...ms.filter(m => m.role === 'user').slice(0, -1).map(m => m.content),
+    ]);
+    expect(cited[1].length).toBeGreaterThan(0);
+    expect(cited[1]).toEqual(cited[0].slice(-cited[1].length));
     expect(events.find((event) => event.type === 'turn_started').data.context.budgetChars).toBe(16_000);
   });
 

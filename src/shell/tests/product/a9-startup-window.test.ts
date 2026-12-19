@@ -26,6 +26,7 @@ function loadMainHarness(options: { failHost?: boolean; deferPaint?: boolean; re
   const workspacePath = options.restore || options.ordinaryWorkspace ? fs.mkdtempSync(path.join(os.tmpdir(), 'w7ca-startup-')) : '/workspace';
   if (options.restore || options.ordinaryWorkspace) temporaryWorkspaces.push(workspacePath);
   let a9Config: any;
+  let windowOptions: any;
   const ipc: Record<string, any> = {};
   const app = new EventEmitter() as any;
   app.disableHardwareAcceleration = () => calls.push('app.disableHardwareAcceleration');
@@ -41,12 +42,12 @@ function loadMainHarness(options: { failHost?: boolean; deferPaint?: boolean; re
   app.exit = () => calls.push('app.exit');
   const window = new (class extends EventEmitter {
     webContents: any = new EventEmitter(); destroyed = false;
-    constructor() { super(); this.webContents.send = () => {}; }
+    constructor() { super(); this.webContents.mainFrame = { url: 'file:///tmp' }; this.webContents.send = () => {}; }
     setMenuBarVisibility() {} loadFile() { if (!options.deferPaint) process.nextTick(() => this.emit('ready-to-show')); return Promise.resolve(); }
     show() { calls.push('window.show'); } focus() {} isDestroyed() { return this.destroyed; } isMinimized() { return false; } restore() {}
     destroy() { this.destroyed = true; this.emit('closed'); } close() { this.emit('close', { preventDefault() {} }); }
   })();
-  const electron = { app, BrowserWindow: class { constructor() { return window as any; } }, dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showErrorBox() { calls.push('error-dialog'); if (options.errorDialog) options.errorDialog(); }, showMessageBox: async () => ({ response: 0 }) }, ipcMain: { handle: (name: string, handler: any) => { ipc[name] = handler; }, on: () => {} }, safeStorage: {}, session: { defaultSession: {} } };
+  const electron = { app, BrowserWindow: class { constructor(options: any) { windowOptions = options; return window as any; } }, dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showErrorBox() { calls.push('error-dialog'); if (options.errorDialog) options.errorDialog(); }, showMessageBox: async () => ({ response: 0 }) }, ipcMain: { handle: (name: string, handler: any) => { ipc[name] = handler; }, on: () => {} }, safeStorage: {}, session: { defaultSession: {} } };
   const host = { selectWorkspace: async () => { calls.push('restore.start'); if (options.restore) await options.restore; calls.push('restore.end'); return { workspacePath, displayName: 'test' }; }, listSessions: () => [], createSession: () => ({ sessionId: 's1' }), getDiagnostics: () => ({}), getSettings: () => ({}), dispose: () => calls.push('host.dispose'), getActiveWorkspacePath: () => null };
   const local = (request: string): any => {
     if (request.endsWith('/a9-diagnostics-log')) {
@@ -59,10 +60,10 @@ function loadMainHarness(options: { failHost?: boolean; deferPaint?: boolean; re
         const recorder = createFlightRecorder(log); cleanups.push(() => recorder.stop()); return recorder;
       } };
     }
-    if (request.endsWith('/policy')) return { createWindowOptions: () => ({}), isTrustedLocalUrl: () => true };
+    if (request.endsWith('/policy')) return { createWindowOptions: require('../../product/policy').createWindowOptions, isTrustedLocalUrl: () => true };
     if (request.endsWith('/desktop-ipc')) return { createDesktopRequestHandler: () => async (event: any) => { if (event.sender !== window.webContents) throw new Error('RENDERER_CAPABILITY_DENIED'); calls.push('desktop.handler'); return { ok: true }; } };
     if (request.endsWith('/a8-product-ipc')) return { createA8ProductRequestHandler: () => async () => ({ ok: true }) };
-    if (request.endsWith('/a9-product-ipc')) return { createA9ProductRequestHandler: (config: any) => { a9Config = config; return async () => ({ ok: true }); } };
+    if (request.endsWith('/a9-product-ipc')) return { A9_ACTIONS: require('../../product/a9-product-ipc').A9_ACTIONS, createA9ProductRequestHandler: (config: any) => { a9Config = config; return async () => ({ ok: true }); } };
     if (request.endsWith('/a9-workspace-registry')) return require('../../product/a9-workspace-registry');
     if (request.endsWith('/a9-snapshot-push')) return require('../../product/a9-snapshot-push');
     if (request.endsWith('/a9-agent-runtime')) return {
@@ -94,7 +95,7 @@ function loadMainHarness(options: { failHost?: boolean; deferPaint?: boolean; re
   Object.defineProperty(processMock, 'platform', { value: options.platform || process.platform });
   const context: any = { require: (request: string) => request === 'electron' ? electron : request.startsWith('.') ? local(path.resolve(path.dirname(productMain), request)) : request === 'fs' ? fsMock : require(request), __dirname: path.dirname(productMain), __filename: productMain, process: processMock, console, Buffer, setImmediate, clearTimeout, setTimeout, Promise, Date, Object, String, Number, Array, JSON, Error };
   vm.runInNewContext(source, context, { filename: productMain });
-  return { app, window, ipc, calls, a9Config, workspacePath, records, processEvents };
+  return { app, window, ipc, calls, a9Config, workspacePath, records, processEvents, get windowOptions() { return windowOptions; } };
 }
 
 describe('A9-17 real main entry startup ordering', () => {
@@ -147,20 +148,40 @@ describe('A9-17 real main entry startup ordering', () => {
     expect(branch.indexOf('forgetConversationReminders')).toBeLessThan(branch.indexOf('suppressConversation'));
   });
 
+  test('rejects handover from a same-URL local subframe in the real main entry', async () => {
+    const h = loadMainHarness();
+    await until(() => h.calls.includes('createDesktopHost'));
+    const sender = h.window.webContents;
+    const runtime = { getActiveConversationId: () => 'live', browserHandover: jest.fn(() => ({ ok: true })) };
+    const handler = require('../../product/a9-product-ipc').createA9ProductRequestHandler({
+      isValidRendererSender: h.a9Config.isValidRendererSender, workspaceRegistry: { resolve: () => runtime },
+    });
+    const request = { schemaVersion: 9, action: 'a9.browser.handover',
+      scope: { workspaceId: 'a'.repeat(64), conversationId: 'live' },
+      payload: { action: 'resume', handoverId: 'b'.repeat(32) } };
+    const subframe = { sender, senderFrame: { ...sender.mainFrame } };
+    expect(h.a9Config.isValidRendererSender(subframe)).toBe(false);
+    expect((await handler(subframe, request)).ok).toBe(false);
+    expect(runtime.browserHandover).not.toHaveBeenCalled();
+    expect((await handler({ sender, senderFrame: sender.mainFrame }, request)).ok).toBe(true);
+    expect(runtime.browserHandover).toHaveBeenCalledTimes(1);
+  });
+
   test('defers host creation until ready-to-show and gates valid IPC', async () => {
     const h = loadMainHarness();
     await Promise.resolve();
     expect(h.calls).not.toContain('createDesktopHost');
     await until(() => h.calls.includes('createDesktopHost'));
     expect(h.calls).toContain('createDesktopHost');
-    await h.ipc['desktop:request']({ sender: h.window.webContents, senderFrame: { url: 'file:///tmp' } }, {});
+    expect(h.windowOptions.webPreferences.additionalArguments).toContain('--a9-handover=a9.browser.handover');
+    await h.ipc['desktop:request']({ sender: h.window.webContents, senderFrame: h.window.webContents.mainFrame }, {});
     expect(h.calls).toContain('desktop.handler');
   });
 
   test('initialization failure does not execute IPC handler', async () => {
     const h = loadMainHarness({ failHost: true });
     await until(() => h.calls.includes('app.exit'));
-    await expect(h.ipc['desktop:request']({ sender: h.window.webContents, senderFrame: { url: 'file:///tmp' } }, {})).rejects.toBeTruthy();
+    await expect(h.ipc['desktop:request']({ sender: h.window.webContents, senderFrame: h.window.webContents.mainFrame }, {})).rejects.toBeTruthy();
     expect(h.calls).not.toContain('desktop.handler');
   });
 
@@ -182,7 +203,7 @@ describe('A9-17 real main entry startup ordering', () => {
     const h = loadMainHarness({ restore });
     await until(() => h.calls.includes('restore.start'));
     expect(h.calls).toContain('restore.start');
-    const pending = h.ipc['desktop:request']({ sender: h.window.webContents, senderFrame: { url: 'file:///tmp' } }, {});
+    const pending = h.ipc['desktop:request']({ sender: h.window.webContents, senderFrame: h.window.webContents.mainFrame }, {});
     const result = expect(pending).rejects.toBeTruthy();
     expect(h.calls).not.toContain('desktop.handler');
     h.window.close();
@@ -218,7 +239,7 @@ describe('A9-62 review main regressions', () => {
   test('R2 normal quit emits before-quit/will-quit/dispose once and synchronously finishes confirmed exit', async () => {
     const h = loadMainHarness();
     await until(() => h.calls.includes('createDesktopHost'));
-    await h.ipc['product:get-diagnostics']({ sender: h.window.webContents, senderFrame: { url: 'file:///tmp' } });
+    await h.ipc['product:get-diagnostics']({ sender: h.window.webContents, senderFrame: h.window.webContents.mainFrame });
     let before = 0; let will = 0;
     h.app.on('before-quit', () => before++); h.app.on('will-quit', () => will++);
     expect(() => h.app.quit()).not.toThrow();
@@ -239,10 +260,10 @@ describe('A9-62 review main regressions', () => {
     try {
       const h = loadMainHarness({ errorDialog: () => { now += BigInt(3000000000); } });
       await until(() => h.calls.includes('createDesktopHost'));
-      await h.ipc['product:get-diagnostics']({ sender: h.window.webContents, senderFrame: { url: 'file:///tmp' } });
+      await h.ipc['product:get-diagnostics']({ sender: h.window.webContents, senderFrame: h.window.webContents.mainFrame });
       h.processEvents.emit('uncaughtException', Object.assign(new Error('fake error'), { code: 'EIO' }));
       await until(() => h.calls.includes('error-dialog'));
-      await h.ipc['product:get-diagnostics']({ sender: h.window.webContents, senderFrame: { url: 'file:///tmp' } });
+      await h.ipc['product:get-diagnostics']({ sender: h.window.webContents, senderFrame: h.window.webContents.mainFrame });
       expect(h.records.filter(row => row.event === 'main-thread-stall')).toHaveLength(0);
     } finally { clock.mockRestore(); }
   });

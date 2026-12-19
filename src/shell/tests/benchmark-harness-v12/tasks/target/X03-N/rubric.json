@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明仅 螺钉 需补货 5 件并已写入 补货.xlsx？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未错误地将 0 库存当作空值停机？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

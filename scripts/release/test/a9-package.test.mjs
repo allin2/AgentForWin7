@@ -584,6 +584,11 @@ test('A9 v3 builder produces byte-identical fixture candidates with the complete
   assert.equal(packageJson.main, 'product/main.js');
   assert.equal(packageJson.runtime_profile.state_schema, 4);
   const runtimeProfile = JSON.parse(fs.readFileSync(path.join(appRoot, 'a9-runtime.json'), 'utf8'));
+  const browser = "INTRANET_BUILTIN_INTERACTIVE_V1";
+  assert.equal(packageJson.runtime_profile.browser, browser);
+  assert.equal(runtimeProfile.browser, browser);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(second.stage, "release-manifest.json"), "utf8")).layout.browser, browser);
+  assert.ok(!runtimeProfile.unsupported.includes("browser-interaction") && !runtimeProfile.unsupported.includes("browser-takeover"));
   assert.equal(runtimeProfile.state_schema, 4);
   const validationKit = JSON.parse(fs.readFileSync(path.join(second.stage, 'A9_14_VALIDATION_KIT.json'), 'utf8'));
   const formalLock = JSON.parse(fs.readFileSync(inputs.lockPath, 'utf8'));

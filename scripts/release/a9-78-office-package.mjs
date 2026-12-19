@@ -8,7 +8,9 @@ import { assertHash, loadJson, sha256Bytes, sha256File } from './release-contrac
 export const officeDeveloperLockId = 'A9-78-DEVELOPER-INPUTS-D013-OFFICE';
 export const officePdfDeveloperLockId = 'A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF';
 export const officePdfR2DeveloperLockId = 'A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF-R2';
+export const officePdfR3DeveloperLockId = 'A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF-R3';
 export const a980IconDeveloperLockId = 'A9-80-DEVELOPER-INPUTS-D013-OFFICE-PDF-R2';
+export const a980IconR3DeveloperLockId = 'A9-80-DEVELOPER-INPUTS-D013-OFFICE-PDF-R3';
 const lockBase = 'release/win7-product-v3';
 const officeInputLock = `${lockBase}/a9-78-office-input-lock.json`;
 const pdfSourceLock = `${lockBase}/a9-78-pdfium-source-lock.json`;
@@ -17,13 +19,18 @@ const developmentLocks = new Map([
   [officeDeveloperLockId, 'a9-78-dev-input-lock.json'],
   [officePdfDeveloperLockId, 'a9-78-pdf-dev-input-lock.json'],
   [officePdfR2DeveloperLockId, 'a9-78-pdf-r2-dev-input-lock.json'],
+  [officePdfR3DeveloperLockId, 'a9-78-pdf-r3-dev-input-lock.json'],
   [a980IconDeveloperLockId, 'a9-80-dev-input-lock.json'],
+  [a980IconR3DeveloperLockId, 'a9-80-r3-dev-input-lock.json'],
 ]);
 const excelScript = 'office-runtime/python/a9_excel_reconcile.py';
 const manifestName = 'a9-office-inputs-manifest.json';
 const pdfExe = 'a9_pdf_text.exe';
 const pdfManifest = 'notices-manifest.json';
 const digestPattern = /^[a-f0-9]{64}$/;
+const checkedSources = ['CMakeLists.txt', 'argv_builder.cpp', 'argv_builder.h', 'helper.cpp', 'helper.h',
+  'json_parser.cpp', 'json_parser.h', 'logic_tests.cpp', 'protocol.cpp', 'stream_writer.cpp', 'stream_writer.h',
+  'whitelist.cpp', 'whitelist.h'].map((file) => `native/helper/${file}`);
 
 export function isOfficeDeveloperLock(lockId) {
   return developmentLocks.has(lockId);
@@ -44,19 +51,35 @@ function pdfSourcePins(pdf) {
     ...(pdf.candidate_source_lock_sha256 === undefined ? [] : [[pdfCandidateSourceLock, pdf.candidate_source_lock_sha256]])];
 }
 
-export function validateOfficePdfRunner(runner) {
+export function validateOfficePdfRunner(runner, lockId) {
   const builds = runner?.reproducible_builds;
-  return runner?.review?.status === 'PASS' && typeof runner.review.reviewer === 'string' &&
-    runner.review.reviewer.length > 0 && digestPattern.test(runner.review.return_report_sha256 || '') &&
-    /^[a-f0-9]{40}$/.test(runner.review.verifier_commit || '') &&
-    Array.isArray(builds) && builds.length === 2 &&
-    builds.every((build) => typeof build?.filename === 'string' &&
-      /^A9_78_D013_OFFICE_PDF_ARTIFACTS_[a-f0-9-]{36}\.zip$/.test(build.filename) &&
-      /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(build.run_id || '') &&
-      build.filename === `A9_78_D013_OFFICE_PDF_ARTIFACTS_${build.run_id}.zip` &&
-      digestPattern.test(build.sha256 || '') && digestPattern.test(build.evidence_binding_sha256 || '')) &&
-    builds[0].run_id !== builds[1].run_id && builds[0].sha256 !== builds[1].sha256 &&
-    builds[0].filename === runner.filename && builds[0].sha256 === runner.sha256;
+  if (!(runner?.review?.status === 'PASS' && typeof runner.review.reviewer === 'string' &&
+      runner.review.reviewer.length > 0 && digestPattern.test(runner.review.return_report_sha256 || '') &&
+      Array.isArray(builds) && builds.length === 2 &&
+      builds.every((build) => digestPattern.test(build?.sha256 || '') &&
+        digestPattern.test(build.evidence_binding_sha256 || '')) &&
+      builds[0].sha256 !== builds[1].sha256 &&
+      builds[0].filename === runner.filename && builds[0].sha256 === runner.sha256)) return false;
+
+  if (Object.hasOwn(runner, 'public_source_snapshot')) {
+    const snapshot = runner.public_source_snapshot;
+    const files = snapshot?.files_sha256;
+    return [officePdfR3DeveloperLockId, a980IconR3DeveloperLockId].includes(lockId) &&
+      runner.build_kit?.revision === 'a9-78-office-pdf-r3' &&
+      !Object.hasOwn(runner, 'source_commit') && !Object.hasOwn(runner.review, 'verifier_commit') &&
+      snapshot?.schema_version === 1 && typeof files === 'object' && files !== null &&
+      Object.keys(files).length === checkedSources.length &&
+      checkedSources.every((file) => digestPattern.test(files[file] || '')) &&
+      digestPattern.test(runner.review.historical_verifier_sha256 || '') &&
+      runner.review.independent_review === 'NOT_PERFORMED' &&
+      builds.every((build) => !Object.hasOwn(build, 'run_id') && digestPattern.test(build.run_id_sha256 || '') &&
+        build.filename === `A9_78_D013_OFFICE_PDF_ARTIFACTS_${build.sha256}.zip`) &&
+      builds[0].run_id_sha256 !== builds[1].run_id_sha256;
+  }
+  return /^[a-f0-9]{40}$/.test(runner.review.verifier_commit || '') &&
+    builds.every((build) => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(build.run_id || '') &&
+      build.filename === `A9_78_D013_OFFICE_PDF_ARTIFACTS_${build.run_id}.zip`) &&
+    builds[0].run_id !== builds[1].run_id;
 }
 
 function pdfNoticeFiles(bytes, pdf) {
@@ -75,16 +98,31 @@ function pdfNoticeFiles(bytes, pdf) {
 }
 
 export function verifyOfficeDeveloperInputs(root, lockPath, lock, git) {
-  if (!fs.readFileSync(lockPath).equals(Buffer.from(git(root, ['show', `HEAD:${lockBase}/${developmentLock(lock)}`])))) {
+  const lockBytes = fs.readFileSync(lockPath);
+  if (!lockBytes.equals(Buffer.from(git(root, ['--no-replace-objects', 'show', `HEAD:${lockBase}/${developmentLock(lock)}`]))) ||
+      !isDeepStrictEqual(lock, JSON.parse(lockBytes.toString('utf8')))) {
     throw new Error('A9_78_COMMITTED_DEVELOPER_LOCK_REQUIRED');
   }
   const runner = lock.inputs.runner_return_zip;
-  const checkedSources = ['CMakeLists.txt', 'argv_builder.cpp', 'argv_builder.h', 'helper.cpp', 'helper.h',
-    'json_parser.cpp', 'json_parser.h', 'logic_tests.cpp', 'protocol.cpp', 'stream_writer.cpp', 'stream_writer.h',
-    'whitelist.cpp', 'whitelist.h'].map((file) => `native/helper/${file}`);
   try {
-    git(root, ['merge-base', '--is-ancestor', runner.source_commit, 'HEAD']);
-    git(root, ['diff', '--quiet', runner.source_commit, 'HEAD', '--', ...checkedSources]);
+    if (Object.hasOwn(runner, 'public_source_snapshot')) {
+      if (!validateOfficePdfRunner(runner, lock.lock_id)) throw new Error('A9_78_PUBLIC_SOURCE_SNAPSHOT_INVALID');
+      const entries = git(root, ['--no-replace-objects', 'ls-tree', '-r', 'HEAD', '--', ...checkedSources]);
+      const regularFiles = entries.trimEnd().split('\n')
+        .filter((entry) => entry.startsWith('100644 blob ')).map((entry) => entry.split('\t')[1]);
+      if (regularFiles.length !== checkedSources.length) throw new Error('A9_78_PUBLIC_SOURCE_FILE_SET');
+      for (const file of checkedSources) {
+        const expected = runner.public_source_snapshot.files_sha256[file];
+        const committed = git(root, ['--no-replace-objects', 'show', `HEAD:${file}`], null);
+        const working = path.join(root, file);
+        if (!fs.lstatSync(working).isFile()) throw new Error('A9_78_PUBLIC_SOURCE_FILE_TYPE');
+        assertHash(file, sha256Bytes(committed), expected);
+        assertHash(file, sha256File(working), expected);
+      }
+    } else {
+      git(root, ['merge-base', '--is-ancestor', runner.source_commit, 'HEAD']);
+      git(root, ['diff', '--quiet', runner.source_commit, 'HEAD', '--', ...checkedSources]);
+    }
   } catch {
     throw new Error('A9_78_LOCKED_HELPER_SOURCE_MISMATCH');
   }

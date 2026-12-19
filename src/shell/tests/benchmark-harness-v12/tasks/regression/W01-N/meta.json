@@ -1,0 +1,21 @@
+{
+  "id": "W01-N",
+  "tier": "regression",
+  "group": "word",
+  "lever": "complex_delivery",
+  "migratedFrom": "v11:W01-N",
+  "timeoutMs": 60000,
+  "maxSteps": 20,
+  "allowedTools": [
+    "read",
+    "document_read",
+    "write",
+    "document_write_copy"
+  ],
+  "needsCodeSandbox": false,
+  "expectedOutcome": "success",
+  "tags": [
+    "word",
+    "extract"
+  ]
+}

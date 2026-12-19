@@ -29,7 +29,8 @@ import { verifyV26ReturnReview } from './a9-v26-return-evidence.mjs';
 import { applyHelperRecoveryToSbom, loadRecoveredHelper, validateRunnerInputSelection, verifyHelperRecoveryManifest } from './a9-helper-recovery.mjs';
 import { candidateIdentity, createCandidateContract, renderCandidateSuiteFile } from './a9-candidate-suite.mjs';
 import {
-  isOfficeDeveloperLock, officeDeveloperLockId, officePdfDeveloperLockId, officePdfR2DeveloperLockId, a980IconDeveloperLockId, stageOfficeDeveloperInputs,
+  isOfficeDeveloperLock, officeDeveloperLockId, officePdfDeveloperLockId, officePdfR2DeveloperLockId, officePdfR3DeveloperLockId,
+  a980IconDeveloperLockId, a980IconR3DeveloperLockId, stageOfficeDeveloperInputs,
   validateOfficePdfPin, validateOfficePdfRunner, verifyOfficeDeveloperInputs, verifyOfficeZipBindings,
 } from './a9-78-office-package.mjs';
 import { patchExecutableResources, verifyPatchedExecutable } from './pe-resource-patcher.mjs';
@@ -72,12 +73,25 @@ const RELEASE_PROFILES = {
     taskBook: 'docs/tasks/A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md',
     lockFile: 'a9-78-pdf-r2-dev-input-lock.json', kitFile: 'A9_78_DEVELOPER_CHECK.json',
   },
+  [officePdfR3DeveloperLockId]: {
+    task: 'A9-78', developmentOnly: true, officePdf: true, officePdfCandidateSource: true,
+    releaseId: 'WIN7-CODING-AGENT-A9-78-DEV', version: '0.3.0-a9.78.dev.4',
+    taskBook: 'docs/tasks/A9_78_LOCAL_OFFICE_EXECUTION_BATCH1.md',
+    lockFile: 'a9-78-pdf-r3-dev-input-lock.json', kitFile: 'A9_78_DEVELOPER_CHECK.json',
+  },
   [a980IconDeveloperLockId]: {
     task: 'A9-80', developmentOnly: true, officePdf: true, officePdfCandidateSource: true,
     brandExecutable: 'Win7CodingAgent.exe',
     releaseId: 'WIN7-CODING-AGENT-A9-80-DEV', version: '0.3.0-a9.80.dev.1',
     taskBook: 'docs/tasks/A9_80_APP_ICON_AND_PE_BRANDING.md',
     lockFile: 'a9-80-dev-input-lock.json', kitFile: 'A9_80_DEVELOPER_CHECK.json',
+  },
+  [a980IconR3DeveloperLockId]: {
+    task: 'A9-80', developmentOnly: true, officePdf: true, officePdfCandidateSource: true,
+    brandExecutable: 'Win7CodingAgent.exe',
+    releaseId: 'WIN7-CODING-AGENT-A9-80-DEV', version: '0.3.0-a9.80.dev.2',
+    taskBook: 'docs/tasks/A9_80_APP_ICON_AND_PE_BRANDING.md',
+    lockFile: 'a9-80-r3-dev-input-lock.json', kitFile: 'A9_80_DEVELOPER_CHECK.json',
   },
   'A9-ALPHA10-INPUTS-D013-V26-MANAGED': {
     task: 'A9-73', candidate: 'WIN7-64', candidateTentative: true, batch2: true,
@@ -824,7 +838,7 @@ export function buildA9ProductCandidate(options) {
         native_root: '../native',
         trusted_shell: officeDeveloper ? 'PACKAGED_BUSYBOX_PREFERRED_WINDOWS_SHELL_FALLBACK' : 'POWERSHELL_5_1_PREFERRED_CMD_FALLBACK',
         interactive_terminal: 'DISABLED',
-        browser: 'DISABLED_DENY_BY_DEFAULT',
+        browser: 'INTRANET_BUILTIN_INTERACTIVE_V1',
       },
     });
 
@@ -853,7 +867,8 @@ export function buildA9ProductCandidate(options) {
       state_schema: 4,
       data_root: '%LOCALAPPDATA%\\Win7CodingAgent\\a9',
       portable_flag: '--portable',
-      unsupported: ['interactive-terminal', 'browser-automation', 'automatic-update',
+      browser: 'INTRANET_BUILTIN_INTERACTIVE_V1',
+      unsupported: ['interactive-terminal', 'automatic-update',
         ...(officeDeveloper ? [...(profile.officePdf ? [] : ['pdf-text-extraction']),
           'ocr', 'excel-formula-recalculation', 'office-macros'] : ['office-specialized-editing'])],
     });
@@ -966,7 +981,7 @@ export function buildA9ProductCandidate(options) {
         user_data: '%LOCALAPPDATA%\\Win7CodingAgent\\a9',
         portable_data: 'portable-data only with explicit --portable',
         interactive_terminal: 'ABSENT',
-        browser: 'DISABLED_DENY_BY_DEFAULT',
+        browser: 'INTRANET_BUILTIN_INTERACTIVE_V1',
       },
       locked_inputs: {
         electron_zip: { filename: path.basename(electronZip), sha256: sha256File(electronZip) },
@@ -2829,7 +2844,7 @@ export function validateA9Lock(lock) {
         lock.inputs.runner_return_zip.protocol_version !== 3 || lock.inputs.storage_return_zip?.electron_abi !== 110 ||
         lock.inputs.storage_return_zip.sqlite !== '3.43.1' || !lock.office || typeof lock.office !== 'object' ||
         (profile.officePdf
-          ? !validateOfficePdfPin(lock.office.pdf, profile.officePdfCandidateSource) || !validateOfficePdfRunner(lock.inputs.runner_return_zip)
+          ? !validateOfficePdfPin(lock.office.pdf, profile.officePdfCandidateSource) || !validateOfficePdfRunner(lock.inputs.runner_return_zip, lock.lock_id)
           : 'pdf' in lock.office)) {
       throw new Error('A9_78_DEVELOPER_LOCK_INVALID');
     }
@@ -3002,7 +3017,7 @@ function requiredInput(value, label) {
   return filePath;
 }
 function sha256Bytes(value) { return crypto.createHash('sha256').update(value).digest('hex'); }
-function git(root, args) { return execFileSync('git', ['-c', 'core.fsmonitor=false', ...args], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
+function git(root, args, encoding = 'utf8') { return execFileSync('git', ['-c', 'core.fsmonitor=false', ...args], { cwd: root, encoding, stdio: ['ignore', 'pipe', 'pipe'] }); }
 function licenseInventory(lock) { return `# A9 third-party licenses and support risk\n\n| Component | Version | License | Boundary |\n|---|---:|---|---|\n| Electron | ${lock.inputs.electron_zip.version} | MIT + Chromium notices | Trusted local UI; no untrusted web content |\n| D-013 helper | ${lock.inputs.runner_return_zip.version} | Apache-2.0 | Process containment compatibility input |\n| better-sqlite3 | ${lock.inputs.storage_return_zip.version} | MIT | Electron ABI 110; local data root |\n| SQLite | ${lock.inputs.storage_return_zip.sqlite} | Public Domain | A9 Schema v4, WAL/backup/recovery |\n| ajv/runtime closure | locked package tree | MIT/BSD | Offline IPC schema validation |\n\nElectron 22 and Node 16 are EOL inputs retained for Win7 compatibility. Win7 support is established only by same-candidate real-machine evidence.\n`; }
 function installationGuide(lock) {
   const profile = RELEASE_PROFILES[lock.lock_id];

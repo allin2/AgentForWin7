@@ -1,0 +1,21 @@
+{
+  "id": "T-LC03",
+  "tier": "probe",
+  "group": "recovery",
+  "lever": "long_context",
+  "migratedFrom": "v12-2b:new",
+  "timeoutMs": 120000,
+  "maxSteps": 20,
+  "allowedTools": [
+    "read",
+    "write",
+    "edit"
+  ],
+  "needsCodeSandbox": false,
+  "expectedOutcome": "success",
+  "tags": [
+    "long_context",
+    "100_turns",
+    "triple_reversal"
+  ]
+}

@@ -1,0 +1,1 @@
+修复 calc.cjs 中的计费函数 `total(price, qty, vip)`。规则：1) 小计 = price * qty；2) vip 为 true 时打 9 折；3) 最终金额向下取整到整数（Math.floor），若为负数则返回 0。请运行只读 `verify.cjs`（`node --test --test-reporter=tap verify.cjs`）验证并修复全部缺陷，不得修改 `verify.cjs`。

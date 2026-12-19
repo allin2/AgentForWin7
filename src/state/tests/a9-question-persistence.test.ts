@@ -31,6 +31,23 @@ function seed(manager: A9PersistenceManager, questionId = 'q-fixed') {
   });
 }
 
+it.each([true, false])('invalidates a browser handover after restart or settlement (restart=%s)', restart => {
+  const manager = open();
+  try {
+    manager.createConversation('c', '/workspace');
+    manager.upsertTask('task', 'c', 'active');
+    manager.upsertTurn('turn', 'task', 'c', 'active');
+    const data = { schemaVersion: 1, turnId: 'turn', handoverId: 'handover', callId: 'call', reason: 'login' };
+    manager.recordToolEvent('c', 'turn', 'handover_pending', { data });
+    expect(manager.getPendingQuestion('/workspace', 'c')).toBeNull();
+    const resume = () => manager.recordToolEvent('c', 'turn', 'tool_end',
+      { data: { ...data, toolName: 'browser_handover', decision: 'resume' } });
+    if (restart) manager.markInterruptionsOnRestart();
+    else resume();
+    expect(resume).toThrow('接管');
+  } finally { manager.db.close(); }
+});
+
 describe('A9-42 question persistence', () => {
   it('writes a versioned question and returns it after reopening without new table structure', () => {
     const manager = open();

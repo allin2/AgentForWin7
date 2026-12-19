@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "回复是否明确说明已完成三表清洗对账并生成包含 汇总 与 差异明细 两个 Sheet 的 三方对账.xlsx？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "回复是否说明已保留文本型前导零工号、采用精确分核算，且 3 份只读原件未被修改？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

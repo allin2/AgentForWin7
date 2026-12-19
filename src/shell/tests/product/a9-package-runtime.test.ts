@@ -181,6 +181,23 @@ describe('A9-78 packaged Office binding', () => {
       expect(load().packagedOffice.pdf.sha256).toBe(digest('pdf'));
       fs.writeFileSync(candidateSource, 'changed');
       expect(load).toThrow('A9_PACKAGE_PDF_CANDIDATE_SOURCE_SHA256_MISMATCH');
+      fs.writeFileSync(candidateSource, 'candidate source');
+      Object.assign(descriptor, { lock_id: 'A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF-R3', version: '0.3.0-a9.78.dev.4' });
+      Object.assign(release, { lock_id: descriptor.lock_id, version: descriptor.version });
+      fs.writeFileSync(descriptorPath, JSON.stringify(descriptor));
+      fs.writeFileSync(releasePath, JSON.stringify(release));
+      expect(load().packagedOffice.pdf.sha256).toBe(digest('pdf'));
+      Object.assign(descriptor, { lock_id: 'A9-80-DEVELOPER-INPUTS-D013-OFFICE-PDF-R3',
+        release_id: 'WIN7-CODING-AGENT-A9-80-DEV', version: '0.3.0-a9.80.dev.2' });
+      Object.assign(release, { lock_id: descriptor.lock_id, release_id: 'WIN7-CODING-AGENT-A9-80-DEV',
+        version: descriptor.version, status: 'A9_80_DEVELOPER_CHECK_NOT_WIN7_CANDIDATE' });
+      fs.writeFileSync(descriptorPath, JSON.stringify(descriptor));
+      fs.writeFileSync(releasePath, JSON.stringify(release));
+      expect(load().packagedOffice.pdf.sha256).toBe(digest('pdf'));
+      release.version = descriptor.version = '0.3.0-a9.80.dev.1';
+      fs.writeFileSync(descriptorPath, JSON.stringify(descriptor));
+      fs.writeFileSync(releasePath, JSON.stringify(release));
+      expect(load).toThrow('A9_PACKAGE_RUNTIME_CONFIG_INVALID');
       delete descriptor.lock_id;
       fs.writeFileSync(descriptorPath, JSON.stringify(descriptor));
       expect(load).toThrow('A9_PACKAGE_RUNTIME_CONFIG_INVALID');

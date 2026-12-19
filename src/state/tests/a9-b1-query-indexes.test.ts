@@ -23,6 +23,7 @@ const PERF_INDEXES: Record<string, string[]> = {
   idx_a9_events_created: ['created_at'],
   idx_a9_events_session_type: ['session_id', 'event_type'],
   idx_a9_events_type_id: ['event_type', 'id'],
+  idx_a9_events_turn_type_id: ['session_id', 'turn_id', 'event_type', 'id'],
 };
 
 const openReal = (file: string, options?: { readonly?: boolean }): SqliteDatabase =>

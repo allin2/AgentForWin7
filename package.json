@@ -26,6 +26,9 @@
     "verify:pr": "node scripts/verify_pr.mjs",
     "verify:tools": "node scripts/verify_project.mjs --group tools",
     "verify:release": "node scripts/verify_project.mjs --group release",
-    "verify:all": "node scripts/verify_project.mjs --all"
+    "verify:all": "node scripts/verify_project.mjs --all",
+    "benchmark:v12": "node src/shell/tests/benchmark-harness-v12/run.mjs",
+    "benchmark:v12:check": "node src/shell/tests/benchmark-harness-v12/check-oracles.mjs",
+    "benchmark:v12:cluster": "node src/shell/tests/benchmark-harness-v12/cluster.mjs"
   }
 }

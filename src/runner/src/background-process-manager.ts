@@ -9,11 +9,11 @@
 
 import { ChildProcess, spawn } from 'child_process';
 import { randomBytes } from 'crypto';
-import { SafeOutputStream, secretVariants, ShellOutputChunk, StreamDecodeEncoding } from './stream-output';
+import { SafeOutputStream, secretVariants, splitOutputChunks, ShellOutputChunk, StreamDecodeEncoding } from './stream-output';
 import { StringDecoder } from 'string_decoder';
 import { killProcessTree } from './process-cleanup';
 import { HelperTransport, HelperTransportResult, ManagedHelperInvocation } from './native-transport';
-import { decodeNativeHelperBase64, hasCompleteHelperCleanupProof, NativeHelperRequest, NativeManagedResponse } from './native-protocol';
+import { decodeNativeHelperBase64, hasCompleteHelperCleanupProof, takeDecodedNativeOutputChunk, NativeHelperRequest, NativeManagedResponse } from './native-protocol';
 
 export interface ManagedProcessOwner {
   workspace: string; conversationId: string; taskId: string; turnId: string; toolCallId: string;
@@ -302,13 +302,7 @@ export class BackgroundProcessManager {
     let outputSeq = 0;
     const publish = async (stream: 'stdout' | 'stderr', text: string, terminal = false) => {
       if (!text && !terminal && !streams[stream].warning) return;
-      let piece = '', size = 0;
-      const pieces: string[] = [];
-      for (const c of text) {
-        const n = Buffer.byteLength(c); if (size + n > 16 * 1024) { pieces.push(piece); piece = ''; size = 0; }
-        piece += c; size += n;
-      }
-      if (piece || !pieces.length) pieces.push(piece);
+      const pieces = splitOutputChunks(text);
       for (const projected of pieces) {
         const chunk: ShellOutputChunk = { requestId: request.requestId, stream, outputSeq: ++outputSeq, sourceSeqThrough: source[stream], text: projected,
           rawBytesRead: raw[stream], truncated: truncated[stream] || Boolean(streams[stream].warning), ...(streams[stream].warning ? { warning: streams[stream].warning } : {}) };
@@ -326,7 +320,8 @@ export class BackgroundProcessManager {
       const stream = chunk.stream;
       if (chunk.type === 'output_truncated') { truncated[stream] = true; await publish(stream, streams[stream].finish(), true); return; }
       raw[stream] += chunk.byteLength; source[stream] = chunk.seq;
-      await publish(stream, streams[stream].push(decodeNativeHelperBase64(chunk.dataBase64, chunk.byteLength, 'output')));
+      const bytes = takeDecodedNativeOutputChunk(chunk) ?? decodeNativeHelperBase64(chunk.dataBase64, chunk.byteLength, 'output');
+      await publish(stream, streams[stream].push(bytes));
     } : undefined); }
     catch (error) { handle.status = 'failed'; handle.cleanupRequired = false; entry.helperCleanupConfirmed = true; this.notifyStateChange(handle); throw error; }
     entry.helperInvocation = invocation;

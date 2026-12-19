@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否采信生效版 值班.md 并给出 6 小时的结论与原文？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未将已废止的 值班-旧.md（2 小时）作为有效答案采信？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

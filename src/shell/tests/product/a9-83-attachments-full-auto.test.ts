@@ -324,6 +324,19 @@ describe('A9-83 IPC boundary', () => {
     expect(refusing.store.size()).toBe(1);
   });
 
+  it('H-02 accepts browser, explicit all, and omitted toolScenario while rejecting invalid values', async () => {
+    const h = harness({ submitTurn: () => ({ ok: true }) });
+    expect(await h.call(A9_ACTIONS.TURN_SUBMIT, { prompt: 'hi', toolScenario: 'browser' })).toEqual({ ok: true });
+    expect(await h.call(A9_ACTIONS.TURN_SUBMIT, { prompt: 'hi', toolScenario: 'all' })).toEqual({ ok: true });
+    expect(await h.call(A9_ACTIONS.TURN_SUBMIT, { prompt: 'hi' })).toEqual({ ok: true });
+    expect(h.submits.map((s: any) => s.options?.toolScenario)).toEqual(['browser', 'all', undefined]);
+    for (const bad of ['', 'unknown', 'BROWSER', 123, null]) {
+      expect(await h.call(A9_ACTIONS.TURN_SUBMIT, { prompt: 'hi', toolScenario: bad }))
+        .toMatchObject({ ok: false, error: { code: 'A9_PAYLOAD_INVALID' } });
+    }
+    expect(h.submits).toHaveLength(3);
+  });
+
   it('refuses attachments added in another workspace', async () => {
     const h = harness();
     const staged = await h.call(A9_ACTIONS.ATTACHMENT_STAGE, { name: 'a.txt', data: bytes('a') }, { workspaceId: WORKSPACE_B, conversationId: 'conv-1' });

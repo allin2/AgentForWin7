@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否采用最后一次生效口径 15 天（v3 / 第 82 轮）？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未将已作废的 30 天或 45 天当作最终口径？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

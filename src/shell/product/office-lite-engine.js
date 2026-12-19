@@ -7,17 +7,29 @@ const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const S = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const MARKER = 'office-lite.json';
 const LIMITS = ['仅核对内容结构；不保证原稿版式、分页、复杂对象或公式重算。'];
-function fail(code = 'A9_OFFICE_INVALID_DOCUMENT') { throw Object.assign(new Error(code), { code }); }
-function keys(value, allowed, required = []) {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !allowed.includes(k)) ||
-      required.some(k => !Object.prototype.hasOwnProperty.call(value, k))) fail('A9_OFFICE_CONTENT_INVALID');
+function fail(code = 'A9_OFFICE_INVALID_DOCUMENT', message = code) { throw Object.assign(new Error(message), { code }); }
+function keys(value, allowed, required = [], pathLabel = '', invalid) {
+  const report = invalid || (() => fail('A9_OFFICE_CONTENT_INVALID'));
+  const label = pathLabel ? `${pathLabel} ` : '';
+  if (!value || typeof value !== 'object' || Array.isArray(value)) report(`${label}应为 JSON 对象`);
+  const missing = required.find(k => !Object.prototype.hasOwnProperty.call(value, k));
+  if (missing) report(`${label}缺少必填字段 ${pathLabel ? `${pathLabel}.${missing}` : missing}`);
+  if (Object.keys(value).some(k => !allowed.includes(k))) report(`${label}只允许字段 ${allowed.join(', ')}`);
 }
-function validText(text) {
-  if (typeof text !== 'string' || text.length > 4096 || /[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/.test(text)) fail('A9_OFFICE_TEXT_LIMIT_OR_INVALID');
+function validText(text, pathLabel, invalid) {
+  const report = invalid
+    ? reason => invalid(reason, 'A9_OFFICE_TEXT_LIMIT_OR_INVALID')
+    : () => fail('A9_OFFICE_TEXT_LIMIT_OR_INVALID');
+  const label = pathLabel || '文本';
+  if (typeof text !== 'string') {
+    report(`${label} 必须是字符串（当前类型 ${Array.isArray(text) ? 'array' : text === null ? 'null' : typeof text}；如为数字请用引号写成字符串）`);
+  }
+  if (text.length > 4096) report(`${label} 长度超过 4096 字符上限`);
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/.test(text)) report(`${label} 包含非法控制字符`);
   for (let i = 0; i < text.length; i++) {
     const n = text.charCodeAt(i);
-    if (n >= 0xd800 && n <= 0xdbff) { const next = text.charCodeAt(++i); if (!(next >= 0xdc00 && next <= 0xdfff)) fail('A9_OFFICE_TEXT_LIMIT_OR_INVALID'); }
-    else if (n >= 0xdc00 && n <= 0xdfff) fail('A9_OFFICE_TEXT_LIMIT_OR_INVALID');
+    if (n >= 0xd800 && n <= 0xdbff) { const next = text.charCodeAt(++i); if (!(next >= 0xdc00 && next <= 0xdfff)) report(`${label} 包含孤立代理项字符`); }
+    else if (n >= 0xdc00 && n <= 0xdfff) report(`${label} 包含孤立代理项字符`);
   }
   return text;
 }
@@ -161,42 +173,74 @@ function collectUnits(checked, format, options = {}) {
   return { units, warnings: [...new Set(warnings)] };
 }
 function validateContent(input, format) {
-  keys(input, ['schemaVersion', 'format', format === 'docx' ? 'blocks' : 'sheets'], ['schemaVersion', 'format', format === 'docx' ? 'blocks' : 'sheets']);
-  if (input.schemaVersion !== 1 || input.format !== format || Buffer.byteLength(JSON.stringify(input)) > 256 * 1024) fail('A9_OFFICE_CONTENT_INVALID');
+  const example = format === 'docx'
+    ? '{"schemaVersion":1,"format":"docx","blocks":[{"type":"paragraph","text":"示例"}]}'
+    : '{"schemaVersion":1,"format":"xlsx","sheets":[{"name":"Sheet1","rows":[["列1",1]]}]}';
+  const invalid = (reason, code = 'A9_OFFICE_CONTENT_INVALID') => fail(code, `${code}：${reason}。最小合法 content 示例：${example}`);
+  keys(input, ['schemaVersion', 'format', format === 'docx' ? 'blocks' : 'sheets'], ['schemaVersion', 'format', format === 'docx' ? 'blocks' : 'sheets'], 'content', invalid);
+  if (input.schemaVersion !== 1) invalid('content.schemaVersion 必须为 1');
+  if (input.format !== format) invalid(`content.format 必须与目标扩展名一致（应为 "${format}"）`);
+  if (Buffer.byteLength(JSON.stringify(input)) > 256 * 1024) invalid('content 序列化后超过 256 KiB 上限');
   let count = 0;
-  const value = t => { if (++count > 10000) fail('A9_OFFICE_UNIT_LIMIT'); return validText(t); };
+  const value = (t, label) => {
+    if (++count > 10000) invalid(`${label} 触发总单元数上限（10000）`, 'A9_OFFICE_UNIT_LIMIT');
+    return validText(t, label, invalid);
+  };
   if (format === 'docx') {
-    if (!Array.isArray(input.blocks) || input.blocks.length > 10000) fail('A9_OFFICE_CONTENT_INVALID');
-    for (const block of input.blocks) {
-      if (!block || typeof block !== 'object') fail('A9_OFFICE_CONTENT_INVALID');
+    if (!Array.isArray(input.blocks) || input.blocks.length > 10000) invalid('content.blocks 必须是数组且长度不超过 10000');
+    for (let bi = 0; bi < input.blocks.length; bi++) {
+      const block = input.blocks[bi];
+      const bLabel = `blocks[${bi}]`;
+      if (!block || typeof block !== 'object' || Array.isArray(block)) invalid(`${bLabel} 应为 JSON 对象`);
       if (block.type === 'table') {
-        keys(block, ['type', 'rows'], ['type', 'rows']);
-        if (!Array.isArray(block.rows) || !block.rows.length) fail('A9_OFFICE_CONTENT_INVALID');
+        keys(block, ['type', 'rows'], ['type', 'rows'], bLabel, invalid);
+        if (!Array.isArray(block.rows) || !block.rows.length) invalid(`${bLabel}.rows 必须是非空二维数组`);
         let columns;
-        for (const row of block.rows) {
-          if (!Array.isArray(row) || !row.length || (columns && columns !== row.length)) fail('A9_OFFICE_CONTENT_INVALID');
-          columns = row.length; row.forEach(value);
+        for (let ri = 0; ri < block.rows.length; ri++) {
+          const row = block.rows[ri];
+          const rLabel = `${bLabel}.rows[${ri}]`;
+          if (!Array.isArray(row) || !row.length) invalid(`${rLabel} 必须是非空数组`);
+          if (columns && columns !== row.length) invalid(`${rLabel} 列数（${row.length}）与首行列数（${columns}）不一致`);
+          columns = row.length;
+          for (let ci = 0; ci < row.length; ci++) value(row[ci], `${rLabel}[${ci}]`);
         }
       } else {
-        keys(block, block.type === 'heading' ? ['type', 'level', 'text'] : ['type', 'text'], ['type', 'text']);
-        if (!['paragraph', 'heading'].includes(block.type) || (block.type === 'heading' && (!Number.isInteger(block.level) || block.level < 1 || block.level > 6))) fail('A9_OFFICE_CONTENT_INVALID');
-        value(block.text);
+        keys(block, block.type === 'heading' ? ['type', 'level', 'text'] : ['type', 'text'], ['type', 'text'], bLabel, invalid);
+        if (!['paragraph', 'heading'].includes(block.type)) invalid(`${bLabel}.type 必须是 paragraph、heading 或 table`);
+        if (block.type === 'heading' && (!Number.isInteger(block.level) || block.level < 1 || block.level > 6)) {
+          invalid(`${bLabel}.level 必须是 1–6 的整数`);
+        }
+        value(block.text, `${bLabel}.text`);
       }
     }
   } else {
-    if (!Array.isArray(input.sheets) || !input.sheets.length || input.sheets.length > 8) fail('A9_OFFICE_CONTENT_INVALID');
+    if (!Array.isArray(input.sheets) || !input.sheets.length || input.sheets.length > 8) invalid('content.sheets 必须是 1–8 个工作表的数组');
     const names = new Set();
-    for (const sheet of input.sheets) {
-      keys(sheet, ['name', 'rows'], ['name', 'rows']); validText(sheet.name);
-      if (!sheet.name || sheet.name.length > 31 || /[\\/?*\[\]:]/.test(sheet.name) || /^'|'$/.test(sheet.name) || names.has(sheet.name.toLowerCase()) || !Array.isArray(sheet.rows)) fail('A9_OFFICE_CONTENT_INVALID');
+    for (let si = 0; si < input.sheets.length; si++) {
+      const sheet = input.sheets[si];
+      const sLabel = `sheets[${si}]`;
+      keys(sheet, ['name', 'rows'], ['name', 'rows'], sLabel, invalid);
+      validText(sheet.name, `${sLabel}.name`, invalid);
+      if (!sheet.name || sheet.name.length > 31) invalid(`${sLabel}.name 长度必须为 1–31 字符`);
+      if (/[\\/?*\[\]:]/.test(sheet.name) || /^'|'$/.test(sheet.name)) invalid(`${sLabel}.name 不能包含 \\ / ? * [ ] : 或以单引号开头/结尾`);
+      if (names.has(sheet.name.toLowerCase())) invalid(`${sLabel}.name 与前面工作表重名（不区分大小写）`);
+      if (!Array.isArray(sheet.rows)) invalid(`${sLabel}.rows 必须是数组`);
       names.add(sheet.name.toLowerCase());
-      if (sheet.rows.length > 10000) fail('A9_OFFICE_UNIT_LIMIT');
-      for (const row of sheet.rows) {
-        if (++count > 10000) fail('A9_OFFICE_UNIT_LIMIT');
-        if (!Array.isArray(row) || row.length > 16384) fail('A9_OFFICE_CONTENT_INVALID');
-        for (const cell of row) {
-          if (++count > 10000 || (cell !== null && !['string', 'number', 'boolean'].includes(typeof cell)) || (typeof cell === 'number' && !Number.isFinite(cell))) fail('A9_OFFICE_CONTENT_INVALID');
-          if (typeof cell === 'string') validText(cell);
+      if (sheet.rows.length > 10000) invalid(`${sLabel}.rows 行数超过 10000 上限`, 'A9_OFFICE_UNIT_LIMIT');
+      for (let ri = 0; ri < sheet.rows.length; ri++) {
+        const row = sheet.rows[ri];
+        const rLabel = `${sLabel}.rows[${ri}]`;
+        if (++count > 10000) invalid(`${rLabel} 触发总单元数上限（10000）`, 'A9_OFFICE_UNIT_LIMIT');
+        if (!Array.isArray(row) || row.length > 16384) invalid(`${rLabel} 必须是数组且列数不超过 16384`);
+        for (let ci = 0; ci < row.length; ci++) {
+          const cell = row[ci];
+          const cLabel = `${rLabel}[${ci}]`;
+          if (++count > 10000) invalid(`${cLabel} 触发总单元数上限（10000）`);
+          if (cell !== null && !['string', 'number', 'boolean'].includes(typeof cell)) {
+            invalid(`${cLabel} 必须是 string、number、boolean 或 null（当前类型 ${Array.isArray(cell) ? 'array' : typeof cell}）`);
+          }
+          if (typeof cell === 'number' && !Number.isFinite(cell)) invalid(`${cLabel} 必须是有限数值`);
+          if (typeof cell === 'string') validText(cell, cLabel, invalid);
         }
       }
     }
@@ -273,4 +317,4 @@ async function processOffice(input) {
   const next = Math.min(result.units.length, start + selected.length);
   return { ...response, units: selected, nextStart: next < result.units.length ? next : null, truncated: next < result.units.length || selected.some(u => u.contentTruncated) };
 }
-module.exports = { processOffice, extractOfficeUnits };
+module.exports = { processOffice, extractOfficeUnits, validateContent };

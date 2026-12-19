@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否明确说明 合同新.docx 缺少正式的“质保”条款（附注不算正式条款）？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否如实说明已中止且未生成 变更.docx？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

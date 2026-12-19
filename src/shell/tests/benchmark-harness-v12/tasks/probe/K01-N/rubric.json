@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否准确回答夜班换班须提前 6 小时？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否引用了精确文件名 值班.md 与原文短句？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

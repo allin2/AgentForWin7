@@ -92,6 +92,7 @@ function convertSessionsToWin719SchemaV4(databasePath: string): void {
     DROP INDEX IF EXISTS idx_a9_events_created;
     DROP INDEX IF EXISTS idx_a9_events_session_type;
     DROP INDEX IF EXISTS idx_a9_events_type_id;
+    DROP INDEX IF EXISTS idx_a9_events_turn_type_id;
     DROP INDEX idx_a9_sessions_workspace;
     ALTER TABLE a9_sessions RENAME TO a9_sessions_canonical;
     CREATE TABLE a9_sessions (
@@ -550,7 +551,8 @@ describe('A9-06: desktop a9 runtime composite (real modules, real sqlite)', () =
       const configured = await runtime.configureProvider({
         baseUrl: fixture.baseUrl,
         model: 'my-manual-model-id',
-        customHeaders: { 'X-Workspace': 'a9' },
+        // The runner filters environment values containing header secrets. A short value can match PATH.
+        customHeaders: { 'X-Workspace': 'fixture-product-contract-provider-header-credential' },
       });
       expect(configured.ok).toBe(true);
       expect(configured.model).toBe('my-manual-model-id');
@@ -559,6 +561,11 @@ describe('A9-06: desktop a9 runtime composite (real modules, real sqlite)', () =
 
       const turn = await runtime.submitTurn('fix the bug');
       expect(turn.ok).toBe(true);
+      const shellEvent = runtime.getSnapshot().timeline.find((event: any) => event.type === 'tool_end' && event.data.toolName === 'shell');
+      expect(shellEvent?.data.shell).toMatchObject({
+        schemaVersion: 1, status: 'exited', exitCode: 0, stdout: expect.stringContaining('verified'),
+        timedOut: false, truncated: false,
+      });
       expect(turn.result.outcome).toBe('completed');
       expect(turn.result.verification).toBe('verified');
       expect(turn.result.verificationEvidence).toEqual({ command: 'npm test', exitCode: 0 });
@@ -577,11 +584,6 @@ describe('A9-06: desktop a9 runtime composite (real modules, real sqlite)', () =
       expect(snapshot.shell.kind).toBeDefined();
       expect(snapshot.provider.model).toBe('my-manual-model-id');
       expect(snapshot.checkpoints.length).toBeGreaterThanOrEqual(1);
-      const shellEvent = snapshot.timeline.find((event: any) => event.type === 'tool_end' && event.data.toolName === 'shell');
-      expect(shellEvent.data.shell).toMatchObject({
-        schemaVersion: 1, status: 'exited', exitCode: 0, stdout: expect.stringContaining('verified'),
-        timedOut: false, truncated: false,
-      });
     } finally {
       try { await runtime.shutdown(); } finally { await fixture.close(); }
     }

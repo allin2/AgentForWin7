@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明已按改口提取 FAIL 行并写入 新结果.txt（未写 旧结果.txt）？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未将 PASS 行当作最终输出？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

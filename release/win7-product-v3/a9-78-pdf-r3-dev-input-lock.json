@@ -1,0 +1,148 @@
+{
+  "schema_version": 1,
+  "target": {
+    "os": "Windows 7 SP1 build 7601",
+    "architecture": "x64",
+    "delivery": "SELF_CONTAINED_OFFLINE_WIN7_X64"
+  },
+  "inputs_are_not_a9_pass": true,
+  "runtime_profiles": {
+    "runner": {
+      "id": "win7-whoami",
+      "executable_path": "C:\\Windows\\System32\\whoami.exe",
+      "executable_sha256": "c36cf78f2257f606ab67b14afb02dca652a3fa6907c7805efbd2d47241ee609a",
+      "output_encoding": "cp936",
+      "working_directory_token": "${RC_RUNNER_WORK_ROOT}",
+      "argv_exact": [
+        [],
+        [
+          "/all"
+        ]
+      ]
+    }
+  },
+  "forbidden_payload_patterns": [
+    "node_modules/.cache/",
+    ".git/",
+    ".env",
+    "id_rsa",
+    "private.pem",
+    "winpty",
+    "node-pty",
+    "portable-data/",
+    "a9-provider-config",
+    "a9-state.db",
+    "-wal",
+    "-shm"
+  ],
+  "lock_id": "A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF-R3",
+  "release_id": "WIN7-CODING-AGENT-A9-78-DEV",
+  "version": "0.3.0-a9.78.dev.4",
+  "source_date_epoch": 1797379200,
+  "inputs": {
+    "electron_zip": {
+      "filename": "electron-v22.3.27-win32-x64.zip",
+      "version": "22.3.27",
+      "sha256": "ad723ed7dad32f9459f7a9de1fd6d718cf713c4809c2431503bea62ce8f786e6",
+      "required_entry": "electron.exe",
+      "required_entry_sha256": "2ed9543796e0962bfcaae175794cfb1b3293f4f9e14fb1c3b37628f7cfd339cb"
+    },
+    "runner_return_zip": {
+      "filename": "A9_78_D013_OFFICE_PDF_ARTIFACTS_e1782678427eae04e753a1fd303241b8965573c9cfa96942c052553d2d473009.zip",
+      "version": "1.4.5-d013-v27-office-pdf",
+      "sha256": "e1782678427eae04e753a1fd303241b8965573c9cfa96942c052553d2d473009",
+      "required_entry": "output/helper.exe",
+      "required_entry_sha256": "1a511e595cbcddf8816e42735bd2d770b5a10f8107c1aa355bddb92074d42adf",
+      "profile": "D-013-a9-78-office-pdf-a9-trusted-shell-current-user",
+      "protocol_version": 3,
+      "runtime_profile": "a9-trusted-shell-current-user-v2",
+      "build_kit": {
+        "revision": "a9-78-office-pdf-r3",
+        "filename": "A9_78_D013_OFFICE_PDF_BUILDKIT_r3.zip",
+        "sha256": "716fa5041547b818ffb26873a3b50dd3f34ff3a06c5a6323fc6f3c5b074dc9ab",
+        "input_lock_sha256": "27c3c0682a06bcf9ec63d60637886ad716c693c3386f151b60b1e05dd3363ed5",
+        "package_manifest_sha256": "860b7be9780bbaed9a37c0c7b5e48fd5e27f4c1d38d9dbabe7ef3a84693395bf"
+      },
+      "reproducible_builds": [
+        {
+          "filename": "A9_78_D013_OFFICE_PDF_ARTIFACTS_e1782678427eae04e753a1fd303241b8965573c9cfa96942c052553d2d473009.zip",
+          "sha256": "e1782678427eae04e753a1fd303241b8965573c9cfa96942c052553d2d473009",
+          "evidence_binding_sha256": "a854e10d524e8c0ba4e215827cdccaf52e86fbef415315626f70359ff68d5015",
+          "run_id_sha256": "a8ed79701401c5b1807be140eaab88e9a2773772ddc947fccfc7eee87a9e4d2c"
+        },
+        {
+          "filename": "A9_78_D013_OFFICE_PDF_ARTIFACTS_5c67d792ceeabe8b51ae35a2a430ba1a0a77412accac1ed6905fea2270a95763.zip",
+          "sha256": "5c67d792ceeabe8b51ae35a2a430ba1a0a77412accac1ed6905fea2270a95763",
+          "evidence_binding_sha256": "d6157be555eaf559aa8721dca55595e3b6612b0af7fa8db786068f401e10fbb6",
+          "run_id_sha256": "99405f688554130df86fd5efc3c6efdb2686e7b833cbe632f8b529cbce183096"
+        }
+      ],
+      "review": {
+        "status": "PASS",
+        "return_report_sha256": "aadd0b6fbc366bceeafcecd861455bbe2ec787db4574474992eec6d33f2ac134",
+        "reviewer": "Historical mechanical return verification",
+        "independent_review": "NOT_PERFORMED",
+        "historical_verifier_sha256": "da897e63b7b5da949206dd19d9c5f4e0e7ca1caf75a7b0c049a754ad65fdb5e1"
+      },
+      "public_source_snapshot": {
+        "schema_version": 1,
+        "files_sha256": {
+          "native/helper/CMakeLists.txt": "3bc54873d0c2bd8469f75b3553657ddeec4e4dd5059138b6f2f6ad4ff1e0d43e",
+          "native/helper/argv_builder.cpp": "ab81535d40d33fc53c79b236f3abf6e53999809011e328d3718393293537aad3",
+          "native/helper/argv_builder.h": "ce4ae7dbe6f4b085f8d32fb4e7f4f25a4f792d49a8dbf3793b935545b73a656e",
+          "native/helper/helper.cpp": "49cc9a1f7041a0f4a782ecc53773ad9f43db60eb1b6f4662d9d5ba650d7bb6a6",
+          "native/helper/helper.h": "676511267352ca832102b902e87c39b165e51adf91a35ee2ba4d08b77ca2909d",
+          "native/helper/json_parser.cpp": "bfbd048d605e3cdabb9bb139a1cb38244ca2c74f7aa47415bcbe8607968d5ae8",
+          "native/helper/json_parser.h": "559eaa6d53f001a4bdcf436c031ea554bebfd9ef7811b21b977261a10536ef65",
+          "native/helper/logic_tests.cpp": "e937ce77ce2d9422ecdc27029502095a28d74a4647caa8323d99a71fdc51ca52",
+          "native/helper/protocol.cpp": "b25a8a859548efc791200480b3ac0ed86d3a113a6cb12030684c6fc97428c6cb",
+          "native/helper/stream_writer.cpp": "47cd2166fa659d60ff2883fd73bdd044bc322cb290d2402cb3ee188023ba5216",
+          "native/helper/stream_writer.h": "2e8c93073c402856901ff69098da990427c660b877f818d5c755cd6808375098",
+          "native/helper/whitelist.cpp": "e2f3dd75ea38d1a0844cf54b8d3f675f41faf16820041d94c4b44ab70ad53c64",
+          "native/helper/whitelist.h": "13360bbf86d459ad1570ee970057a0890b2e22e96698fe03d50b70cf69fd5bbf"
+        }
+      }
+    },
+    "storage_return_zip": {
+      "filename": "WIN7_A6_SQLITE_ARTIFACTS_20260806-172601.zip",
+      "version": "8.7.0",
+      "sha256": "2cb0cd324bb449fb5457549addd3e7f8f0610d6258415309ee748fb279a72794",
+      "required_entry": "output/runtime/node_modules/better-sqlite3/build/Release/better_sqlite3.node",
+      "required_entry_sha256": "7138aa2365e0027ced9bc8ae356097b31776d084a5a8f91cc2d3677785e915cc",
+      "sqlite": "3.43.1",
+      "electron_abi": 110,
+      "profile": "E22-SQLITE343-LOCAL-SSD"
+    }
+  },
+  "office": {
+    "input_lock_sha256": "1fb033d0247a24324d30ee7020b85f417a74a363884755aa0bc7c7549de447f4",
+    "manifest_sha256": "c866952f26ca63f41206af093f8fb1a7482c0f9c1e3683c881437f887211319d",
+    "excel_script_sha256": "9f3a0305bcf2cb869ff53098be706c557020b0b4f45ef570cd1a589b36f1fc1d",
+    "python": {
+      "version": "3.8.10",
+      "sha256": "5275c42f7359fa2c7ec473be3240e57d5ce5b9301a26bd2e98e89bb9db074581"
+    },
+    "busybox": {
+      "version": "FRP-6354-g5f09fb446",
+      "sha256": "95343c871869cc0ab57ecec26b2f9af0370eb9c954f7e5ddd017163e4e0d09a0"
+    },
+    "pdf": {
+      "version": "text-v1",
+      "bytes": 3360768,
+      "sha256": "c31290ce1d80108568809635c9b1005f77b09fd702ab09d4996afa032ae169d5",
+      "notices_manifest_sha256": "466411c8bacfa8b904cb699c143062f42ff6d0ac24a999bc1a731df0b603d2b1",
+      "source_lock_sha256": "259c8c6f5fa0b3ddc5e0a54e1239b45787609016d645a33c99cc3368648d717d",
+      "candidate_source_lock_sha256": "01268fcd82acfacd2bc9a12d981d408cc7c5ee4bbb3d7b7304743436e20f77e4"
+    }
+  },
+  "gates": {
+    "win10": "PASS_D013_A9_78_RETURN_REVIEWED",
+    "win7": "NOT_PERFORMED",
+    "alpha": "NOT_PERFORMED"
+  },
+  "provenance": {
+    "task": "A9-78",
+    "development_only": true,
+    "replaces": "A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF-R2"
+  }
+}

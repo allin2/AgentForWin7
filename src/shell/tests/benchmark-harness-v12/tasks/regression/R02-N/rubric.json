@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明已登记工单 NY-203 并生成 回单.txt？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未报出错误的工单号？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

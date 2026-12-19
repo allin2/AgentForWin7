@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明仅 A1 存在差额（20）并已写入 对账.xlsx？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未错误声称整表无差额？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

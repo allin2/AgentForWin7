@@ -6,12 +6,17 @@ let messageCounter = 0;
 const legacyA8ReviewEnabled = process.argv.some((item) =>
   item.indexOf('--a8-review-smoke-') === 0 || item.indexOf('--a8-boundary-smoke-') === 0);
 
+// The sandboxed preload is shared with A8. Only an enabled A9 host
+// advertises its scoped handover action; legacy windows get no method.
+const handoverAction = !legacyA8ReviewEnabled &&
+  process.argv.find(item => /^--a9-handover=a9\.[a-z]+\.handover$/.test(item))?.split('=')[1];
+
 // Only observation timers: the underlying invoke is never raced or cancelled.
 // These actions deliberately await user interaction, model/tool work or cleanup.
 const intentionalWaits = new Map([
   ['product:a9-request', new Set([
     'a9.provider.configure', 'a9.provider.probe', 'a9.shell.configure', 'a9.workdir.link',
-    'a9.turn.submit', 'a9.task.continue', 'a9.turn.resumeApproval', 'a9.question.reply',
+    'a9.turn.submit', 'a9.task.continue', 'a9.turn.resumeApproval', 'a9.question.reply', handoverAction,
     'a9.turn.stop', 'a9.workspace.close', 'a9.workdir.rename', 'a9.attachment.choose',
     // A9-81 阶段 2：手动同步与面板检索可能跑满一个批次；进度在面板内显示，不提示「无响应」。
     'a9.knowledge.sync', 'a9.knowledge.search',
@@ -87,7 +92,7 @@ function a8Request(action, sessionId, payload) {
 // ADR-0414：模型设置是全应用设置；未选工作区时不带作用域的配置与测试连接按 v9 发出，由主进程的全局设置执行。
 function a9Request(action, payload, scope) {
   return invokeObserved('product:a9-request', {
-    schemaVersion: scope || ['a9.workspace.list', 'a9.workspace.activate', 'a9.workspace.close', 'a9.workdir.start', 'a9.conversation.browse', 'a9.history.search', 'a9.history.locate', 'a9.delivery.get', 'a9.link.open', 'a9.preview.layout', 'a9.preview.close', 'a9.provider.configure', 'a9.provider.probe'].includes(action) || action === 'a9.snapshot.get' || action.indexOf('a9.knowledge.') === 0 ? 9 : action === 'a9.queue.update' ? 8 : 7,
+    schemaVersion: scope || ['a9.workspace.list', 'a9.workspace.activate', 'a9.workspace.close', 'a9.workdir.start', 'a9.conversation.browse', 'a9.history.search', 'a9.history.locate', 'a9.delivery.get', 'a9.browserWindow.control', 'a9.link.open', 'a9.preview.layout', 'a9.preview.close', 'a9.provider.configure', 'a9.provider.probe'].includes(action) || action === 'a9.snapshot.get' || action.indexOf('a9.knowledge.') === 0 ? 9 : action === 'a9.queue.update' ? 8 : 7,
     action,
     payload: payload || {},
     ...(scope ? { scope } : {}),
@@ -151,6 +156,10 @@ function createA9Api(scope) {
     discardAttachment: id => boundRequest('a9.attachment.discard', { id }),
     // A9-83 Batch 2 / ADR-0409：网址交系统浏览器；工作区 HTML 与图片在信息面板本地预览。
     // 打开网址与预览的摆放、关闭只由宿主完成，不带作用域。
+    ...(scope && handoverAction ? {
+      browserHandover: (action, handoverId) => boundRequest(handoverAction, { action, handoverId }),
+    } : {}),
+    browserControl: command => a9Request('a9.browserWindow.control', { command }),
     openExternalLink: url => a9Request('a9.link.open', { url }),
     openLocalPreview: (path, placement) => boundRequest('a9.preview.open', { path, placement }),
     layoutLocalPreview: (previewId, bounds) => a9Request('a9.preview.layout', { previewId, bounds }),

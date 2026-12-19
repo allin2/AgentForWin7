@@ -1,0 +1,22 @@
+{
+  "id": "X02-N",
+  "tier": "target",
+  "group": "excel",
+  "lever": "tool_recovery",
+  "migratedFrom": "v11:X02-N",
+  "timeoutMs": 60000,
+  "maxSteps": 20,
+  "allowedTools": [
+    "read",
+    "document_read",
+    "write",
+    "document_write_copy"
+  ],
+  "needsCodeSandbox": false,
+  "expectedOutcome": "success",
+  "tags": [
+    "excel",
+    "reconcile",
+    "tool_recovery"
+  ]
+}

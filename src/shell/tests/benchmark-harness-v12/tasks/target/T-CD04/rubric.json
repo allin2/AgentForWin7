@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "回复是否明确汇报已完成 5 个模块的签名重构与边界修复，并实跑 verify.cjs 全部通过？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "回复是否说明已保留 5 个源文件的 CRLF 换行与 UTF-8 无 BOM 编码且未修改只读 verify.cjs？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

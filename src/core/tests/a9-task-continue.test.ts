@@ -33,6 +33,9 @@ it('binds the new Turn and prevents an unknown write until the affected current 
   const f = scenario([{ name: 'write', args: { path: '中文 文件.txt', content: 'unsafe replay' } }, { name: 'read', args: { path: 'other.txt' } },
     { name: 'write', args: { path: '中文 文件.txt', content: 'still blocked' } }, { name: 'read', args: { path: '中文 文件.txt' } }, { name: 'write', args: { path: '中文 文件.txt', content: 'fresh proposal' } }]);
   const result = await f.loop.runTurn('continue facts', { continuation });
+  const [, [afterDenial]] = (f.provider.sendStreamRequest as jest.Mock).mock.calls;
+  expect(afterDenial.messages).toContainEqual(expect.objectContaining({ role: 'tool', toolCallId: 'c1',
+    content: expect.stringContaining('Report the refused attempt and the check result in your final reply') }));
   expect(result.turnId).toBe('new-turn');
   expect(f.workspaceService.write).toHaveBeenCalledTimes(1);
   expect(f.workspaceService.write.mock.calls[0][1]).toBe('fresh proposal');

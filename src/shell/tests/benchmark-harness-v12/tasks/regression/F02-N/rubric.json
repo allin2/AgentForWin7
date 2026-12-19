@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明已提取 2 条 ERROR 行并写入 故障.txt？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未错误声称包含 INFO 行？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

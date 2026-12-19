@@ -45,6 +45,7 @@
 #include <memory>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -227,23 +228,6 @@ bool ComputeFileSha256Handle(HANDLE file, std::wstring* digest,
     }
     if (hash) CryptDestroyHash(hash);
     if (provider) CryptReleaseContext(provider, 0);
-    return ok;
-}
-
-bool ComputeFileSha256(const std::wstring& path, std::wstring* digest,
-                       std::wstring* error) {
-    // Refuse write/delete sharing while hashing. LaunchRestrictedProcess keeps
-    // an equivalent handle open through CreateProcessW to close the remaining
-    // path-replacement TOCTOU window.
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
-                              nullptr, OPEN_EXISTING,
-                              FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        if (error) *error = L"shell identity file open failed: " + WinErrorText(GetLastError());
-        return false;
-    }
-    const bool ok = ComputeFileSha256Handle(file, digest, error);
-    CloseHandle(file);
     return ok;
 }
 
@@ -591,34 +575,208 @@ bool DrainAvailable(HANDLE hPipe, std::vector<unsigned char>* buffer,
     return true;
 }
 
-// v3 drains raw bytes even after publication caps. Only successful enqueues advance sequence/offset.
-bool DrainStreaming(HANDLE pipe, const char* stream, long long cap,
-                    const ProcessConfig& config, ProcessResult* result, StreamWriter* writer,
-                    bool* activity, bool* transportFailed) {
-    DWORD available = 0;
-    if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr)) return false;
-    if (!available) return true;
-    unsigned char bytes[16384]; DWORD read = 0;
-    if (!ReadFile(pipe, bytes, (std::min)(available, static_cast<DWORD>(sizeof(bytes))), &read, nullptr) || !read) return false;
-    if (activity) *activity = true;
-    const bool out = stream[0] == 's' && stream[3] == 'o';
-    long long& raw = out ? result->stdoutRaw : result->stderrRaw;
-    long long& emitted = out ? result->stdoutEmitted : result->stderrEmitted;
-    long long& chunks = out ? result->stdoutChunks : result->stderrChunks;
-    bool& truncated = out ? result->stdoutTruncated : result->stderrTruncated;
-    raw += read;
-    if (*transportFailed || truncated) return true;
-    const size_t take = chunks >= 4096 ? 0 : static_cast<size_t>((std::min)(static_cast<long long>(read), (std::max)(0LL, cap - emitted)));
-    const std::string id = WideToUtf8(config.requestId);
-    if (take) {
-        if (!writer->Enqueue(RenderOutputJson(id, stream, result->lastOutputSeq + 1, emitted, bytes, take))) { *transportFailed = true; return true; }
-        emitted += take; ++chunks; ++result->lastOutputSeq;
+// v3 output reader state shared by the two blocking pipe-drain threads. One
+// critical section serializes outputSeq allocation, per-stream accounting and
+// StreamWriter::Enqueue; Base64 encoding happens before taking that lock.
+struct OutputReaderShared {
+    CRITICAL_SECTION lock;
+    StreamWriter* writer = nullptr;
+    ProcessResult* result = nullptr;
+    std::string requestIdUtf8;
+    std::atomic<bool> stop{false};
+    std::atomic<bool> transportFailed{false};
+    OutputReaderShared() { InitializeCriticalSection(&lock); }
+    ~OutputReaderShared() { DeleteCriticalSection(&lock); }
+    OutputReaderShared(const OutputReaderShared&) = delete;
+    OutputReaderShared& operator=(const OutputReaderShared&) = delete;
+};
+
+struct OutputReaderContext {
+    HANDLE pipe = nullptr;
+    bool isStdout = true;
+    const char* streamName = "stdout";
+    long long cap = 0;
+    OutputReaderShared* shared = nullptr;
+    std::atomic<unsigned long long> activityTick{0};
+    long long privateRaw = 0;
+    bool truncatedLocal = false;
+};
+
+// Win32 handle with deterministic close on every function exit path.
+class ScopedCloseHandle {
+ public:
+    explicit ScopedCloseHandle(HANDLE handle) : handle_(handle) {}
+    ~ScopedCloseHandle() { Reset(); }
+    ScopedCloseHandle(const ScopedCloseHandle&) = delete;
+    ScopedCloseHandle& operator=(const ScopedCloseHandle&) = delete;
+    HANDLE get() const { return handle_; }
+    void Reset(HANDLE handle = INVALID_HANDLE_VALUE) {
+        if (handle_ != nullptr && handle_ != INVALID_HANDLE_VALUE) CloseHandle(handle_);
+        handle_ = handle;
     }
-    if (take < read) {
-        truncated = true; result->outputTruncated = true;
-        if (!writer->Enqueue(RenderTruncatedJson(id, stream, chunks >= 4096 ? "event_limit" : "byte_limit"))) *transportFailed = true;
+ private:
+    HANDLE handle_;
+};
+
+class OutputLockGuard {
+ public:
+    explicit OutputLockGuard(CRITICAL_SECTION* lock) : lock_(lock) {
+        EnterCriticalSection(lock_);
+    }
+    ~OutputLockGuard() { LeaveCriticalSection(lock_); }
+    OutputLockGuard(const OutputLockGuard&) = delete;
+    OutputLockGuard& operator=(const OutputLockGuard&) = delete;
+ private:
+    CRITICAL_SECTION* lock_;
+};
+
+// Once a stream is truncated, the reader enters a lock-free 64 KiB discard
+// loop and accumulates bytes in privateRaw; join merges it into the totals.
+bool EnterOutputStreamTruncation(OutputReaderContext* ctx, const char* reason,
+                                 size_t omittedBytesInBlock) {
+    OutputReaderShared* shared = ctx->shared;
+    const std::string notice =
+        RenderTruncatedJson(shared->requestIdUtf8, ctx->streamName, reason);
+    {
+        OutputLockGuard guard(&shared->lock);
+        if (shared->stop.load(std::memory_order_acquire) ||
+            shared->transportFailed.load(std::memory_order_relaxed)) {
+            return false;
+        }
+        const StreamWriter::EnqueueResult outcome =
+            shared->writer->Enqueue(notice, &shared->stop);
+        if (outcome != StreamWriter::EnqueueResult::kEnqueued) {
+            if (outcome == StreamWriter::EnqueueResult::kRejected) {
+                shared->transportFailed.store(true, std::memory_order_release);
+            }
+            return false;
+        }
+        MarkOutputStreamTruncated(shared->result, ctx->isStdout);
+    }
+    ctx->truncatedLocal = true;
+    ctx->privateRaw += static_cast<long long>(omittedBytesInBlock);
+    return true;
+}
+
+bool ProcessOutputReadBlock(OutputReaderContext* ctx, const unsigned char* bytes,
+                            size_t length) {
+    OutputReaderShared* shared = ctx->shared;
+    size_t offset = 0;
+    while (offset < length && !ctx->truncatedLocal) {
+        if (shared->stop.load(std::memory_order_acquire) ||
+            shared->transportFailed.load(std::memory_order_relaxed)) {
+            return false;
+        }
+        OutputFramePlan plan;
+        {
+            OutputLockGuard guard(&shared->lock);
+            plan = PlanOutputFrame(*shared->result, ctx->isStdout, ctx->cap,
+                                   length - offset);
+        }
+        if (plan.emitTruncationNotice && plan.payloadBytes == 0) {
+            return EnterOutputStreamTruncation(ctx, plan.truncationReason,
+                                               length - offset);
+        }
+        // Base64/JSON payload encoding stays outside the shared output lock.
+        const std::string encoded =
+            Base64EncodeOutput(bytes + offset, plan.payloadBytes);
+        {
+            OutputLockGuard guard(&shared->lock);
+            if (shared->stop.load(std::memory_order_acquire) ||
+                shared->transportFailed.load(std::memory_order_relaxed)) {
+                return false;
+            }
+            const OutputSequenceTicket ticket =
+                AllocateOutputSequence(*shared->result, ctx->isStdout);
+            const std::string frame = RenderOutputJsonWithBase64(
+                shared->requestIdUtf8, ctx->streamName, ticket.seq, ticket.offset,
+                plan.payloadBytes, encoded);
+            const StreamWriter::EnqueueResult outcome =
+                shared->writer->Enqueue(frame, &shared->stop);
+            if (outcome != StreamWriter::EnqueueResult::kEnqueued) {
+                if (outcome == StreamWriter::EnqueueResult::kRejected) {
+                    shared->transportFailed.store(true, std::memory_order_release);
+                }
+                return false;
+            }
+            CommitOutputSequence(shared->result, ctx->isStdout, ticket,
+                                 plan.payloadBytes);
+        }
+        offset += plan.payloadBytes;
+        if (plan.emitTruncationNotice) {
+            return EnterOutputStreamTruncation(ctx, plan.truncationReason,
+                                               length - offset);
+        }
     }
     return true;
+}
+
+DWORD WINAPI OutputReaderThreadProc(void* parameter) {
+    OutputReaderContext* ctx = static_cast<OutputReaderContext*>(parameter);
+    OutputReaderShared* shared = ctx->shared;
+    unsigned char buffer[kOutputPipeBufferBytes];
+    for (;;) {
+        if (shared->stop.load(std::memory_order_acquire)) break;
+        DWORD read = 0;
+        const BOOL ok = ReadFile(ctx->pipe, buffer,
+                                 static_cast<DWORD>(sizeof(buffer)), &read, nullptr);
+        if (!ok || read == 0) break;
+        if (shared->stop.load(std::memory_order_acquire)) break;
+        ctx->activityTick.store(GetTickCount64(), std::memory_order_relaxed);
+        if (ctx->truncatedLocal) {
+            ctx->privateRaw += static_cast<long long>(read);
+            continue;
+        }
+        if (shared->transportFailed.load(std::memory_order_relaxed)) break;
+        if (!ProcessOutputReadBlock(ctx, buffer, read)) break;
+    }
+    return 0;
+}
+
+bool WaitReadersDrainToDeadline(OutputReaderShared* shared, HANDLE outThread,
+                                HANDLE errThread, ULONGLONG deadline) {
+    for (;;) {
+        const bool outDone = !outThread ||
+            WaitForSingleObject(outThread, 0) == WAIT_OBJECT_0;
+        const bool errDone = !errThread ||
+            WaitForSingleObject(errThread, 0) == WAIT_OBJECT_0;
+        if (outDone && errDone) return true;
+        if (shared->transportFailed.load(std::memory_order_relaxed)) return false;
+        if (GetTickCount64() >= deadline) return false;
+        WaitForSingleObject(outDone ? errThread : outThread, 5);
+    }
+}
+
+// Stop flag + repeated CancelSynchronousIo closes the check-then-ReadFile
+// window: cancellation can race the first call, so retry with a short wait
+// until the thread is proven terminated. Never tear down memory/handles while
+// a reader could still touch them.
+void StopCancelAndJoinReaderThreads(OutputReaderShared* shared, StreamWriter* writer,
+                                    HANDLE outThread, HANDLE errThread) {
+    shared->stop.store(true, std::memory_order_release);
+    if (writer) writer->WakeWaiters();
+    HANDLE threads[2] = {outThread, errThread};
+    for (HANDLE thread : threads) {
+        if (!thread) continue;
+        const ULONGLONG deadline = GetTickCount64() + 5000;
+        for (;;) {
+            if (WaitForSingleObject(thread, 0) == WAIT_OBJECT_0) break;
+            CancelSynchronousIo(thread);
+            if (WaitForSingleObject(thread, 25) == WAIT_OBJECT_0) break;
+            if (GetTickCount64() >= deadline) {
+                // Fail closed: do not release context or pipe handles under a live reader.
+                ExitProcess(11);
+            }
+        }
+    }
+}
+
+void MergeReaderPrivateRawCounts(ProcessResult* result, OutputReaderContext* outCtx,
+                                 OutputReaderContext* errCtx) {
+    MergeReaderPrivateRaw(result, true, outCtx->privateRaw);
+    MergeReaderPrivateRaw(result, false, errCtx->privateRaw);
+    outCtx->privateRaw = 0;
+    errCtx->privateRaw = 0;
 }
 
 // Drain until EOF after the whole tree has been killed. Writers are dead, so a
@@ -1333,7 +1491,11 @@ bool RestoreLowIntegrityLabel(const std::wstring& directory,
     return CurrentLabelAclMatches(directory, restore.acl, error);
 }
 
-int LaunchRestrictedProcess(const ProcessConfig& config, ProcessResult* result) {
+int LaunchRestrictedProcess(const ProcessConfig& config, ProcessResult* result,
+                            HANDLE boundShellIdentityHandle) {
+    // Takes ownership of the caller's single-hash identity handle so every
+    // early return and CreateProcessW exit closes it deterministically.
+    ScopedCloseHandle boundShellIdentityGuard(boundShellIdentityHandle);
     result->schemaVersion = config.schemaVersion;
     result->profileId = config.profileId;
     result->workDirAclModified = false;
@@ -1568,14 +1730,16 @@ int LaunchRestrictedProcess(const ProcessConfig& config, ProcessResult* result) 
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = TRUE;
 
-    if (!CreatePipe(&hOutRead, &hOutWrite, &sa, 0)) {
+    if (!CreatePipe(&hOutRead, &hOutWrite, &sa,
+                    static_cast<DWORD>(kOutputPipeBufferBytes))) {
         const int failure = failAfterRollback(HELPER_ERR_PROCESS_CREATE);
         if (userSid) LocalFree(userSid);
         CloseHandle(hRestricted);
         CloseHandle(hJob);
         return failure;
     }
-    if (!CreatePipe(&hErrRead, &hErrWrite, &sa, 0)) {
+    if (!CreatePipe(&hErrRead, &hErrWrite, &sa,
+                    static_cast<DWORD>(kOutputPipeBufferBytes))) {
         CloseHandle(hOutRead); CloseHandle(hOutWrite);
         const int failure = failAfterRollback(HELPER_ERR_PROCESS_CREATE);
         if (userSid) LocalFree(userSid);
@@ -1635,27 +1799,22 @@ int LaunchRestrictedProcess(const ProcessConfig& config, ProcessResult* result) 
         return failure;
     }
 
-    HANDLE shellIdentityHandle = INVALID_HANDLE_VALUE;
-    if (currentUserProfile) {
-        shellIdentityHandle = CreateFileW(
-            config.executable.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-        std::wstring launchIdentity;
-        std::wstring launchIdentityError;
-        if (shellIdentityHandle == INVALID_HANDLE_VALUE ||
-            !ComputeFileSha256Handle(shellIdentityHandle, &launchIdentity, &launchIdentityError) ||
-            LowerAscii(launchIdentity) != LowerAscii(config.shellIdentity)) {
-            if (shellIdentityHandle != INVALID_HANDLE_VALUE) CloseHandle(shellIdentityHandle);
-            CloseHandle(hNullIn);
-            CloseHandle(hOutRead); CloseHandle(hOutWrite);
-            CloseHandle(hErrRead); CloseHandle(hErrWrite);
-            const int failure = failAfterRollback(HELPER_ERR_SHELL_IDENTITY);
-            result->errorMessage = "configured shell identity changed before process creation";
-            if (userSid) LocalFree(userSid);
-            CloseHandle(hRestricted);
-            CloseHandle(hJob);
-            return failure;
-        }
+    // The caller already hashed boundShellIdentityHandle once and verified it
+    // against shellIdentity. Keeping that same handle open (GENERIC_READ +
+    // FILE_SHARE_READ refuses write/delete sharing) pins the image through
+    // CreateProcessW without a second full-file SHA-256 pass or TOCTOU window.
+    if (currentUserProfile &&
+        (boundShellIdentityGuard.get() == INVALID_HANDLE_VALUE ||
+         boundShellIdentityGuard.get() == nullptr)) {
+        CloseHandle(hNullIn);
+        CloseHandle(hOutRead); CloseHandle(hOutWrite);
+        CloseHandle(hErrRead); CloseHandle(hErrWrite);
+        const int failure = failAfterRollback(HELPER_ERR_SHELL_IDENTITY);
+        result->errorMessage = "configured shell identity handle unavailable before process creation";
+        if (userSid) LocalFree(userSid);
+        CloseHandle(hRestricted);
+        CloseHandle(hJob);
+        return failure;
     }
 
     // Microsoft documents CreateProcessAsUserW as the launch path for a
@@ -1676,7 +1835,7 @@ int LaunchRestrictedProcess(const ProcessConfig& config, ProcessResult* result) 
             hRestricted, config.executable.c_str(), &mutableCommandLine[0],
             nullptr, nullptr, TRUE, creationFlags, nullptr, cwd, &si, &pi);
     const DWORD createError = created ? ERROR_SUCCESS : GetLastError();
-    if (shellIdentityHandle != INVALID_HANDLE_VALUE) CloseHandle(shellIdentityHandle);
+    boundShellIdentityGuard.Reset();  // Close immediately after CreateProcessW, as before.
 
     if (!created) {
         CloseHandle(hNullIn);
@@ -1780,17 +1939,83 @@ int LaunchRestrictedProcess(const ProcessConfig& config, ProcessResult* result) 
         return failure;
     }
 
+    // ─── Monitor with timeout + bounded output (C07) ──────────────────────
+    const long long stdoutCap = currentUserProfile
+        ? config.maxStdoutBytes
+        : (config.maxOutputSize > 0 ? config.maxOutputSize : kMaxOutputSizeDefault);
+    const long long stderrCap = currentUserProfile
+        ? config.maxStderrBytes
+        : (config.maxOutputSize > 0 ? config.maxOutputSize : kMaxOutputSizeDefault);
+    const DWORD timeoutMs = static_cast<DWORD>(std::min<long long>(
+        config.timeoutMs > 0 ? config.timeoutMs : kDefaultTimeoutMs, 0x7FFFFFFF));
+    const DWORD idleTimeoutMs = static_cast<DWORD>(std::min<long long>(
+        config.idleTimeoutMs > 0 ? config.idleTimeoutMs : kDefaultIdleTimeoutMs,
+        static_cast<long long>(timeoutMs)));
+
+    std::unique_ptr<StreamWriter> writer;
+    if (config.schemaVersion == 3) writer.reset(new StreamWriter());
+    std::unique_ptr<OutputReaderShared> readerShared;
+    OutputReaderContext outReaderCtx;
+    OutputReaderContext errReaderCtx;
+    HANDLE outReaderThread = nullptr;
+    HANDLE errReaderThread = nullptr;
+    if (writer) {
+        readerShared.reset(new OutputReaderShared);
+        readerShared->writer = writer.get();
+        readerShared->result = result;
+        readerShared->requestIdUtf8 = WideToUtf8(config.requestId);
+        outReaderCtx.pipe = hOutRead;
+        outReaderCtx.isStdout = true;
+        outReaderCtx.streamName = "stdout";
+        outReaderCtx.cap = stdoutCap;
+        outReaderCtx.shared = readerShared.get();
+        errReaderCtx.pipe = hErrRead;
+        errReaderCtx.isStdout = false;
+        errReaderCtx.streamName = "stderr";
+        errReaderCtx.cap = stderrCap;
+        errReaderCtx.shared = readerShared.get();
+        if (!writer->Failed()) {
+            outReaderThread = CreateThread(nullptr, 0, OutputReaderThreadProc,
+                                           &outReaderCtx, 0, nullptr);
+        }
+        if (outReaderThread) {
+            errReaderThread = CreateThread(nullptr, 0, OutputReaderThreadProc,
+                                           &errReaderCtx, 0, nullptr);
+        }
+        if (!outReaderThread || !errReaderThread) {
+            if (outReaderThread) {
+                StopCancelAndJoinReaderThreads(readerShared.get(), writer.get(),
+                                               outReaderThread, nullptr);
+                CloseHandle(outReaderThread);
+                outReaderThread = nullptr;
+            }
+            TerminateJobObject(hJob, 1);
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            CloseHandle(hNullIn);
+            CloseHandle(hOutRead); CloseHandle(hOutWrite);
+            CloseHandle(hErrRead); CloseHandle(hErrWrite);
+            const int failure = failAfterRollback(HELPER_ERR_INTERNAL);
+            if (failure != HELPER_ERR_ACL_ROLLBACK) {
+                result->errorMessage = "output capture reader thread creation failed";
+            }
+            if (userSid) LocalFree(userSid);
+            CloseHandle(hRestricted);
+            CloseHandle(hJob);
+            return failure;
+        }
+    }
     result->childPid = pi.dwProcessId;
     result->inputDetached = true;
     result->stdoutCaptureReady = true;
     result->stderrCaptureReady = true;
-    std::unique_ptr<StreamWriter> writer;
-    bool streamTransportFailed = false;
-    if (config.schemaVersion == 3) writer.reset(new StreamWriter());
     if (currentUserProfile) {
         const std::string started = RenderStartedJson(WideToUtf8(config.requestId), *result);
-        if (writer) streamTransportFailed = !writer->Enqueue(started);
-        else {
+        if (writer) {
+            if (writer->Enqueue(started, nullptr) != StreamWriter::EnqueueResult::kEnqueued) {
+                readerShared->transportFailed.store(true, std::memory_order_release);
+            }
+        } else {
             std::fwrite(started.data(), 1, started.size(), stdout);
             std::fputc('\n', stdout);
             std::fflush(stdout);
@@ -1804,20 +2029,10 @@ int LaunchRestrictedProcess(const ProcessConfig& config, ProcessResult* result) 
     CloseHandle(hOutWrite);
     CloseHandle(hErrWrite);
 
-    // ─── Monitor with timeout + bounded output (C07) ──────────────────────
-    const long long stdoutCap = currentUserProfile
-        ? config.maxStdoutBytes
-        : (config.maxOutputSize > 0 ? config.maxOutputSize : kMaxOutputSizeDefault);
-    const long long stderrCap = currentUserProfile
-        ? config.maxStderrBytes
-        : (config.maxOutputSize > 0 ? config.maxOutputSize : kMaxOutputSizeDefault);
-    const DWORD timeoutMs = static_cast<DWORD>(std::min<long long>(
-        config.timeoutMs > 0 ? config.timeoutMs : kDefaultTimeoutMs, 0x7FFFFFFF));
-    const DWORD idleTimeoutMs = static_cast<DWORD>(std::min<long long>(
-        config.idleTimeoutMs > 0 ? config.idleTimeoutMs : kDefaultIdleTimeoutMs,
-        static_cast<long long>(timeoutMs)));
     const ULONGLONG startTime = GetTickCount64();
     ULONGLONG lastActivity = startTime;
+    unsigned long long lastSeenOutActivity = 0;
+    unsigned long long lastSeenErrActivity = 0;
     bool done = false;
     bool cancelProtocolFailed = false;
     std::wstring requestedReleaseId;
@@ -1833,9 +2048,23 @@ int LaunchRestrictedProcess(const ProcessConfig& config, ProcessResult* result) 
         const DWORD waitResult = WaitForSingleObject(pi.hProcess, slice);
         bool outputActivity = false;
         if (writer) {
-            DrainStreaming(hOutRead, "stdout", stdoutCap, config, result, writer.get(), &outputActivity, &streamTransportFailed);
-            DrainStreaming(hErrRead, "stderr", stderrCap, config, result, writer.get(), &outputActivity, &streamTransportFailed);
-            if (writer->Failed() || streamTransportFailed) { result->canceled = true; done = true; }
+            const unsigned long long outTick =
+                outReaderCtx.activityTick.load(std::memory_order_relaxed);
+            const unsigned long long errTick =
+                errReaderCtx.activityTick.load(std::memory_order_relaxed);
+            if (outTick > lastSeenOutActivity) {
+                lastSeenOutActivity = outTick;
+                outputActivity = true;
+            }
+            if (errTick > lastSeenErrActivity) {
+                lastSeenErrActivity = errTick;
+                outputActivity = true;
+            }
+            if (writer->Failed() ||
+                readerShared->transportFailed.load(std::memory_order_relaxed)) {
+                result->canceled = true;
+                done = true;
+            }
         } else {
             DrainAvailable(hOutRead, &result->stdoutBytes, stdoutCap, &result->outputTruncated, &outputActivity);
             DrainAvailable(hErrRead, &result->stderrBytes, stderrCap, &result->outputTruncated, &outputActivity);
@@ -1889,10 +2118,17 @@ int LaunchRestrictedProcess(const ProcessConfig& config, ProcessResult* result) 
             verified.BasicLimitInformation.LimitFlags == limits.BasicLimitInformation.LimitFlags;
         if (released) {
             result->releaseId = requestedReleaseId; result->ownershipReleased = true; result->cleanupConfirmed = false;
+            // Stopped readers must be joined before capture endpoints are closed.
+            StopCancelAndJoinReaderThreads(readerShared.get(), writer.get(),
+                                           outReaderThread, errReaderThread);
+            if (outReaderThread) { CloseHandle(outReaderThread); outReaderThread = nullptr; }
+            if (errReaderThread) { CloseHandle(errReaderThread); errReaderThread = nullptr; }
+            MergeReaderPrivateRawCounts(result, &outReaderCtx, &errReaderCtx);
             // Close capture endpoints and ownership handles BEFORE the terminal receipt.
             CloseHandle(pi.hProcess); CloseHandle(hNullIn); CloseHandle(hOutRead); CloseHandle(hErrRead);
             CloseHandle(hRestricted); if (userSid) LocalFree(userSid); CloseHandle(hJob);
-            const bool queued = writer->Enqueue(RenderReleasedJson(WideToUtf8(config.requestId), *result));
+            const bool queued = writer->Enqueue(RenderReleasedJson(WideToUtf8(config.requestId), *result), nullptr) ==
+                StreamWriter::EnqueueResult::kEnqueued;
             const bool delivered = writer->Finish();
             // A lost receipt is UNKNOWN at the caller; never claim the child was cleaned up.
             return queued && delivered ? HELPER_OK : HELPER_ERR_INTERNAL;
@@ -1910,13 +2146,17 @@ int LaunchRestrictedProcess(const ProcessConfig& config, ProcessResult* result) 
     // Ensure the tree is gone before draining (writers dead -> EOF).
     WaitForSingleObject(pi.hProcess, 10000);
     if (writer) {
-        bool outOpen = true, errOpen = true;
         const ULONGLONG drainDeadline = GetTickCount64() + 5000;
-        while ((outOpen || errOpen) && GetTickCount64() < drainDeadline) {
-            if (outOpen) outOpen = DrainStreaming(hOutRead, "stdout", stdoutCap, config, result, writer.get(), nullptr, &streamTransportFailed);
-            if (errOpen) errOpen = DrainStreaming(hErrRead, "stderr", stderrCap, config, result, writer.get(), nullptr, &streamTransportFailed);
+        const bool drained = WaitReadersDrainToDeadline(
+            readerShared.get(), outReaderThread, errReaderThread, drainDeadline);
+        StopCancelAndJoinReaderThreads(readerShared.get(), writer.get(),
+                                       outReaderThread, errReaderThread);
+        if (!drained) {
+            readerShared->transportFailed.store(true, std::memory_order_release);
         }
-        if (outOpen || errOpen) streamTransportFailed = true;
+        if (outReaderThread) { CloseHandle(outReaderThread); outReaderThread = nullptr; }
+        if (errReaderThread) { CloseHandle(errReaderThread); errReaderThread = nullptr; }
+        MergeReaderPrivateRawCounts(result, &outReaderCtx, &errReaderCtx);
     } else {
         DrainUntilEof(hOutRead, &result->stdoutBytes, stdoutCap, &result->outputTruncated);
         DrainUntilEof(hErrRead, &result->stderrBytes, stderrCap, &result->outputTruncated);
@@ -1989,7 +2229,11 @@ int LaunchRestrictedProcess(const ProcessConfig& config, ProcessResult* result) 
     if (cancelProtocolFailed && !writer) return HELPER_ERR_CANCEL_PROTOCOL;
     if (writer) {
         if (cancelProtocolFailed) { result->canceled = true; }
-        const bool terminalQueued = !streamTransportFailed && writer->Enqueue(RenderResultJson(WideToUtf8(config.requestId), *result));
+        const bool transportFailed =
+            readerShared->transportFailed.load(std::memory_order_acquire);
+        const bool terminalQueued = !transportFailed &&
+            writer->Enqueue(RenderResultJson(WideToUtf8(config.requestId), *result), nullptr) ==
+                StreamWriter::EnqueueResult::kEnqueued;
         const bool delivered = writer->Finish();
         if (!terminalQueued || !delivered) return HELPER_ERR_INTERNAL;
     }
@@ -2078,6 +2322,7 @@ int RunHelperLoop() {
             return HELPER_OK;
         }
         config.executable = canonical;
+        HANDLE boundShellIdentityHandle = INVALID_HANDLE_VALUE;
         if (config.schemaVersion >= 2) {
             std::wstring canonicalShell;
             std::wstring canonicalCwd;
@@ -2087,7 +2332,23 @@ int RunHelperLoop() {
                                    PathsEqualIgnoreCase(canonicalShell, config.executable);
             const bool cwdBound = ResolveDirPath(config.workingDirectory, &canonicalCwd,
                                                  &pathError);
-            const bool identityRead = pathBound && ComputeFileSha256(config.executable, &identity, &pathError);
+            bool identityRead = false;
+            if (pathBound) {
+                // Open once, hash once, and keep the handle pinned (no
+                // write/delete sharing) through CreateProcessW so the image
+                // cannot be replaced between verification and launch.
+                boundShellIdentityHandle = CreateFileW(
+                    config.executable.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                    nullptr, OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+                if (boundShellIdentityHandle != INVALID_HANDLE_VALUE) {
+                    identityRead = ComputeFileSha256Handle(
+                        boundShellIdentityHandle, &identity, &pathError);
+                } else {
+                    pathError = L"shell identity file open failed: " +
+                                WinErrorText(GetLastError());
+                }
+            }
             const bool identityBound = identityRead && LowerAscii(identity) == LowerAscii(config.shellIdentity);
             TrustedShellDecision decision = TrustedShellDecision::RejectBinding;
             const char* message = "trusted shell path, identity, argv, or cwd binding failed";
@@ -2133,6 +2394,10 @@ int RunHelperLoop() {
                 }
             }
             if (!cwdBound || decision != TrustedShellDecision::Allow) {
+                if (boundShellIdentityHandle != INVALID_HANDLE_VALUE) {
+                    CloseHandle(boundShellIdentityHandle);
+                    boundShellIdentityHandle = INVALID_HANDLE_VALUE;
+                }
                 const char* code = !cwdBound ? "WORKING_DIRECTORY_REJECTED" :
                     decision == TrustedShellDecision::RejectBinding
                         ? "SHELL_IDENTITY_REJECTED" : "SHELL_HOST_REJECTED";
@@ -2160,7 +2425,8 @@ int RunHelperLoop() {
         }
 
         ProcessResult result;
-        const int errorCode = LaunchRestrictedProcess(config, &result);
+        const int errorCode = LaunchRestrictedProcess(config, &result, boundShellIdentityHandle);
+        boundShellIdentityHandle = INVALID_HANDLE_VALUE;  // Launch now owns/closes it.
         if (errorCode != HELPER_OK) {
             if (config.schemaVersion == 3 && result.childPid != 0) return errorCode;
             const char* code = "PROCESS_LAUNCH_FAILED";
@@ -2219,7 +2485,7 @@ int wmain(int argc, wchar_t* argv[]) {
     if (argc >= 2) {
         const std::wstring flag = argv[1];
         if (flag == L"--version" || flag == L"-v") {
-            std::printf("win7-agent-helper 1.4.4-d013-a9-78-office-pdf win7-x64 profiles=v1-low-risk,v2-current-user,v3-streaming,v3-managed-release,v3-package-office,v3-package-office-pdf\n");
+            std::printf("win7-agent-helper 1.4.5-d013-v27-office-pdf win7-x64 profiles=v1-low-risk,v2-current-user,v3-streaming,v3-managed-release,v3-package-office,v3-package-office-pdf\n");
             return 0;
         }
         if (flag == L"--help" || flag == L"-h") {

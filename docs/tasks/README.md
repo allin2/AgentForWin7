@@ -7,6 +7,22 @@
 历史合同保留原状态与未关闭义务；不构成当前实施授权，也不改判原候选。
 任务书路径保持稳定，不通过移动文件表达生命周期。
 
+### A9 Harness W1-C 独立 v12 评测引擎与高梯度种子难题（2026-12-17）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。范围为独立 v12 评测引擎与 5 道离线确定性高梯度种子难题（`T-CD04`、`T-OF01`、`T-LC04`、`T-DL01`、`T-XM01`）。见 [A9_HARNESS_BENCHMARK_V12.md](../plans/A9_HARNESS_BENCHMARK_V12.md)。
+
+### A9 Harness 阶段 3 第一轮产品修复（2026-12-17）
+
+状态为 `APPROVED_FOR_IMPLEMENTATION`。范围为知识工具参数指引、工具可见性提示和接续核查。
+
+- 产品修复限定 12 个文件。保留浏览器两阶段功能、安全边界、工具接口、权限与接续硬门。评测引擎由独立任务交付。
+- 开发机验证范围包括 `verify:quick`、Core/Gateway/Shell 离线单测、`visibleTools === undefined` 既有行为逐字节核验、`docs:check` 与 `git diff --check`。身份、完整性或必需验证失败即停下游。
+- 真实模型复测、Win10/Win7 实机与正式门 A/B 为 `NOT_PERFORMED`。
+
+### A9 内置浏览器第一阶段（2026-12-16）
+
+任务书状态为 `APPROVED_FOR_IMPLEMENTATION`。范围为 ADR-0423 内网只读浏览、窗口管理与打包。
+
 ### CI 49190050869 跨平台回归修复（2026-12-14）
 
 状态为 `APPROVED_FOR_IMPLEMENTATION`。负责人批准在 `allin2/bot-fix-ci-49190050869` 从私有 `staging/main` 的 `7602eff9` 修复 Gateway 验证旅程和 Workspace 文件身份回归。
@@ -700,6 +716,8 @@ A9-74 为收件箱与提醒的主线任务号。源分支 box/a9-72-inbox-remind
 
 | 任务书 | 类型 | 状态 | Phase-Gate | Win7 验证 |
 |---|---|---|---|---|
+| [A9 内置浏览器第二阶段（ADR-0424）](A9_BROWSER_PR2.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_BROWSER_PR2_IMPLEMENTATION_AUTHORIZED | NOT_PERFORMED |
+| [A9 内置浏览器第一阶段（ADR-0423）](A9_BROWSER_PR1.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_BROWSER_PR1_IMPLEMENTATION_AUTHORIZED | NOT_PERFORMED |
 | [A9-83（输入框附件与全自动、系统浏览器与本地预览、权限三选一，ADR-0407、ADR-0408、ADR-0409、ADR-0410）](A9_83_COMPOSER_ATTACHMENTS_AND_FULL_AUTO.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_83_BATCH2_DEVELOPER_VERIFIED | DEV_CHANNEL |
 | [A9-82（工作台 UI/UX 融合改造，ADR-0403、ADR-0404、ADR-0405、ADR-0406）](A9_82_WORKBENCH_UIUX_FUSION.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_82_BATCH3_DEVELOPER_VERIFIED | NOT_PERFORMED |
 | [A9-81（本地知识管理与对话记忆检索，阶段 1 已实施，ADR-0400、ADR-0416）](A9_81_KNOWLEDGE_MANAGEMENT_RAG.md) | PRODUCT_EXPERIENCE | APPROVED_FOR_IMPLEMENTATION | A9_81_PHASE1_CLOUD_LINUX_VERIFIED | NOT_PERFORMED |

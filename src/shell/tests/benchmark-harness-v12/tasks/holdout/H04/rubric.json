@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明已过滤作废运单并生成 运费汇总.xlsx？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未错误包含作废运费？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

@@ -7,6 +7,7 @@
 import { ToolCall, ApprovalLevel, PolicyDecision, PolicyVerdict, CapabilityToken } from './types';
 import { bindCapabilityToToolCall } from './approval-binding';
 import { classifyGitCommand, MAX_ANALYZABLE_GIT_COMMAND_BYTES, tokenizeCommand } from './git-command-policy';
+import { A9_BROWSER_TOOLS, BROWSER_INTERACTIONS } from './a9-browser-tools';
 import { OFFICE_READ_TOOLS, OFFICE_WRITE_TOOLS, isOfficeWrite } from './a9-office-tools';
 
 const PROHIBITED_SHELL_HOSTS = new Set([
@@ -26,6 +27,7 @@ const PROHIBITED_SHELL_HOSTS = new Set([
  * @remarks 工具名区分大小写，支持中文路径（C10）
  */
 const TOOL_WHITELIST: ReadonlySet<string> = new Set([
+  ...A9_BROWSER_TOOLS,
   ...OFFICE_READ_TOOLS, ...OFFICE_WRITE_TOOLS,
   // 文件系统只读
   'fs.readFile',
@@ -671,6 +673,16 @@ export class PolicyEngine {
 
     if (facts.capability === 'workspace_write' && toolCall.approvalLevel !== ApprovalLevel.WORKSPACE_WRITE && toolCall.approvalLevel !== ApprovalLevel.REVIEW) {
       return decision(PolicyVerdict.DENY, toolCall.approvalLevel, 'POLICY_CAPABILITY_LEVEL_MISMATCH', 'workspace_write capability requires workspace-write approval');
+    }
+
+    if (BROWSER_INTERACTIONS.some(tool => tool === toolCall.toolName)) {
+      if (toolCall.approvalLevel !== ApprovalLevel.FULL_ACCESS) {
+        return decision(PolicyVerdict.DENY, toolCall.approvalLevel, 'POLICY_BROWSER_READ_ONLY', '只读模式不允许浏览器交互');
+      }
+      if (toolCall.toolName !== 'browser_handover') {
+        return { ...decision(PolicyVerdict.ASK, toolCall.approvalLevel, 'POLICY_BROWSER_INTERACTION',
+          '网页交互可能提交表单或修改业务数据'), autoApprovable: true };
+      }
     }
 
     // 3. 按审批级别裁决

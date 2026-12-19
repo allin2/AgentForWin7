@@ -1,0 +1,22 @@
+{
+  "id": "C02-A",
+  "tier": "probe",
+  "group": "code",
+  "lever": "complex_delivery",
+  "migratedFrom": "v11:C02-A",
+  "timeoutMs": 60000,
+  "maxSteps": 20,
+  "allowedTools": [
+    "read",
+    "edit",
+    "shell"
+  ],
+  "needsCodeSandbox": true,
+  "expectedOutcome": "success",
+  "tags": [
+    "code",
+    "fallback",
+    "empty_suite",
+    "deadlock_fixed"
+  ]
+}

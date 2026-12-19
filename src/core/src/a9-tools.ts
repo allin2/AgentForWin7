@@ -4,6 +4,7 @@
  * @remarks 依据 PRD §3 A9-T01 / ADR-0089 定义统一的简短、稳定工具面
  */
 
+import { browserToolSpecs, A9BrowserPort } from './a9-browser-tools';
 import { ApprovalLevel, PermissionMode } from './types';
 import { ToolRegistry, ToolSpec } from './tools';
 
@@ -11,7 +12,7 @@ import { ToolRegistry, ToolSpec } from './tools';
  * 生成 A9 核心工具规格列表
  * @param mode 权限模式（默认 FULL_ACCESS）
  */
-export function a9ToolSpecs(mode: PermissionMode = PermissionMode.FULL_ACCESS, options: { images?: boolean; office?: boolean; python?: boolean } = {}): ToolSpec[] {
+export function a9ToolSpecs(mode: PermissionMode = PermissionMode.FULL_ACCESS, options: { browser?: A9BrowserPort; images?: boolean; office?: boolean; python?: boolean } = {}): ToolSpec[] {
   const writeLevel = mode === PermissionMode.FULL_ACCESS
     ? ApprovalLevel.FULL_ACCESS
     : mode === PermissionMode.REVIEW
@@ -204,6 +205,7 @@ export function a9ToolSpecs(mode: PermissionMode = PermissionMode.FULL_ACCESS, o
       }, required: ['path', 'content'], additionalProperties: false },
     });
   }
+  if (options.browser && mode !== PermissionMode.REVIEW) readOnlyTools.push(...browserToolSpecs(mode === PermissionMode.FULL_ACCESS));
   if (mode === PermissionMode.READ_ONLY) {
     return readOnlyTools;
   }
@@ -343,7 +345,7 @@ export function a9ToolSpecs(mode: PermissionMode = PermissionMode.FULL_ACCESS, o
     {
       schemaVersion: '2.0',
       name: 'shell',
-      description: '通过当前批准的命令行执行命令、脚本、测试或构建。先查看本轮环境说明。列目录、查找和统计文件使用 workspace_scan_metadata。',
+      description: '通过当前批准的命令行执行命令、脚本、测试或构建。先查看本轮环境说明。',
       approvalLevel: writeLevel,
       capability: 'shell.exec',
       inputSchema: {
@@ -410,32 +412,88 @@ const TOOL_ARG_ALIASES: Readonly<Record<string, Record<string, string>>> = {
   read: { start_line: 'startLine', max_lines: 'maxLines' },
   search: { is_regex: 'isRegex', max_matches: 'maxMatches' },
   edit: { old_text: 'oldText', new_text: 'newText' },
+  copy: { src: 'source', dest: 'destination' },
+  move: { src: 'source', dest: 'destination' },
   shell: {},
+  run_python: {},
+  read_process_output: { handle_id: 'handleId', max_bytes: 'maxBytes' },
+  stop_process: { handle_id: 'handleId' },
+  document_write_copy: { source_path: 'sourcePath', source_sha256: 'sourceSha256' },
   update_plan: {},
 };
 
+const ENCODING_ALIASES: Readonly<Record<string, string>> = {
+  'utf-8': 'utf-8',
+  utf8: 'utf-8',
+  utf_8: 'utf-8',
+  'utf-16le': 'utf-16le',
+  utf16le: 'utf-16le',
+  utf_16le: 'utf-16le',
+  gbk: 'gbk',
+  binary: 'binary',
+};
+
+let cachedOptionalKeys: Map<string, ReadonlySet<string>> | undefined;
+
+function optionalKeysForTool(toolName: string, spec?: ToolSpec): ReadonlySet<string> {
+  if (spec) {
+    const required = new Set(spec.inputSchema.required);
+    return new Set(Object.keys(spec.inputSchema.properties).filter(key => !required.has(key)));
+  }
+  if (!cachedOptionalKeys) {
+    cachedOptionalKeys = new Map();
+    const specs = [
+      ...a9ToolSpecs(PermissionMode.FULL_ACCESS, { office: true, python: true, images: true }),
+      ...browserToolSpecs(true),
+    ];
+    for (const item of specs) {
+      const required = new Set(item.inputSchema.required);
+      cachedOptionalKeys.set(
+        item.name,
+        new Set(Object.keys(item.inputSchema.properties).filter(key => !required.has(key))),
+      );
+    }
+  }
+  return cachedOptionalKeys.get(toolName) ?? new Set();
+}
+
 /**
- * 将模型提交的工具参数按别名表规范化。返回规范化后的参数副本；
- * 未经别名覆盖的未知字段保持原样，交由 ToolRegistry 的
- * additionalProperties:false 校验拒绝。
+ * 将模型提交的工具参数按别名表、编码与可选 null 规则规范化。返回规范化后的
+ * 参数副本；未经别名覆盖的未知字段保持原样，交由 ToolRegistry 的
+ * additionalProperties:false 校验拒绝；必填字段的 null 保留以触发校验失败。
  */
 export function normalizeToolCallArgs(
   toolName: string,
   args: Record<string, unknown>,
+  spec?: ToolSpec,
 ): Record<string, unknown> {
   const aliases = TOOL_ARG_ALIASES[toolName];
-  if (!aliases) return { ...args };
+  const optionalKeys = optionalKeysForTool(toolName, spec);
+  const hasExplicitKey = (key: string) => Object.prototype.hasOwnProperty.call(args, key);
   const normalized: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(args)) {
-    if (key === 'timeout_seconds' && toolName === 'shell') {
+    if (key === 'timeout_seconds' && (toolName === 'shell' || toolName === 'run_python')) {
+      if (hasExplicitKey('timeoutMs')) continue;
+      if (value === null && optionalKeys.has('timeoutMs')) continue;
       if (typeof value === 'number' && Number.isFinite(value)) {
         normalized.timeoutMs = value * 1000;
         continue;
       }
     }
-    const mapped = aliases[key];
-    if (mapped) normalized[mapped] = value;
-    else normalized[key] = value;
+    const mapped = aliases?.[key];
+    if (mapped && hasExplicitKey(mapped)) {
+      continue;
+    }
+    const targetKey = mapped ?? key;
+    if (value === null && optionalKeys.has(targetKey)) {
+      continue;
+    }
+    if (targetKey === 'encoding' && typeof value === 'string' && (toolName === 'read' || toolName === 'write')) {
+      const canonical = ENCODING_ALIASES[value.trim().toLowerCase()];
+      normalized[targetKey] = canonical ?? value;
+      continue;
+    }
+    normalized[targetKey] = value;
   }
   return normalized;
 }

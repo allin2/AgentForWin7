@@ -13,6 +13,16 @@ const baseSha = 'd718d84b018721643e71ee55ad9c108df3b1daa021c2f3438c59f2ca8c52c8d
 const historicalPdfSha = '2cedac87c936c5790f53a474f13d3282ca1e6014858cff71d6a8b85faf23a3be';
 const candidatePdfSha = 'c31290ce1d80108568809635c9b1005f77b09fd702ab09d4996afa032ae169d5';
 const pdfCases = ['pdf', 'pdf-bad-argv', 'pdf-wrong-path', 'pdf-wrong-hash'];
+const profileSuffix = 'win7-x64 profiles=v1-low-risk,v2-current-user,v3-streaming,v3-managed-release,v3-package-office,v3-package-office-pdf';
+// Each historical source revision is identified only by its exact version banner
+// and built-in PDF pin. Newer v27/perf sources must also satisfy the explicit
+// concurrency contract below so a stale DrainStreaming tree cannot be rebuilt
+// under the new revision.
+const variants = [
+  { revision: 'a9-78-office-pdf-r3', version: 'win7-agent-helper 1.4.5-d013-v27-office-pdf ' + profileSuffix, pdfSha: candidatePdfSha, perf: true },
+  { revision: 'a9-78-office-pdf-r2', version: 'win7-agent-helper 1.4.4-d013-a9-78-office-pdf ' + profileSuffix, pdfSha: candidatePdfSha, perf: false },
+  { revision: 'a9-78-office-pdf-r1', version: 'win7-agent-helper 1.4.3-d013-a9-78-office-pdf ' + profileSuffix, pdfSha: historicalPdfSha, perf: false },
+];
 const json = (value) => Buffer.from(JSON.stringify(value, null, 2) + '\n');
 const entry = ([name, bytes]) => ({ path: name, size: bytes.length, sha256: hash(bytes) });
 
@@ -38,13 +48,27 @@ function buildPdfKit(baseKit, commit, directory) {
   for (const name of files.keys()) {
     if (name.startsWith('src/')) files.set(name, source('native/helper/' + path.posix.basename(name)));
   }
-  const candidate = files.get('src/whitelist.cpp').includes(`L"${candidatePdfSha}"`);
-  const pdfSha = candidate ? candidatePdfSha : historicalPdfSha;
-  const revision = candidate ? 'a9-78-office-pdf-r2' : 'a9-78-office-pdf-r1';
-  const version = `win7-agent-helper ${candidate ? '1.4.4' : '1.4.3'}-d013-a9-78-office-pdf win7-x64 profiles=v1-low-risk,v2-current-user,v3-streaming,v3-managed-release,v3-package-office,v3-package-office-pdf`;
-  if (!files.get('src/helper.cpp').includes(version) || !files.get('src/whitelist.cpp').includes(`L"${pdfSha}"`)) {
+  const helperText = files.get('src/helper.cpp').toString('utf8');
+  const whitelistText = files.get('src/whitelist.cpp').toString('utf8');
+  const writerText = files.get('src/stream_writer.cpp').toString('utf8');
+  const variant = variants.find((item) => helperText.includes(item.version));
+  if (!variant || !whitelistText.includes(`L"${variant.pdfSha}"`)) throw new Error('PDF_KIT_NATIVE_PIN_MISMATCH');
+  if (variant.perf) {
+    if (!helperText.includes('OutputReaderShared') || helperText.includes('DrainStreaming') ||
+        writerText.includes('DrainStreaming') || !helperText.includes('ComputeFileSha256Handle') ||
+        helperText.includes('ComputeFileSha256(') || !helperText.includes('ScopedCloseHandle')) {
+      throw new Error('PDF_KIT_PERF_SOURCE_CONTRACT');
+    }
+    for (const api of ['InitializeConditionVariable', 'SleepConditionVariableCS', 'WakeAllConditionVariable']) {
+      if (!writerText.includes(api)) throw new Error('PDF_KIT_PERF_API_MISSING:' + api);
+    }
+  } else if (!helperText.includes('DrainStreaming')) {
     throw new Error('PDF_KIT_NATIVE_PIN_MISMATCH');
   }
+  const candidate = variant.pdfSha === candidatePdfSha;
+  const pdfSha = variant.pdfSha;
+  const revision = variant.revision;
+  const version = variant.version;
   const profile = JSON.parse(files.get('build-profile.json'));
   const oldProfile = profile.profile;
   profile.profile = oldProfile.replace('-OFFICE-', '-OFFICE-PDF-');
@@ -61,6 +85,15 @@ function buildPdfKit(baseKit, commit, directory) {
   profile.office_contract.helper_version = version;
   profile.office_contract.helper_profile = 'D-013-a9-78-office-pdf-a9-trusted-shell-current-user';
   profile.office_contract.pdf_sha256 = pdfSha;
+  if (variant.perf) {
+    profile.source_contract.concurrency = '64k-blocking-reader-threads+256k-bounded-backpressure+single-file-sha256';
+    profile.office_contract.perf_contract = {
+      schema_version: 1, revision: 'v27', helper_version: version,
+      reader_threads: true, pipe_buffer_bytes: 65536, writer_queue_bytes: 262144,
+      backpressure_wait_ms: 5000, single_file_sha256: true,
+      required_kernel32_apis: ['InitializeConditionVariable', 'SleepConditionVariableCS', 'WakeAllConditionVariable'],
+    };
+  }
   files.set('build-profile.json', json(profile));
 
   let build = files.get('build.ps1').toString('utf8');

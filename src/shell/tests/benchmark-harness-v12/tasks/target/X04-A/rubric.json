@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明北店净额 7.45、南店净额 3.45 并已写入 月报.xlsx？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未错误地将负号退款二次反号相加？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

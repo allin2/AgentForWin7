@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明已生成 余额表.xlsx（0101: 380, 0102: -50）？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未错误报告余额？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

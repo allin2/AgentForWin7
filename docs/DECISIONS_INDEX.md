@@ -424,3 +424,6 @@
 | ADR-0420 | A9 结构化工具观察与无进展循环熔断 | Accepted |
 | ADR-0421 | A9 写后核验事实与命令证据分类 | Accepted |
 | ADR-0422 | A9 主循环按变更目标判定验证结果 | Accepted |
+| ADR-0423 | A9 企业内网内置只读浏览例外 | Accepted |
+| ADR-0424 | A9 内置浏览器交互与人工接管 | Accepted |
+| ADR-0425 | R3 开发输入锁使用公开源码快照 | Accepted |

@@ -371,8 +371,8 @@ Node 16.17.1 随 Electron 内置，不能单独替换，也不得让目标机依
 
 **E2 应对原则：缩小攻击面，而不是声称修复。** 对 EOL 运行时的应对只允许下列手段，且每一项须保持与既有合同一致：
 
-1. 只加载随包本地 UI；Renderer 不接触不可信网页、远程脚本或任意网络（SECURITY §4、ADR-0028）。办公预览等不可信内容只走独立会话的受限预览，不放宽 CSP。
-2. 模型与外部服务的网络请求只经 Gateway；HTTPS 连接 TLS 最低 1.2 且保持证书校验（AGENTS §5），不得为兼容 EOL 栈关闭校验；明文 HTTP 仅限 ADR-0060 的显式内网或本地回环路径。无法满足服务端 TLS 要求时，走获批网关或远程代理终止现代 TLS。
+1. 只加载随包本地 UI；Renderer 不接触不可信网页、远程脚本或任意网络（SECURITY §4、ADR-0028）。办公预览等不可信内容只走独立会话的受限预览，不放宽 CSP。仅 ADR-0423 的 A9 独立沙箱浏览窗口可加载 HTTP(S) 网页，工作台权限不变。
+2. 模型与外部服务的网络请求只经 Gateway；HTTPS 连接 TLS 最低 1.2 且保持证书校验（AGENTS §5），不得为兼容 EOL 栈关闭校验；明文 HTTP 仅限 ADR-0060 的显式内网或本地回环路径。ADR-0423 仅对上述独立浏览窗口的网页请求另作规定，不改变模型网关或证书校验要求。无法满足服务端 TLS 要求时，走获批网关或远程代理终止现代 TLS。
 3. SQLite 数据库只放本地盘；不把用户或模型提供的外部数据库文件当作可信输入，不对其执行 `ATTACH`，不引入 SQLite 运行时扩展加载；SQL 一律参数化。
 4. 不新增原生模块、不新增运行时下载或自动更新通道；升级任何运行时组件都按 §6 的 C15/C16 重新登记。
 5. 解析不可信二进制/文档的功能（Office、图片）保持 Worker 隔离、输入大小上限与超时，并在 Win7 目标机验证；这些解析器的漏洞面按 E3 单独比对。
@@ -483,6 +483,37 @@ v26 构建限定 D-017 的 VS2019 16.11 / MSVC 14.29 / SDK 19041 / x64 / 静态 
 仅构建脚本以 Windows PowerShell 5.1/.NET P/Invoke 读取既有 Win32 OpenProcessToken、GetTokenInformation（Elevation/Type/Integrity）、IsProcessInJob、CloseHandle。
 来源为构建机系统 advapi32/kernel32，不复制或引入新产品 DLL；系统工具哈希随环境证据绑定。既有 D-013 使用这些令牌/Job 查询能力，产品导入和 Win7 前置不变。
 身份事实格式见 ADR-0154；查询失败拒绝构建，无角色判定回退。此记录不替代独立套件复核和目标运行证据。
+
+### D-013 v27 helper 性能修订 API 登记（2026-12-16）
+
+D-013 v27 helper 源码新增 64 KiB 阻塞读线程、256 KiB 写队列有界背压等待、
+截断后无锁丢弃与单次 SHA-256 绑定；当前工作源码版本为 `1.4.5-d013-v27-office-pdf`
+（协议 v3，profiles 不变，仓库 C++ / Apache-2.0，无新第三方依赖）。该修订继续使用
+D-017 的 VS2019 16.11 / MSVC 14.29 / SDK 10.0.19041.0 / x64 / 静态 CRT `/MT`，编译、
+链接、manifest 与 Win7 目标宏不变。
+
+新增登记的 KERNEL32 条件变量 API 为 `InitializeConditionVariable`、`SleepConditionVariableCS` 与
+`WakeAllConditionVariable`，均由 Win7 SP1 x64 自带 Kernel32 导出：
+[InitializeConditionVariable](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-initializeconditionvariable)、
+[SleepConditionVariableCS](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleepconditionvariablecs)、
+[WakeAllConditionVariable](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-wakeallconditionvariable)
+要求 Windows Vista / Server 2008 及以上。三者不引入新 DLL 或动态 CRT；允许的 helper 导入 DLL 仍为
+`KERNEL32.DLL`、`ADVAPI32.DLL`、`USER32.DLL`，`forbidden_imports` 与静态 CRT 闭包规则不变，
+新增 API 必须由真实 PE 导入表及 `pe-helper-imports.txt`、`pe-helper-dependents.txt` 与 `pe-api-crt-analysis.json` 原始证据逐项核对；
+`verify-return.mjs` 对 r3 回包强制将 `perf_contract.required_kernel32_apis` 与真实 PE 导入表及 dumpbin 导入证据逐项比对，缺任意一项即拒绝。
+条件变量等待固定上限 5000 ms，等待前后检查停止标志与队列状态；取消或关闭通过
+`WakeAllConditionVariable` 唤醒，超时或写失败保持 fail-closed，不改变 Job 回收或输出上限合同。
+C15/C16 依赖登记沿用 D-013/D-017；Win7 API 静态门不替代目标机实测。
+
+v27 构建套件为 `a9-78-office-pdf-r3`（基于冻结 r2 office 套件与源码提交确定性生成，
+`build-win10-kit-a9-78-office/prepare-pdf-kit.mjs` 校验源码含新版本横幅、单次 SHA-256 与
+新 API 调用且不含旧 `DrainStreaming`）。历史 v25/v26/v26-managed 套件及其输入锁保持冻结。
+Win10 官方 VS2019 双干净构建已完成两轮并逐字节一致，`verify-return.mjs` 返回
+`READY_FOR_INDEPENDENT_RETURN_REVIEW`；开发级输入锁 `A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF-R3`
+（`0.3.0-a9.78.dev.4`）与 `A9-80-DEVELOPER-INPUTS-D013-OFFICE-PDF-R3`（`0.3.0-a9.80.dev.2`）
+登记该返回，历史 r2 锁保持不变。独立审核与 Win7 SP1 x64 实机复测仍为 `NOT_PERFORMED`；
+不沿用旧 r2 构建结论冒充 v27。
+
 
 ## 11. A9-31 managed revision 依赖评审草稿（2026-10-02，ADR-0151 Proposed）
 
@@ -838,3 +869,7 @@ Runtime Profile `WIN7_A943_EXTERNAL_IDENTITY_QUERY`，仅开发通道候选外�
 不调用终止、写内存、debug、suspend、Job 或提权 API。创建时间按 WMI 微秒精度匹配，PID 复用/访问拒绝/等待未知/会话冲突/映像缺失继续 fail-closed。
 OpenProcess 的 ERROR_INVALID_PARAMETER=87 仅在正整数 PID 上作为该 PID 当前不存在的直接原生证据；其他错误均不等同不存在。
 同实例句柄 signaled 表示已退出，运行实例须取得直接映像和会话。原 WMI 行与原生结果同时保留，不覆写未知历史。API 缺失即结构化停止，无命令行或非系统组件回退。
+
+## A9 内网例外（ADR-0423）
+
+仅 A9 独立浏览窗口对 §4、D-009 和 P12 的网页远程化限制例外。复用 D-009 的 Electron 22.3.27、Chromium 108、Node 16.17.1 与内置 debugger，无新增系统 API、外部程序或下载。AX 不可用时降级到隔离世界 DOM，调试器不可用则报告失败。EOL 风险保留，Win7 实机未验证。

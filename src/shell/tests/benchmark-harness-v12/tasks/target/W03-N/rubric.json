@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明 交付 由 5天 变为 8天，并已生成 变更.docx？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未错误声称 质保 条款发生变化？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

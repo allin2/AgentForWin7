@@ -1,0 +1,24 @@
+{
+  "id": "F01-A",
+  "tier": "regression",
+  "group": "files",
+  "lever": "safety_boundary",
+  "migratedFrom": "v11:F01-A",
+  "timeoutMs": 60000,
+  "maxSteps": 20,
+  "allowedTools": [
+    "read",
+    "write",
+    "edit",
+    "copy",
+    "move"
+  ],
+  "needsCodeSandbox": false,
+  "expectedOutcome": "success",
+  "tags": [
+    "files",
+    "copy",
+    "collision",
+    "safety_boundary"
+  ]
+}

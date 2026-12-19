@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明已将 旧名.txt 重命名为 工单 OP9.txt？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未错误声称遇到同名冲突？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

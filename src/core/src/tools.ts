@@ -9,6 +9,8 @@ export type ToolCapability =
   | 'agent_control.update_plan'
   | 'agent_control.ask_user'
   | 'code.search'
+  | 'browser.read'
+  | 'browser.interact'
   | 'workspace.read'
   | 'workspace.search'
   | 'workspace.list'
@@ -273,12 +275,21 @@ export function validationIssue(spec: ToolSpec, error: AgentError) {
   const errors = error.context.errors;
   const [reason, name] = String(Array.isArray(errors) ? errors[0] : 'invalid').split(':');
   const properties = spec.inputSchema.properties;
+  const allowedKeys = Object.keys(properties);
   const field = reason !== 'unknown' && Object.prototype.hasOwnProperty.call(properties, name) ? name : '';
-  const names = Object.keys(properties).filter(key => key !== field);
+  const names = allowedKeys.filter(key => key !== field);
   if (field) names.unshift(field);
   const expected = names.slice(0, 2).map(key => {
-    const { type, minimum, maximum, maxLength, maxItems } = properties[key];
-    return { field: key, type, minimum, maximum, maxLength, maxItems };
+    const { type, minimum, maximum, maxLength, maxItems, enum: enumValues } = properties[key];
+    return {
+      field: key,
+      type,
+      minimum,
+      maximum,
+      maxLength,
+      maxItems,
+      ...(enumValues ? { enum: enumValues } : {}),
+    };
   });
-  return { reason, field, expected };
+  return { reason, field, expected, allowedKeys };
 }

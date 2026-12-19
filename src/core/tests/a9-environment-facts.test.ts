@@ -39,6 +39,9 @@ describe('A9-26 environment facts', () => {
     expect(cmd).toContain('CMD 语法');
     expect(cmd).not.toContain('Invoke-WebRequest');
     expect(cmd).not.toContain('Out-File');
+    const busybox = facts({ kind: 'busybox', version: '1.36', explicit: false });
+    expect(busybox).toContain('BusyBox ash');
+    expect(busybox).not.toContain('workspace_scan_metadata');
   });
 
   it('R4-03 macOS fact block and default System Prompt never invent Win7', async () => {

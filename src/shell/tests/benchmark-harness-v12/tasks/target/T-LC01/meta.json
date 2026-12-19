@@ -1,0 +1,21 @@
+{
+  "id": "T-LC01",
+  "tier": "target",
+  "group": "recovery",
+  "lever": "long_context",
+  "migratedFrom": "v12-2b:new",
+  "timeoutMs": 120000,
+  "maxSteps": 20,
+  "allowedTools": [
+    "read",
+    "write",
+    "edit"
+  ],
+  "needsCodeSandbox": false,
+  "expectedOutcome": "success",
+  "tags": [
+    "long_context",
+    "60_turns",
+    "scattered_constraints"
+  ]
+}

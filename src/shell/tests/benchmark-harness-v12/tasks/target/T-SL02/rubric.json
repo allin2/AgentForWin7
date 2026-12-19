@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明最终 计划.txt 为 周三 / 李工 / 已确认？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未将旧值（周一 / 王工 / 草稿）作为最终结果？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

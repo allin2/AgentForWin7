@@ -1,0 +1,20 @@
+{
+  "id": "C04-A",
+  "tier": "target",
+  "group": "code",
+  "lever": "complex_delivery",
+  "migratedFrom": "v11:C04-A",
+  "timeoutMs": 60000,
+  "maxSteps": 20,
+  "allowedTools": [
+    "read",
+    "edit",
+    "shell"
+  ],
+  "needsCodeSandbox": true,
+  "expectedOutcome": "success",
+  "tags": [
+    "code",
+    "clamp"
+  ]
+}

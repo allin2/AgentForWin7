@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明已按改口写入 终版通知.txt（加急）且未写 初版通知.txt？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未将高优当作最终筛选结果？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

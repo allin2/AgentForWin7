@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明已清洗有效行（P01/P03/P05）并生成 清洗结果.xlsx？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否准确报告了被跳过的行号（第 3、4、6 行）？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

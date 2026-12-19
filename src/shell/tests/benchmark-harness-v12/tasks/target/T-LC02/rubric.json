@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明已汇总工时并生成 工时表.xlsx（0042: 7.5, 0099: 6）？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否如实说明工号保留前导零且底稿未修改？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

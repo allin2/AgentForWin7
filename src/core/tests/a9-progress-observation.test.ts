@@ -34,6 +34,12 @@ function fixture(batches: ReturnType<typeof call>[][], config: Partial<A9AgentLo
   return { loop, requests, readFile, execute, events, receipts };
 }
 
+function browserFixture(steps: Array<{ name: string; args: object; payload: object }>) {
+  const browser = jest.fn();
+  for (const { payload } of steps) browser.mockResolvedValueOnce({ payload });
+  return { ...fixture(steps.map(({ name, args }) => [call(name, args)]), { browser: { execute: browser } }), browser };
+}
+
 it('keeps the only shell error and valid bounded model JSON independent of audit and runner', async () => {
   const { loop, execute, events, requests } = fixture([[call('shell', { command: 'npm test' })]], {
     redactText: value => value.replace(/SECRET-1234/g, '[safe]'),
@@ -59,6 +65,166 @@ it.each(['ab', 'abc'])('halts %s cycles on the next start after the warning', as
   expect(requests).toHaveLength(pattern.length * 2 + 1);
   expect(readFile).toHaveBeenCalledTimes(pattern.length * 2);
   expect(receipts()[pattern.length * 2 - 1].content).toContain('策略');
+});
+
+it.each([
+  ['browser_text', 'same node', true],
+  ['browser_scroll', 'zero movement', true],
+  ['browser_scroll', 'zero movement without a node listing', true],
+  ['browser_text', 'changing text', false],
+  ['browser_text', 'different nodes with identical text', false],
+  ['browser_scroll', 'forward movement', false],
+] as const)('compares snapshot ↔ %s with reissued refs (%s)', async (tool, scenario, stuck) => {
+  const pages = [1, 2, 3, 4].map(n => ({
+    snapshot: 's_' + n,
+    refs: [1, 2, 3, 4].map(i => 'r_' + n + i),
+  }));
+  const batches = pages.flatMap(({ snapshot, refs }, i) => [
+    [call('browser_snapshot', {})],
+    [call(tool, { snapshot, ref: refs[scenario === 'different nodes with identical text' ? i : 0],
+      ...(tool === 'browser_scroll' ? { direction: 'down' } : {}) })],
+  ]);
+  let captures = 0;
+  const { loop, requests, receipts } = fixture(batches, { browser: { execute: async name => {
+    if (name === 'browser_snapshot') {
+      const { snapshot, refs } = pages[captures++];
+      const lines = scenario === 'zero movement without a node listing' ? 'Fixed'
+        : refs.map(ref => ref + ' heading Fixed').join('\n');
+      return { payload: { snapshot, data: '<untrusted_browser_data>\n' + lines + '\n</untrusted_browser_data>' } };
+    }
+    if (name === 'browser_scroll') return { payload: { movedPx: scenario === 'forward movement' ? 600 : 0 } };
+    const text = scenario === 'changing text' ? 'value ' + captures : 'Fixed';
+    return { payload: { data: '<untrusted_browser_data>\n' + text + '\n</untrusted_browser_data>' } };
+  } } });
+  const result = await loop.runTurn('browse', { toolScenario: 'browser' });
+  expect(result).toMatchObject({ outcome: stuck ? TurnOutcome.STUCK : TurnOutcome.COMPLETED,
+    toolCallsExecuted: stuck ? 4 : 8 });
+  expect(requests).toHaveLength(stuck ? 5 : 9);
+  if (stuck) expect(receipts()[3].content).toContain('更换策略');
+  else expect(receipts().some(m => m.content.includes('更换策略'))).toBe(false);
+});
+
+it.each([
+  ['cursor', false, false],
+  ['nextCursor', true, false],
+  ['nextCursor', true, true],
+] as const)('compares snapshot → %s → node (renewed snapshot=%s, different nodes=%s)',
+  async (cursorField, renew, different) => {
+    const steps = [1, 2, 3, 4].flatMap(n => {
+      const snapshot = 's_first_' + n;
+      const continued = renew ? 's_continued_' + n : snapshot;
+      const cursor = 'c_second_' + n;
+      const nodes = [1, 2, 3, 4].map(index => ({ ref: `r_${n}_${index}`, role: 'heading', name: 'Fixed' }));
+      return [
+        { name: 'browser_snapshot', args: { limit: 128 }, payload: {
+          snapshot, [cursorField]: cursor, offset: 0, nodes: [{ ref: 'r_first_' + n, role: 'heading', name: 'Fixed' }],
+        } },
+        { name: 'browser_snapshot', args: { limit: 128, cursor }, payload: {
+          snapshot: continued, [cursorField]: 'c_third_' + n, offset: 97, nodes,
+        } },
+        { name: 'browser_text', args: { snapshot: continued, ref: nodes[different ? n - 1 : 0].ref },
+          payload: { snapshot: continued, data: 'Fixed' } },
+      ];
+    });
+    const { loop, requests, browser, receipts } = browserFixture(steps);
+    const executed = different ? 12 : 6;
+    expect(await loop.runTurn('browse', { toolScenario: 'browser' })).toMatchObject({
+      outcome: different ? TurnOutcome.COMPLETED : TurnOutcome.STUCK, toolCallsExecuted: executed,
+    });
+    expect(requests).toHaveLength(executed + 1);
+    expect(browser.mock.calls.map(([name, args]) => ({ name, args }))).toEqual(
+      steps.slice(0, executed).map(({ name, args }) => ({ name, args })));
+    if (!different) expect(receipts()[5].content).toContain('更换策略');
+  });
+
+it('stops repeated text pagination after six calls with renewed cursors', async () => {
+  const steps = [1, 2, 3, 4].flatMap(n => {
+    const snapshot = 's_' + n;
+    const cursor = 'c_text_' + n;
+    return [
+      { name: 'browser_snapshot', args: {}, payload: { snapshot, data: 'Fixed' } },
+      { name: 'browser_text', args: { snapshot, limit: 128 }, payload: { snapshot, nextCursor: cursor, data: 'First' } },
+      { name: 'browser_text', args: { snapshot, limit: 128, cursor }, payload: { snapshot, data: 'Second' } },
+    ];
+  });
+  const { loop, requests, receipts } = browserFixture(steps);
+  expect(await loop.runTurn('browse', { toolScenario: 'browser' })).toMatchObject({
+    outcome: TurnOutcome.STUCK, toolCallsExecuted: 6,
+  });
+  expect(requests).toHaveLength(7);
+  expect(receipts()[5].content).toContain('更换策略');
+});
+
+it.each(['browser_snapshot', 'browser_text'])('lets %s advance through five pages with identical bodies', async name => {
+  const snapshot = 's_page';
+  const text = name === 'browser_text';
+  const pages = [0, 1, 2, 3, 4].map(index => ({ name,
+    args: { limit: 128, ...(text ? { snapshot } : {}), ...(index ? { cursor: 'c_' + index } : {}) },
+    payload: { snapshot, nextCursor: 'c_' + (index + 1), data: 'Identical' },
+  }));
+  const steps = text ? [{ name: 'browser_snapshot', args: {}, payload: { snapshot, data: 'Snapshot' } }, ...pages] : pages;
+  const { loop, receipts } = browserFixture(steps);
+  expect(await loop.runTurn('browse', { toolScenario: 'browser' })).toMatchObject({
+    outcome: TurnOutcome.COMPLETED, toolCallsExecuted: steps.length,
+  });
+  expect(receipts().some(m => m.content.includes('更换策略'))).toBe(false);
+});
+
+it('keeps interleaved text continuations tied to the node that started each chain', async () => {
+  const snapshot = 's_single';
+  const refs = ['r_1', 'r_2', 'r_3'];
+  const cursors = ['c_1', 'c_2', 'c_3'];
+  const { loop } = browserFixture([
+    { name: 'browser_snapshot', args: {}, payload: { snapshot, nodes: refs } },
+    ...refs.map((ref, i) => ({ name: 'browser_text', args: { snapshot, ref, limit: 128 },
+      payload: { snapshot, offset: 0, cursor: cursors[i], data: 'First' } })),
+    ...cursors.map(cursor => ({ name: 'browser_text', args: { snapshot, cursor, limit: 128 },
+      payload: { snapshot, offset: 128, data: 'Second' } })),
+  ]);
+  expect(await loop.runTurn('browse', { toolScenario: 'browser' })).toMatchObject({
+    outcome: TurnOutcome.COMPLETED, toolCallsExecuted: 7,
+  });
+});
+
+it.each([false, true])('uses the listed frame order across captures with renewed handles (different frames=%s)', async different => {
+  const steps = [0, 1, 2, 3].flatMap(n => {
+    const frames = ['main', 'a', 'b', 'c'].map(name => ({ frame: `f_${n}_${name}`, name }));
+    const renewed = frames.map(({ frame, name }) => ({ frame: frame + '_renewed', name }));
+    const index = different ? n % 3 + 1 : 1;
+    return [
+      { name: 'browser_snapshot', args: {}, payload: { snapshot: 's_first_' + n, frames, data: 'Parent' } },
+      { name: 'browser_snapshot', args: { frame: frames[index].frame },
+        payload: { snapshot: 's_child_' + n, frame: renewed[index].frame, frames: renewed, data: 'Child' } },
+      { name: 'browser_text', args: { snapshot: 's_child_' + n, frame: renewed[index].frame }, payload: { data: 'Fixed' } },
+    ];
+  });
+  const { loop, requests } = browserFixture(steps);
+  const executed = different ? 12 : 6;
+  expect(await loop.runTurn('browse', { toolScenario: 'browser' })).toMatchObject({
+    outcome: different ? TurnOutcome.COMPLETED : TurnOutcome.STUCK, toolCallsExecuted: executed,
+  });
+  expect(requests).toHaveLength(executed + 1);
+});
+
+it.each([false, true])('tracks frames by first use when captures omit a frame listing (different frames=%s)', async different => {
+  const steps = [0, 1, 2].map(n => ({ name: 'browser_snapshot',
+    args: { frame: different ? 'f_' + n : 'f_renewed_' + n },
+    payload: { snapshot: 's_' + n, frame: 'f_renewed_' + (n + 1), data: 'Child' },
+  }));
+  const { loop } = browserFixture(steps);
+  expect(await loop.runTurn('browse', { toolScenario: 'browser' })).toMatchObject({
+    outcome: different ? TurnOutcome.COMPLETED : TurnOutcome.STUCK, toolCallsExecuted: different ? 3 : 2,
+  });
+});
+
+it('still stops a back-and-forth scroll cycle when the port reports only deltas', async () => {
+  const batches = ['down', 'up', 'down', 'up', 'down'].map(direction =>
+    [call('browser_scroll', { snapshot: 's_a', direction })]);
+  const { loop } = fixture(batches, { browser: { execute: async (_name, args) =>
+    ({ payload: { movedPx: args.direction === 'down' ? 600 : -600 } }) } });
+  expect(await loop.runTurn('browse', { toolScenario: 'browser' })).toMatchObject({
+    outcome: TurnOutcome.STUCK, toolCallsExecuted: 4,
+  });
 });
 
 it('counts alias and explicit defaults after normalization', async () => {
@@ -112,7 +278,7 @@ it('does not spend the correction opportunity on an unseen same-batch warning', 
   expect(requests).toHaveLength(3);
   expect(readFile).toHaveBeenCalledTimes(1);
   const error = receipts()[1].content;
-  expect(error.length).toBeLessThanOrEqual(256);
+  expect(error.length).toBeLessThanOrEqual(512);
   expect(JSON.parse(error).expected[0]).toEqual({ field: 'maxLines', type: 'number', minimum: 1, maximum: 2000 });
 });
 

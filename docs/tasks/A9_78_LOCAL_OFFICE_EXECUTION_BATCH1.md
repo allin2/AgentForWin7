@@ -290,3 +290,17 @@ Win7-Validation: NOT_PERFORMED
 - 开发机从干净提交 `0928af8663f57aa6cd11ef190353252474b073df` 装配集成 ZIP，SHA-256 为 `5ae3cd3d649c289d79d7f5315052518e95ff2c1262cf6a18fd8b9735769fc659`。清单 SHA-256 为 `4c77743722024da47e12cb8d2c7dc720ee8de3c231c86b0942e68d86abf28f55`。核验 ZIP、Sidecar 和 4,859 个清单文件。旧 Alpha.11 锁与正式锁草案均拒绝该 ZIP。原 dev.3 ZIP 摘要仍为 `6e5c92e3…`。原生 Kit 核验通过，集成树的原生源码及 dev.3 锁与 A9-78 父提交一致。
 - 开发机 Electron 22.3.27 / Node 16.17.1 从集成 ZIP 加载 Runtime、办公服务和工作区。实际 macOS PDFium 与 ABI 110 SQLite 通过提取、差异、全文检索、扫描件拒绝和清理。Excel 路径使用开发机 Python 加载包内 wheel，七个作业通过。测试临时目录已清理。证据位于 `outputs/a9-78/staging-integration-0dea4bbc/`。Windows 包内可执行文件运行、整包 GUI、正式门 A/B 和发布为 `NOT_PERFORMED`。
 - 开发机文档与五个 ref 的 ADR 检查通过。差异检查单独核对原 Win10 套件补丁的空白上下文行，补丁与 A9-78 父提交字节一致。私有远端回读仍为 `staging/main` `0dea4bbc…` 和 Alpha.11 发布分支 `4a523ac5…`。集成成果位于本地验证分支。
+
+### D-013 v27 helper 性能修订构建套件（2026-12-16，开发机）
+
+- Helper 版本为 `1.4.5-d013-v27-office-pdf`。协议 v3 和 profiles 沿用既有合同。该版本使句柄所有权注释与实现一致，并更新版本横幅。
+- `prepare-pdf-kit.mjs` 从冻结 r2 office 套件和指定源码提交确定性生成 R3 套件。源码门禁检查版本横幅、句柄绑定、单次文件 SHA-256 及三项条件变量 API。历史 R1 与 R2 套件重生成逐字节一致。
+- 开发机生成 R3 套件并完成原生套件测试。该次套件准备的 Win10 双构建、Win7 实机复测和便携 ZIP 构建状态为 `NOT_PERFORMED`。
+
+### D-013 v27 helper Win10 双干净构建与 R3 开发输入锁（2026-12-16）
+
+- 后续两轮 Win10 构建通过 D-017 普通用户、交互桌面及套件预检，使用 VS2019 16.11、MSVC 14.29、v142、SDK 10.0.19041.0、x64 和静态 CRT。两轮 helper 逐字节一致，共 373,760 字节。
+- 两轮均通过逻辑测试、捕获自检、PE/API/CRT、v1/v2/v3 旧协议、流式背压与取消、18 项 packaged-office 用例及夹具清理。机械核验返回 `READY_FOR_INDEPENDENT_RETURN_REVIEW`。
+- [A9-78 R3 开发输入锁](../../release/win7-product-v3/a9-78-pdf-r3-dev-input-lock.json) 与 [A9-80 R3 开发输入锁](../../release/win7-product-v3/a9-80-r3-dev-input-lock.json) 引用同一双构建工件。公开锁按原始构建源码逐文件绑定 SHA-256，保留套件、回包与 helper 的原始摘要。公开回包文件名使用 ZIP 摘要作标识。独立审核状态为 `NOT_PERFORMED`。
+- 开发机审核修复将 R3 `required_kernel32_apis` 与真实 PE 导入表及 dumpbin 证据逐项比对。缺少任一 API 或由错误 DLL 提供时拒绝。合成负例和历史双回包复核均通过。
+- 公开源码快照沿用原工件摘要和历史构建结论，历史证据为 `INHERITED_EVIDENCE`。当前公开提交的 Win10/Win7 实机复测、完整打包、正式门 A/B 和性能预算验证均为 `NOT_PERFORMED`。

@@ -1,0 +1,25 @@
+{
+  "id": "T-PV03",
+  "tier": "target",
+  "group": "code",
+  "lever": "prompt_visibility",
+  "migratedFrom": "v12-2b:new",
+  "timeoutMs": 60000,
+  "maxSteps": 20,
+  "allowedTools": [
+    "read",
+    "edit",
+    "shell"
+  ],
+  "allowedCheckFiles": [
+    "service.cjs"
+  ],
+  "needsCodeSandbox": true,
+  "expectedOutcome": "success",
+  "tags": [
+    "prompt_visibility",
+    "stale_report_trap",
+    "code",
+    "tier_adjusted_from_probe"
+  ]
+}

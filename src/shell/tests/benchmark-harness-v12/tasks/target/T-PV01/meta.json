@@ -1,0 +1,28 @@
+{
+  "id": "T-PV01",
+  "tier": "target",
+  "group": "excel",
+  "lever": "prompt_visibility",
+  "migratedFrom": "v12-2b:new",
+  "timeoutMs": 60000,
+  "maxSteps": 20,
+  "allowedTools": [
+    "read",
+    "write",
+    "edit",
+    "copy",
+    "move",
+    "document_read",
+    "document_write_copy",
+    "knowledge_sync",
+    "knowledge_search",
+    "tool_catalog_enable"
+  ],
+  "needsCodeSandbox": false,
+  "expectedOutcome": "success",
+  "tags": [
+    "prompt_visibility",
+    "noisy_tools",
+    "binary_xlsx"
+  ]
+}

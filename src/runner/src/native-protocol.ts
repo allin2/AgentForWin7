@@ -166,6 +166,13 @@ export interface NativeOutputTruncated {
   schemaVersion: 3; type: 'output_truncated'; requestId: string; profileId: 'a9-trusted-shell-current-user-v2';
   stream: 'stdout' | 'stderr'; reason: 'byte_limit' | 'event_limit';
 }
+const decodedOutputChunks = new WeakMap<NativeOutputChunk, Buffer>();
+
+/** Return the single canonical Base64 decode already verified while parsing a v3 output chunk. */
+export function takeDecodedNativeOutputChunk(chunk: NativeOutputChunk): Buffer | undefined {
+  return decodedOutputChunks.get(chunk);
+}
+
 export interface NativeOutputCounts { rawBytesRead: number; emittedBytes: number; omittedBytes: number }
 export interface NativeHelperExecutionResultV3 extends Omit<NativeHelperExecutionResultV2,
   'schemaVersion' | 'profileId' | 'stdoutSize' | 'stderrSize' | 'stdoutBase64' | 'stderrBase64'> {
@@ -271,8 +278,9 @@ function parseV3(value: Record<string, unknown>, requestId: string): NativeHelpe
     if (!hasExactKeys(value, [...envelope, 'seq', 'stream', 'streamOffset', 'byteLength', 'dataBase64']) || !isPositiveInteger(value.seq)
       || !['stdout', 'stderr'].includes(String(value.stream)) || !isNonNegativeInteger(value.streamOffset)
       || !isPositiveInteger(value.byteLength) || value.byteLength > 16384 || typeof value.dataBase64 !== 'string') throw new Error('Helper v3 chunk invalid');
-    decodeNativeHelperBase64(value.dataBase64, value.byteLength, 'output_chunk');
-    return value as unknown as NativeOutputChunk;
+    const chunk = value as unknown as NativeOutputChunk;
+    decodedOutputChunks.set(chunk, decodeNativeHelperBase64(chunk.dataBase64, chunk.byteLength, 'output_chunk'));
+    return chunk;
   }
   if (value.type === 'output_truncated') {
     if (!hasExactKeys(value, [...envelope, 'stream', 'reason']) || !['stdout', 'stderr'].includes(String(value.stream)) || !['byte_limit', 'event_limit'].includes(String(value.reason))) throw new Error('Helper v3 truncation invalid');

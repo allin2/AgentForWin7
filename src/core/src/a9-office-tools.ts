@@ -17,6 +17,21 @@ export const OFFICE_WRITE_TOOLS = [
 export const isOfficeRead = (name: string): boolean => (OFFICE_READ_TOOLS as readonly string[]).includes(name);
 export const isOfficeWrite = (name: string): boolean => (OFFICE_WRITE_TOOLS as readonly string[]).includes(name);
 
+const uncoveredPage = '可选：uncoveredStart 为未覆盖清单的起始偏移（非负安全整数，默认 0），uncoveredLimit 为该页条数（整数 1–200，默认 50）。';
+const knowledgeRequests = new Map([
+  ['knowledge_status', { request: '{}', fields: uncoveredPage }],
+  ['knowledge_sync', { request: '{}', fields: uncoveredPage }],
+  ['knowledge_search', { request: '{"query":"示例"}', fields:
+    'query 必填，为非空字符串（最多 256 UTF-16 码元，去空白并规范化后最多 128 字符，不含控制字符或敏感信息）。' +
+    '可选：sources 为来源 all、memory、wiki 或 document（默认 all），includeSuperseded 为布尔值（默认 false，排除已废止记忆），' +
+    'start 为结果起始偏移（整数 0–199，默认 0），limit 为返回条数（整数 1–50，默认 10）。' }],
+]);
+
+export function knowledgeRequestExample(name: string): { request: string } | undefined {
+  const contract = knowledgeRequests.get(name);
+  return contract && { request: contract.request };
+}
+
 const descriptions: Record<string, string> = {
   office_workflow_help: '读取当前宿主支持的办公请求格式、容量与样张确认要求。先查格式再调用具体工具。',
   workspace_scan_metadata: '列目录、找文件及统计概况先用此只读工具，勿调用 Shell、dir 或 Get-ChildItem。支持 glob、扩展名、字节与修改时间区间、排序、Top-N、分组统计及大小分组 SHA-256。参数见 office_workflow_help。',
@@ -44,22 +59,28 @@ const descriptions: Record<string, string> = {
   office_install_skills: '批准后将内置办公指令样本复制到当前工作区技能目录，拒绝覆盖。',
   excel_reconcile_preview: '只读预览 XLS/XLSX 多表合并、筛选汇总与 Decimal 三方对账。拒绝公式重算与宏，返回精确 planSha256。',
   excel_reconcile_write: '使用原预览的输入与 planSha256 请求批准。批准后写入新 XLSX，支持保存点撤销，拒绝覆盖或源变更。',
-  knowledge_status: '只读返回本地知识库统计：已索引文件、切片与记忆数、上次同步时间和未覆盖清单。参数见 office_workflow_help。',
-  knowledge_sync: '按修改时间与字节量增量同步工作区资料进本地知识库并清理已删条目；只写应用数据缓存，不改原件。参数见 office_workflow_help。',
-  knowledge_search: '检索本地知识库的原始文档、知识卡与记忆，相关性排序，返回带来源标签、位置与哈希的不可信片段。参数见 office_workflow_help。',
+  knowledge_status: '只读返回本地知识库统计：已索引文件、切片与记忆数、上次同步时间和未覆盖清单。',
+  knowledge_sync: '按修改时间与字节量增量同步工作区资料进本地知识库并清理已删条目；只写应用数据缓存，不改原件。',
+  knowledge_search: '检索本地知识库的原始文档、知识卡与记忆，相关性排序，返回带来源标签、位置与哈希的不可信片段。',
   knowledge_memory_save: '预览并请求批准后把一条记忆写入 .knowledge/memories，可替代旧记忆；留撤销记录并更新索引。',
   knowledge_memory_supersede: '预览并请求批准后把指定记忆标为 superseded 并记录原因；留撤销记录并更新索引。',
 };
 
 export function officeWorkflowToolSpecs(mode: PermissionMode, supported: readonly string[]): ToolSpec[] {
   return [...OFFICE_READ_TOOLS, ...(mode === PermissionMode.FULL_ACCESS ? OFFICE_WRITE_TOOLS : [])]
-    .filter(name => supported.includes(name)).map(name => ({
-      schemaVersion: '2.0', name, description: descriptions[name],
-      approvalLevel: isOfficeWrite(name) ? ApprovalLevel.FULL_ACCESS : ApprovalLevel.READ_ONLY,
-      capability: isOfficeWrite(name) ? 'workspace.write' : 'workspace.read',
-      inputSchema: { properties: { request: {
-        type: 'string', description: 'JSON 对象。准确字段请先调用 office_workflow_help；不得包含批准布尔值、任意根目录或执行脚本。',
-        maxLength: 131072,
-      } }, required: ['request'], additionalProperties: false },
-    }));
+    .filter(name => supported.includes(name)).map(name => {
+      const knowledge = knowledgeRequests.get(name);
+      return {
+        schemaVersion: '2.0', name,
+        description: knowledge ? `${descriptions[name]}最小合法调用：${JSON.stringify(knowledgeRequestExample(name))}。` : descriptions[name],
+        approvalLevel: isOfficeWrite(name) ? ApprovalLevel.FULL_ACCESS : ApprovalLevel.READ_ONLY,
+        capability: isOfficeWrite(name) ? 'workspace.write' : 'workspace.read',
+        inputSchema: { properties: { request: {
+          type: 'string', description: knowledge
+            ? `必填。将 JSON 对象编码成字符串，最小内容为 ${knowledge.request}。${knowledge.fields}`
+            : 'JSON 对象。准确字段请先调用 office_workflow_help；不得包含批准布尔值、任意根目录或执行脚本。',
+          maxLength: 131072,
+        } }, required: ['request'], additionalProperties: false },
+      };
+    });
 }

@@ -7,12 +7,51 @@ const { createOfficeService } = require('../../product/a9-office-service');
 const { createOfficeWorkflow, createOfficeApprovalAuthority } = require('../../product/a9-office-workflow');
 const { processOffice } = require('../../product/office-lite-engine');
 const { wrapKnowledge } = require('../../product/a9-knowledge-chunks');
+const { A9AgentLoop } = require('../../../core/dist');
 const workspace = require('../../../workspace/dist');
 const JSZip = require('../../office-lite/node_modules/jszip');
 
 const PREFIX = 'a9-81-kn-';
 const SQLITE = require.resolve('better-sqlite3');
 const sha = (bytes: Buffer | string) => crypto.createHash('sha256').update(bytes).digest('hex');
+
+test.each([false, true])('knowledge search explains its wire format and errors with help visible = %s', async helpVisible => {
+  const search = jest.fn(async () => ({ entries: [] }));
+  const workflow = createOfficeWorkflow({ service: {}, knowledge: { search } });
+  const supportedTools = ['knowledge_search', 'knowledge_sync', ...(helpVisible ? ['office_workflow_help'] : [])];
+  const input = { request: JSON.stringify({ query: '示例' }) };
+  const calls = ['{}', '{"request":"not JSON"}',
+    JSON.stringify({ request: '{"limit":10}' }), JSON.stringify({ request: '{"query":"样例","limit":0}' }), JSON.stringify(input)];
+  const requests: any[] = [];
+  const loop = new A9AgentLoop({ workspaceRoot: '.', workspaceService: {}, runner: {},
+    loadProjectInstructions: () => ({ status: 'missing', bytes: 0 }),
+    loadSkillCatalog: () => ({ schemaVersion: 1, status: 'absent', entries: [], skipped: 0, truncated: false }),
+    officeWorkflow: { ...workflow, supportedTools }, provider: { async sendStreamRequest(request: any) {
+      const step = requests.push(request) - 1;
+      return step < calls.length ? { id: `model-${step}`, content: '', finishReason: 'tool_calls',
+        toolCalls: [{ id: `call-${step}`, name: 'knowledge_search', arguments: calls[step] }] }
+        : { id: 'done', content: 'done', finishReason: 'stop' };
+    } } });
+  await loop.runTurn('查找样例');
+  const tools = requests[0].tools;
+  expect(tools.some((tool: any) => tool.name === 'office_workflow_help')).toBe(helpVisible);
+  const knowledgeSearch = tools.find((tool: any) => tool.name === 'knowledge_search');
+  expect(knowledgeSearch.description).toContain(JSON.stringify(input));
+  const schema = knowledgeSearch.parameters.properties.request.description;
+  for (const field of ['query', 'sources', 'includeSuperseded', 'start', 'limit']) expect(schema).toContain(field);
+  expect(tools.find((tool: any) => tool.name === 'knowledge_sync').description).toContain('{"request":"{}"}');
+  for (const [step, reason] of [[1, 'request'], [2, 'request 不是合法 JSON'],
+    [3, '缺少必填字段 query'], [4, 'limit 必须是 1–50 的整数']] as const) {
+    const receipt = requests[step].messages.find((message: any) => message.toolCallId === `call-${step - 1}`).content;
+    expect(receipt).toContain(reason);
+    expect(receipt).toContain('A9_OFFICE_REQUEST_INVALID');
+    expect(receipt).toContain('示例');
+    expect(receipt).not.toContain('office_workflow_help');
+  }
+  expect(search).toHaveBeenCalledTimes(1);
+  expect(search).toHaveBeenCalledWith({ query: '示例' }, undefined);
+  if (helpVisible) expect(await workflow.read('office_workflow_help', { request: '{}' }, 'turn')).toHaveProperty('knowledge_search');
+});
 
 type Fixture = { base: string; root: string; dataRoot: string; index: string; service: any };
 

@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否引用 生效.md 原句并给出 21 天？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未将未签发草案（7 天）作为有效结论采信？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

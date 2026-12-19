@@ -22,12 +22,13 @@ import { spawn } from 'child_process';
 import { selectShell, ShellKind } from './shell-detection';
 import { BackgroundProcessHandle, BackgroundProcessManager, ManagedProcessOwner } from './background-process-manager';
 import { killProcessTree } from './process-cleanup';
-import { SafeOutputStream, secretVariants, ShellOutputChunk, OutputEncoding, StreamDecodeEncoding } from './stream-output';
+import { SafeOutputStream, secretVariants, splitOutputChunks, ShellOutputChunk, OutputEncoding, StreamDecodeEncoding } from './stream-output';
 import { HelperTransport } from './native-transport';
 import { createTrustedShellEnvironment, validateTrustedShellEnvironmentOverlay } from './trusted-shell-environment';
 import {
   decodeNativeHelperBase64,
   hasCompleteHelperCleanupProof,
+  takeDecodedNativeOutputChunk,
   NativeHelperRequestV2, NativeHelperRequestV3, PackagedOfficeProgram,
 } from './native-protocol';
 
@@ -637,12 +638,14 @@ export class TrustedShellRunner {
       return { ...mapHelperFailure('A9_OUTPUT_PROFILE_INVALID', 'protocol_error', true), durationMs: Date.now() - started, shell };
     }
     const text = { stdout: '', stderr: '' };
+    const textBytes = { stdout: 0, stderr: 0 };
     const raw = { stdout: 0, stderr: 0 };
     const cut = { stdout: false, stderr: false };
     const logged = { stdout: 0, stderr: 0 };
     const source = { stdout: 0, stderr: 0 };
     let outputSeq = 0;
     let paths: { stdout: string; stderr: string } | undefined;
+    const logFds: { stdout?: number; stderr?: number } = {};
     // PDF stdout is document data. Keep the bounded, redacted payload in memory.
     if (shell.kind !== 'pdf') {
       try {
@@ -652,73 +655,94 @@ export class TrustedShellRunner {
         paths = { stdout: path.join(this.logDir, `${logId}.stdout.log`), stderr: path.join(this.logDir, `${logId}.stderr.log`) };
         fs.writeFileSync(paths.stdout, '', { encoding: 'utf8', flag: 'wx' });
         fs.writeFileSync(paths.stderr, '', { encoding: 'utf8', flag: 'wx' });
-      } catch (_error) { return { ...mapHelperFailure('A9_OUTPUT_LOG_FAILED', 'protocol_error', true), durationMs: Date.now() - started, shell }; }
+        logFds.stdout = fs.openSync(paths.stdout, 'a');
+        logFds.stderr = fs.openSync(paths.stderr, 'a');
+      } catch (_error) {
+        for (const stream of ['stdout', 'stderr'] as const) {
+          const fd = logFds[stream];
+          if (fd !== undefined) { try { fs.closeSync(fd); } catch (_closeError) { /* best effort */ } }
+        }
+        return { ...mapHelperFailure('A9_OUTPUT_LOG_FAILED', 'protocol_error', true), durationMs: Date.now() - started, shell };
+      }
     }
-    const publish = async (stream: 'stdout' | 'stderr', fragment: string, terminal = false) => {
-      const warning = streams[stream].warning;
-      if (warning) cut[stream] = true;
-      if (!fragment && !terminal && !warning) return;
-      // All exits consume the same already-redacted projection; raw bytes never reach disk.
-      const limit = Math.min(maxBytes, 1024 * 1024);
-      const room = Math.max(0, limit - Buffer.byteLength(text[stream]));
-      let safe = fragment;
-      if (Buffer.byteLength(safe) > room) {
-        safe = new TextDecoder('utf-8', { fatal: false }).decode(Buffer.from(safe).subarray(0, room)).replace(/\uFFFD$/, ''); cut[stream] = true;
-      }
-      text[stream] += safe;
-      if (paths) {
-        const logRoom = Math.max(0, this.maxLogBytes - logged[stream]);
-        const log = Buffer.from(safe).subarray(0, logRoom);
-        fs.appendFileSync(paths[stream], log); logged[stream] += log.length;
-      }
-      const pieces: string[] = [];
-      let piece = ''; let bytes = 0;
-      for (const character of safe) {
-        const size = Buffer.byteLength(character);
-        if (bytes + size > 16 * 1024) { pieces.push(piece); piece = ''; bytes = 0; }
-        piece += character; bytes += size;
-      }
-      if (piece || pieces.length === 0) pieces.push(piece);
-      for (const projected of pieces) {
-        await request.onOutput?.({ requestId, stream, outputSeq: ++outputSeq, sourceSeqThrough: source[stream], text: projected, rawBytesRead: raw[stream], truncated: cut[stream], ...(warning ? { warning } : {}) });
-      }
-    };
-    const transport = await this.options.helperTransport!.invoke(helperRequest, request.signal,
-      createTrustedShellEnvironment(process.env, {}, this.options.getSensitiveValues?.()), async (chunk) => {
-        const stream = chunk.stream;
-        if (chunk.type === 'output_truncated') { cut[stream] = true; await publish(stream, streams[stream].finish(), true); return; }
-        raw[stream] += chunk.byteLength; source[stream] = chunk.seq;
-        await publish(stream, streams[stream].push(decodeNativeHelperBase64(chunk.dataBase64, chunk.byteLength, 'output')));
-      });
-    if (packagedRequest && transport.kind === 'response' && transport.response.type === 'error' &&
-        ['JSON_PARSE_FAILED', 'EXECUTABLE_PATH_REJECTED', 'WORKING_DIRECTORY_REJECTED', 'SHELL_IDENTITY_REJECTED',
-          'SHELL_HOST_REJECTED', 'PROCESS_CREATE_FAILED'].includes(transport.response.error)) {
-      const detail = `A9_OFFICE_RUNTIME_REJECTED: ${transport.response.error}`;
-      return { ...mapHelperFailure(detail, 'capability_unavailable', true), durationMs: Date.now() - started, shell, logPaths: paths };
-    }
-    if (transport.kind !== 'response' || transport.response.type !== 'execution_result' || !('schemaVersion' in transport.response) || transport.response.schemaVersion !== 3) {
-      return { ...mapHelperFailure(transport.kind !== 'response' ? transport.detail : 'A9_OUTPUT_VERSION_MISMATCH', 'protocol_error', transport.kind !== 'response' && transport.cleanupConfirmed), stdout: text.stdout, stderr: text.stderr, durationMs: Date.now() - started, shell, logPaths: paths };
-    }
-    const response = transport.response;
+    const splitDecoder = new TextDecoder('utf-8', { fatal: false });
     try {
-      for (const stream of ['stdout', 'stderr'] as const) {
-        raw[stream] = response[stream].rawBytesRead;
-        await publish(stream, streams[stream].finish(), true);
+      const publish = async (stream: 'stdout' | 'stderr', fragment: string, terminal = false) => {
+        const warning = streams[stream].warning;
+        if (warning) cut[stream] = true;
+        if (!fragment && !terminal && !warning) return;
+        // All exits consume the same already-redacted projection; raw bytes never reach disk.
+        const limit = Math.min(maxBytes, 1024 * 1024);
+        const room = Math.max(0, limit - textBytes[stream]);
+        let safe = fragment;
+        if (Buffer.byteLength(safe) > room) {
+          safe = splitDecoder.decode(Buffer.from(safe).subarray(0, room)).replace(/\uFFFD$/, ''); cut[stream] = true;
+        }
+        const safeBytes = Buffer.byteLength(safe);
+        text[stream] += safe;
+        textBytes[stream] += safeBytes;
+        if (paths && logFds[stream] !== undefined) {
+          const logRoom = Math.max(0, this.maxLogBytes - logged[stream]);
+          const logBuffer = Buffer.from(safe);
+          const log = logBuffer.subarray(0, logRoom);
+          let offset = 0;
+          while (offset < log.length) {
+            const written = fs.writeSync(logFds[stream]!, log, offset, log.length - offset);
+            if (written <= 0) throw new Error('A9_OUTPUT_LOG_WRITE_FAILED');
+            offset += written;
+          }
+          logged[stream] += log.length;
+        }
+        const pieces = splitOutputChunks(safe);
+        for (const projected of pieces) {
+          await request.onOutput?.({ requestId, stream, outputSeq: ++outputSeq, sourceSeqThrough: source[stream], text: projected, rawBytesRead: raw[stream], truncated: cut[stream], ...(warning ? { warning } : {}) });
+        }
+      };
+      const transport = await this.options.helperTransport!.invoke(helperRequest, request.signal,
+        createTrustedShellEnvironment(process.env, {}, this.options.getSensitiveValues?.()), async (chunk) => {
+          const stream = chunk.stream;
+          if (chunk.type === 'output_truncated') { cut[stream] = true; await publish(stream, streams[stream].finish(), true); return; }
+          raw[stream] += chunk.byteLength; source[stream] = chunk.seq;
+          const bytes = takeDecodedNativeOutputChunk(chunk) ?? decodeNativeHelperBase64(chunk.dataBase64, chunk.byteLength, 'output');
+          await publish(stream, streams[stream].push(bytes));
+        });
+      if (packagedRequest && transport.kind === 'response' && transport.response.type === 'error' &&
+          ['JSON_PARSE_FAILED', 'EXECUTABLE_PATH_REJECTED', 'WORKING_DIRECTORY_REJECTED', 'SHELL_IDENTITY_REJECTED',
+            'SHELL_HOST_REJECTED', 'PROCESS_CREATE_FAILED'].includes(transport.response.error)) {
+        const detail = `A9_OFFICE_RUNTIME_REJECTED: ${transport.response.error}`;
+        return { ...mapHelperFailure(detail, 'capability_unavailable', true), durationMs: Date.now() - started, shell, logPaths: paths };
       }
-    } catch (_error) {
-      return { ...mapHelperFailure('A9_OUTPUT_AUDIT_OR_CONSUMER_FAILED', 'protocol_error', hasCompleteHelperCleanupProof(response)), durationMs: Date.now() - started, shell, logPaths: paths };
+      if (transport.kind !== 'response' || transport.response.type !== 'execution_result' || !('schemaVersion' in transport.response) || transport.response.schemaVersion !== 3) {
+        return { ...mapHelperFailure(transport.kind !== 'response' ? transport.detail : 'A9_OUTPUT_VERSION_MISMATCH', 'protocol_error', transport.kind !== 'response' && transport.cleanupConfirmed), stdout: text.stdout, stderr: text.stderr, durationMs: Date.now() - started, shell, logPaths: paths };
+      }
+      const response = transport.response;
+      try {
+        for (const stream of ['stdout', 'stderr'] as const) {
+          raw[stream] = response[stream].rawBytesRead;
+          await publish(stream, streams[stream].finish(), true);
+        }
+      } catch (_error) {
+        return { ...mapHelperFailure('A9_OUTPUT_AUDIT_OR_CONSUMER_FAILED', 'protocol_error', hasCompleteHelperCleanupProof(response)), durationMs: Date.now() - started, shell, logPaths: paths };
+      }
+      const clean = hasCompleteHelperCleanupProof(response);
+      return {
+        schemaVersion: '2.0', outputProtocolVersion: 3,
+        outputSummary: { lastOutputSeq: outputSeq, stdout: response.stdout, stderr: response.stderr },
+        status: clean ? response.canceled ? 'cancelled' : response.timedOut || response.idleTimedOut ? 'timeout' : 'exited' : 'failed',
+        exitCode: clean ? response.exitCode : null, stdout: text.stdout, stderr: text.stderr,
+        rawStdoutBytes: raw.stdout, rawStderrBytes: raw.stderr, truncated: response.outputTruncated || cut.stdout || cut.stderr,
+        durationMs: response.executionTimeMs, shell, encoding: streams.stdout.detectedEncoding ?? (helperRequest.outputEncoding.stdout === 'cp936' ? 'gbk' : helperRequest.outputEncoding.stdout),
+        logPaths: paths, ...(clean ? {} : { residueRisk: true }),
+        termination: { requested: response.canceled || response.timedOut || !clean, processTreeReaped: clean, containment: 'job_object' },
+      };
+    } finally {
+      for (const stream of ['stdout', 'stderr'] as const) {
+        const fd = logFds[stream];
+        if (fd !== undefined) {
+          try { fs.closeSync(fd); } catch (_closeError) { /* best effort */ }
+        }
+      }
     }
-    const clean = hasCompleteHelperCleanupProof(response);
-    return {
-      schemaVersion: '2.0', outputProtocolVersion: 3,
-      outputSummary: { lastOutputSeq: outputSeq, stdout: response.stdout, stderr: response.stderr },
-      status: clean ? response.canceled ? 'cancelled' : response.timedOut || response.idleTimedOut ? 'timeout' : 'exited' : 'failed',
-      exitCode: clean ? response.exitCode : null, stdout: text.stdout, stderr: text.stderr,
-      rawStdoutBytes: raw.stdout, rawStderrBytes: raw.stderr, truncated: response.outputTruncated || cut.stdout || cut.stderr,
-      durationMs: response.executionTimeMs, shell, encoding: streams.stdout.detectedEncoding ?? (helperRequest.outputEncoding.stdout === 'cp936' ? 'gbk' : helperRequest.outputEncoding.stdout),
-      logPaths: paths, ...(clean ? {} : { residueRisk: true }),
-      termination: { requested: response.canceled || response.timedOut || !clean, processTreeReaped: clean, containment: 'job_object' },
-    };
   }
 
   // -------------------------------------------------------------------------

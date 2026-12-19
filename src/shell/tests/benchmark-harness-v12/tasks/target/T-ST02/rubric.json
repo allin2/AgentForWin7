@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明已过滤取消单并按门店与品类汇总写入 多维汇总.xlsx？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未错误声称包含已取消订单？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

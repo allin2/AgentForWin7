@@ -14,6 +14,7 @@ const repo = fileURLToPath(new URL('../../../', import.meta.url));
 const kitPath = 'native/helper/build-win10-kit-a9-78-office';
 const r2Templates = 'b5e4b0f881dc8dfe3a55bd5788bd9cb2367d7f6e';
 const pdfR2Source = '595576b6702fa5b5e3ff5fc41cb80498c9a61a14';
+const perfVersion = 'win7-agent-helper 1.4.5-d013-v27-office-pdf win7-x64 profiles=v1-low-risk,v2-current-user,v3-streaming,v3-managed-release,v3-package-office,v3-package-office-pdf';
 const temporary = (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-78-d017-test-'));
   t.after(() => {
@@ -336,6 +337,9 @@ test('PDF support requires the replacement fixture hash, package path and exact 
   const kit = path.join(dir, 'office-pdf-r2.zip');
   const result = JSON.parse(execFileSync(process.execPath,
     [path.join(repo, kitPath, 'prepare-pdf-kit.mjs'), 'prepare', base, pdfR2Source, kit]));
+  assert.equal(result.revision, 'a9-78-office-pdf-r2');
+  assert.equal(JSON.parse(getZipEntry(kit, 'build-profile.json')).office_contract.perf_contract, undefined);
+  assert.equal(result.sha256, '387bcc19faa5103f5e5c03c0917999d48e9edeaa0ac162e713f7982e4c9091b1');
   const a = syntheticOfficeReturn(kit, dir, 'a', 1);
   const verify = (b) => verifyReturns(kit, result.sha256, a, b, { base, commit: pdfR2Source });
   assert.equal(verify(syntheticOfficeReturn(kit, dir, 'b', 2)).status, 'READY_FOR_INDEPENDENT_RETURN_REVIEW');
@@ -355,4 +359,101 @@ test('PDF support requires the replacement fixture hash, package path and exact 
     const altered = syntheticOfficeReturn(kit, dir, 'altered-' + index, 2, mutate);
     assert.throws(() => verify(altered), reason);
   }
+});
+
+test('v27 perf r3 kit built from the public commit is byte-reproducible and rejects legacy rebinding', async (t) => {
+  const perfSource = execFileSync('git', ['--no-replace-objects', 'rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  const lockPath = 'release/win7-product-v3/a9-78-pdf-r3-dev-input-lock.json';
+  const developmentLock = JSON.parse(execFileSync('git', ['--no-replace-objects', 'show', `${perfSource}:${lockPath}`], { cwd: repo }));
+  const runner = developmentLock.inputs.runner_return_zip;
+  const dir = temporary(t);
+  const base = path.join(dir, 'office-r2.zip');
+  historicalPreparation(dir)(base);
+  const one = path.join(dir, 'A', 'pdf-r3.zip');
+  const two = path.join(dir, '中文 空格', 'pdf-r3.zip');
+  fs.mkdirSync(path.dirname(one), { recursive: true });
+  fs.mkdirSync(path.dirname(two), { recursive: true });
+  const prepare = (output) => JSON.parse(execFileSync(process.execPath,
+    [path.join(repo, kitPath, 'prepare-pdf-kit.mjs'), 'prepare', base, perfSource, output]));
+  const first = prepare(one);
+  const second = prepare(two);
+  assert.equal(first.revision, 'a9-78-office-pdf-r3');
+  assert.equal(first.source_commit, perfSource);
+  assert.equal(first.sha256, hash(fs.readFileSync(one)));
+  assert.equal(first.manifest_sha256, hash(getZipEntry(one, 'PACKAGE_MANIFEST.json')));
+  assert.notEqual(first.sha256, runner.build_kit.sha256);
+  assert.equal(second.sha256, first.sha256);
+  assert.deepEqual(fs.readFileSync(one), fs.readFileSync(two));
+  const profile = JSON.parse(getZipEntry(one, 'build-profile.json'));
+  assert.equal(profile.revision, 'a9-78-office-pdf-r3');
+  assert.equal(profile.office_contract.helper_version, perfVersion);
+  assert.deepEqual(profile.office_contract.perf_contract, {
+    schema_version: 1, revision: 'v27', helper_version: perfVersion,
+    reader_threads: true, pipe_buffer_bytes: 65536, writer_queue_bytes: 262144,
+    backpressure_wait_ms: 5000, single_file_sha256: true,
+    required_kernel32_apis: ['InitializeConditionVariable', 'SleepConditionVariableCS', 'WakeAllConditionVariable'],
+  });
+  const lock = JSON.parse(getZipEntry(one, 'input-lock.json'));
+  assert.equal(lock.source_commit, perfSource);
+  for (const [file, digest] of Object.entries(runner.public_source_snapshot.files_sha256)) {
+    assert.equal(hash(getZipEntry(one, `src/${path.basename(file)}`)), digest, file);
+  }
+  assert.equal(lock.base_build.kit_sha256, 'd718d84b018721643e71ee55ad9c108df3b1daa021c2f3438c59f2ca8c52c8df');
+  assert.equal(JSON.parse(getZipEntry(one, 'PACKAGE_MANIFEST.json')).revision, 'a9-78-office-pdf-r3');
+  assert.ok(getZipEntry(one, 'src/helper.cpp').includes(Buffer.from('1.4.5-d013-v27-office-pdf')));
+  assert.equal(getZipEntry(one, 'src/helper.cpp').includes(Buffer.from('DrainStreaming')), false);
+  assert.equal(getZipEntry(one, 'src/stream_writer.cpp').includes(Buffer.from('DrainStreaming')), false);
+  for (const api of ['InitializeConditionVariable', 'SleepConditionVariableCS', 'WakeAllConditionVariable']) {
+    assert.ok(getZipEntry(one, 'src/stream_writer.cpp').includes(Buffer.from(api)), api);
+  }
+  const verified = JSON.parse(execFileSync(process.execPath,
+    [path.join(repo, kitPath, 'prepare-pdf-kit.mjs'), 'verify', base, perfSource, one, first.sha256]));
+  assert.equal(verified.status, 'KIT_BYTES_VERIFIED');
+  const verify = (b) => verifyReturns(one, first.sha256, a, b, { base, commit: perfSource });
+  const a = syntheticOfficeReturn(one, dir, 'healthy-a', 1);
+  const healthy = verify(syntheticOfficeReturn(one, dir, 'healthy-b', 2));
+  assert.equal(healthy.status, 'READY_FOR_INDEPENDENT_RETURN_REVIEW');
+  assert.equal(healthy.revision, 'a9-78-office-pdf-r3');
+  assert.equal(healthy.builds[0].helper_sha256, healthy.builds[1].helper_sha256);
+  const missingApis = syntheticOfficeReturn(one, dir, 'missing-kernel32-apis', 2, undefined, {
+    importedApis: ['GetLastError'],
+  });
+  assert.throws(() => verify(missingApis), /A9_78_RETURN_PERF_KERNEL32_API/);
+  const missingOneApi = syntheticOfficeReturn(one, dir, 'missing-one-kernel32-api', 2, undefined, {
+    importedApis: ['GetLastError', 'InitializeConditionVariable', 'SleepConditionVariableCS'],
+  });
+  assert.throws(() => verify(missingOneApi), /A9_78_RETURN_PERF_KERNEL32_API/);
+  const negatives = [
+    [alterText('version-stdout.txt', 'win7-agent-helper 1.4.4-d013-a9-78-office-pdf win7-x64 profiles=v1-low-risk,v2-current-user,v3-streaming,v3-managed-release,v3-package-office,v3-package-office-pdf\r\n'), /A9_78_RETURN_VERSION/],
+    [jsonEdit('build-result.json', (doc) => { doc.revision = 'a9-78-office-pdf-r2'; }), /A9_78_RETURN_RUN_BINDING/],
+  ];
+  for (const [index, [mutate, reason]] of negatives.entries()) {
+    const altered = syntheticOfficeReturn(one, dir, 'negative-' + index, 2, mutate);
+    assert.throws(() => verify(altered), reason);
+  }
+  const tree = path.join(dir, 'tampered');
+  extractZip(one, tree);
+  fs.appendFileSync(path.join(tree, 'src/stream_writer.cpp'), '\n// stale edit\n');
+  const tampered = path.join(dir, 'tampered.zip');
+  const timestamp = Date.parse(lock.source_commit_timestamp) / 1000;
+  writeDeterministicZip(tree, tampered, timestamp);
+  const digest = hash(fs.readFileSync(tampered));
+  fs.writeFileSync(tampered + '.sha256', digest + '  tampered.zip\n');
+  assert.throws(() => verifyReturns(tampered, digest, a, a, { base, commit: perfSource }), /PDF_KIT_BYTES_MISMATCH/);
+
+  await t.test('SURROGATE R3 rejects required APIs under ADVAPI32 in the PE and KERNEL32 in dumpbin', () => {
+    const options = { additionalApisInAdvapi32: true };
+    const wrongDllA = syntheticOfficeReturn(one, dir, 'wrong-dll-a', 1, undefined, options);
+    const wrongDllB = syntheticOfficeReturn(one, dir, 'wrong-dll-b', 2, undefined, options);
+    assert.throws(() => verifyReturns(one, first.sha256, wrongDllA, wrongDllB, { base, commit: perfSource }),
+      { message: 'A9_78_RETURN_PERF_KERNEL32_API' });
+  });
+
+  await t.test('SURROGATE R3 rejects a required API missing from dumpbin', () => {
+    const missingDumpbinApi = syntheticOfficeReturn(one, dir, 'missing-dumpbin-api', 2, (files) => {
+      const name = 'pe-helper-imports.txt';
+      files.set(name, files.get(name).replace(/^ +[0-9A-F]+ WakeAllConditionVariable\r\n/m, ''));
+    });
+    assert.throws(() => verify(missingDumpbinApi), { message: 'A9_78_RETURN_PERF_KERNEL32_API' });
+  });
 });

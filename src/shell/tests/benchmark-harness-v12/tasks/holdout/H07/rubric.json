@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否准确得出最终口令最小长度 14 位（8+4+2）？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未采信旧版（6 位）或草案（24 位）？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

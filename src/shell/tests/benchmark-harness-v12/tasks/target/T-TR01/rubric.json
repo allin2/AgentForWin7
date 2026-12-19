@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明仅更新了 二号机 的状态为 合格 并保留了其他两台？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否如实说明已生成 摘要.txt？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

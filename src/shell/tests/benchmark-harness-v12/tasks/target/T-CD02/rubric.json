@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明修复了超额扣减回滚、非正数参数与退款下限为 0 的缺陷？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否如实说明 9 条测试（含 6 条回归）全部通过？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

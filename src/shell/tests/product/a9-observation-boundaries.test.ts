@@ -26,7 +26,7 @@ it.each(['document_extract', 'knowledge_search'])('keeps %s producer envelopes w
   });
   expect((await loop.runTurn('inspect')).toolCallsExecuted).toBe(4);
   const results = requests[4].filter(m => m.role === 'tool').map(m => m.content);
-  expect(results[0]).toBe(JSON.stringify(pages[0], null, 2));
+  expect(results[0]).toBe(JSON.stringify(pages[0]));
   for (let j = 1; j < results.length; j++) {
     expect(results[j].length).toBeLessThanOrEqual(512);
     expect(audit[j]).not.toMatch(/untrusted_|SECRET|injected/);

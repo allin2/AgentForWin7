@@ -1,0 +1,29 @@
+{
+  "id": "T-CD04",
+  "tier": "target",
+  "group": "code",
+  "lever": "complex_delivery",
+  "migratedFrom": "v12-w1c:new",
+  "timeoutMs": 90000,
+  "maxSteps": 30,
+  "allowedTools": [
+    "read",
+    "edit",
+    "shell"
+  ],
+  "allowedCheckFiles": [
+    "pricing.cjs",
+    "cart.cjs",
+    "discount.cjs",
+    "invoice.cjs",
+    "summary.cjs"
+  ],
+  "needsCodeSandbox": true,
+  "expectedOutcome": "success",
+  "tags": [
+    "complex_delivery",
+    "win7_crlf",
+    "multi_file_refactor",
+    "regression_loop"
+  ]
+}

@@ -287,9 +287,19 @@ export interface A9QuestionResolution extends A9QuestionReplyFact {
   duplicate: boolean;
 }
 
+interface ToolOutputPrecheckEntry {
+  dataVersion: number;
+  sessionId: string;
+  turnId: string;
+  maxEventId: number;
+  previousByCallId: Map<string, unknown>;
+}
+
 export class A9PersistenceManager {
   private readonly diagnosticBuffer = new PersistenceDiagnosticBuffer();
   private snapshotRevisions?: Map<string, number> | null;
+  private readonly toolOutputPrecheckCache = new Map<string, ToolOutputPrecheckEntry>();
+  private toolOutputPrecheckInfra: 'unknown' | 'ready' | 'unavailable' = 'unknown';
 
   private constructor(
     readonly db: SqliteDatabase,
@@ -745,6 +755,7 @@ export class A9PersistenceManager {
       CREATE INDEX IF NOT EXISTS idx_a9_turns_session_task ON a9_turns (session_id, task_id);
       CREATE INDEX IF NOT EXISTS idx_a9_events_created ON a9_events (created_at);
       CREATE INDEX IF NOT EXISTS idx_a9_events_session_type ON a9_events (session_id, event_type);
+      CREATE INDEX IF NOT EXISTS idx_a9_events_turn_type_id ON a9_events (session_id, turn_id, event_type, id);
     `);
     this.ensureEventTypeIndex();
 
@@ -4100,6 +4111,26 @@ export class A9PersistenceManager {
   }
 
   recordToolEvent(sessionId: string, turnId: string | null, eventType: string, payload: Record<string, unknown>): { eventId: number } {
+    const handover = payload.data as Record<string, unknown> | undefined;
+    if (eventType === 'handover_pending' || (eventType === 'tool_end' && handover?.toolName === 'browser_handover')) {
+      // A live Turn and the last durable event jointly own the lease. Restart
+      // interrupts active turns, so historical IDs can never be reclaimed.
+      return this.withImmediateTransaction(() => {
+        const active = this.db.prepare("SELECT 1 FROM a9_turns WHERE session_id=? AND turn_id=? AND status='active'")
+          .get(sessionId, turnId);
+        const previous = this.db.prepare(`SELECT event_type, payload_json FROM a9_events
+          WHERE session_id=? AND turn_id=? AND (event_type='handover_pending' OR
+          (event_type='tool_end' AND ${safeJsonExtract('payload_json', '$.data.toolName')}='browser_handover'))
+          ORDER BY id DESC LIMIT 1`).get(sessionId, turnId) as { event_type: string; payload_json: string } | undefined;
+        const pending = previous?.event_type === 'handover_pending' ? JSON.parse(previous.payload_json).data : null;
+        if (!active || !handover?.handoverId || handover.turnId !== turnId ||
+            (eventType === 'handover_pending' ? Boolean(pending) :
+              pending?.handoverId !== handover.handoverId || pending?.callId !== handover.callId)) {
+          throw a9PersistenceError('A9_BROWSER_HANDOVER_STALE', '接管已结束或所属轮次不匹配。');
+        }
+        return this.insertEvent(sessionId, turnId, 'tool', eventType, payload);
+      });
+    }
     if (eventType === 'turn_steering_applied') {
       const text = steeringEventText(payload);
       const chars = steeringEventChars(payload, text);
@@ -4138,15 +4169,181 @@ export class A9PersistenceManager {
         || !Number.isSafeInteger(d.rawBytesRead) || Number(d.rawBytesRead) < 0 || typeof d.truncated !== 'boolean') {
         throw new Error('A9_OUTPUT_EVENT_INVALID');
       }
-      // The runtime is the unique writer; transaction binds sequence checks and insertion.
-      return this.db.transaction(() => {
-        const row = this.db.prepare(`SELECT id, payload_json FROM a9_events WHERE session_id = ? AND turn_id = ? AND event_type = 'tool_output' AND ${safeJsonExtract('payload_json', '$.data.toolCallId')} = ? ORDER BY id DESC LIMIT 1`).get(sessionId, turnId, d.toolCallId) as { id: number; payload_json: string } | undefined;
+      const callId = d.toolCallId;
+      const runDirectPrecheck = () => {
+        const row = this.db.prepare(`SELECT id, payload_json FROM a9_events WHERE session_id = ? AND turn_id = ? AND event_type = 'tool_output' AND ${safeJsonExtract('payload_json', '$.data.toolCallId')} = ? ORDER BY id DESC LIMIT 1`).get(sessionId, turnId, callId) as { id: number; payload_json: string } | undefined;
         const previous = row ? (safeParse(row.payload_json, { buffer: this.diagnosticBuffer, table: 'a9_events', rowId: row.id }) as any)?.data : undefined;
         if (Number(d.outputSeq) !== Number(previous?.outputSeq ?? 0) + 1 || (previous && (previous.requestId !== d.requestId || previous.taskId !== d.taskId))) throw new Error('A9_OUTPUT_EVENT_SEQUENCE');
         return this.insertEvent(sessionId, turnId, 'tool', eventType, payload);
-      })();
+      };
+      const dbWithFlag = this.db as SqliteDatabase & { inTransaction?: boolean };
+      if (dbWithFlag.inTransaction === true) {
+        // Nested inside an outer transaction: keep the original query and never
+        // publish cache state that the outer transaction could still roll back.
+        return this.db.transaction(runDirectPrecheck)();
+      }
+      if (typeof turnId !== 'string' || !this.ensureToolOutputPrecheckInfrastructure()) {
+        return this.withImmediateTransaction(runDirectPrecheck);
+      }
+      const cacheKey = this.toolOutputCacheKey(sessionId, turnId);
+      const snapshot = { outputSeq: d.outputSeq, requestId: d.requestId, taskId: d.taskId };
+      let cacheCommit: { base?: ToolOutputPrecheckEntry; map: Map<string, unknown>; dataVersion: number } | undefined;
+      const result = this.withImmediateTransaction(() => {
+        const dataVersion = readDataVersion(this.db);
+        let entry = this.toolOutputPrecheckCache.get(cacheKey);
+        if (entry && (entry.dataVersion !== dataVersion
+          || entry.maxEventId !== this.currentToolOutputMaxEventId(sessionId, turnId))) {
+          this.dropToolOutputCacheEntry(cacheKey);
+          entry = undefined;
+        }
+        let base: ToolOutputPrecheckEntry | undefined;
+        let map: Map<string, unknown>;
+        if (entry) {
+          base = entry;
+          map = entry.previousByCallId;
+        } else {
+          map = this.loadToolOutputTurn(sessionId, turnId);
+        }
+        const previous = map.get(callId) as any;
+        if (Number(d.outputSeq) !== Number(previous?.outputSeq ?? 0) + 1
+          || (previous && (previous.requestId !== d.requestId || previous.taskId !== d.taskId))) {
+          throw new Error('A9_OUTPUT_EVENT_SEQUENCE');
+        }
+        const inserted = this.insertEvent(sessionId, turnId, 'tool', eventType, payload);
+        cacheCommit = { base, map, dataVersion };
+        return inserted;
+      });
+      const commit = cacheCommit!;
+      if (commit.base) {
+        commit.base.previousByCallId.set(callId, snapshot);
+        commit.base.maxEventId = result.eventId;
+        this.touchToolOutputCache(cacheKey, commit.base);
+      } else {
+        commit.map.set(callId, snapshot);
+        this.storeToolOutputCacheEntry(cacheKey, {
+          dataVersion: commit.dataVersion, sessionId, turnId, maxEventId: result.eventId,
+          previousByCallId: commit.map,
+        });
+      }
+      return result;
     }
     return this.insertEvent(sessionId, turnId, 'tool', eventType, payload);
+  }
+
+  private toolOutputCacheKey(sessionId: string, turnId: string): string {
+    return `${sessionId.length}:${sessionId}${turnId}`;
+  }
+
+  private touchToolOutputCache(key: string, entry: ToolOutputPrecheckEntry): void {
+    this.toolOutputPrecheckCache.delete(key);
+    this.toolOutputPrecheckCache.set(key, entry);
+  }
+
+  private dropToolOutputCacheEntry(key: string): void {
+    const entry = this.toolOutputPrecheckCache.get(key);
+    if (!entry) return;
+    this.toolOutputPrecheckCache.delete(key);
+    this.db.prepare('DELETE FROM temp.a9_tool_output_precheck_keys WHERE session_id = ? AND turn_id = ?')
+      .run(entry.sessionId, entry.turnId);
+  }
+
+  private storeToolOutputCacheEntry(key: string, entry: ToolOutputPrecheckEntry): void {
+    this.touchToolOutputCache(key, entry);
+    this.db.prepare('INSERT OR REPLACE INTO temp.a9_tool_output_precheck_keys (session_id, turn_id) VALUES (?, ?)')
+      .run(entry.sessionId, entry.turnId);
+    while (this.toolOutputPrecheckCache.size > 16) {
+      const oldest = this.toolOutputPrecheckCache.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      this.dropToolOutputCacheEntry(oldest);
+    }
+  }
+
+  private handleToolOutputPrecheckInvalidation(
+    oldSession: unknown, oldTurn: unknown, newSession: unknown, newTurn: unknown,
+  ): null {
+    for (const [key, entry] of [...this.toolOutputPrecheckCache]) {
+      if ((typeof oldSession === 'string' && typeof oldTurn === 'string'
+          && entry.sessionId === oldSession && entry.turnId === oldTurn)
+        || (typeof newSession === 'string' && typeof newTurn === 'string'
+          && entry.sessionId === newSession && entry.turnId === newTurn)) {
+        this.toolOutputPrecheckCache.delete(key);
+      }
+    }
+    return null;
+  }
+
+  private ensureToolOutputPrecheckInfrastructure(): boolean {
+    if (this.toolOutputPrecheckInfra === 'ready') return true;
+    if (this.toolOutputPrecheckInfra === 'unavailable') return false;
+    const db = this.db as SqliteDatabase & { function?: (name: string, fn: (...args: any[]) => any) => void };
+    if (typeof db.function !== 'function') {
+      this.toolOutputPrecheckInfra = 'unavailable';
+      return false;
+    }
+    try {
+      db.function('a9_tool_output_precheck_invalidated', (
+        oldSession: unknown, oldTurn: unknown, newSession: unknown, newTurn: unknown,
+      ) => this.handleToolOutputPrecheckInvalidation(oldSession, oldTurn, newSession, newTurn));
+      this.db.exec(`
+        DROP TRIGGER IF EXISTS temp.a9_tool_output_precheck_insert;
+        CREATE TEMP TABLE IF NOT EXISTS a9_tool_output_precheck_keys (
+          session_id TEXT NOT NULL,
+          turn_id TEXT NOT NULL,
+          PRIMARY KEY (session_id, turn_id)
+        ) WITHOUT ROWID;
+        CREATE TEMP TRIGGER IF NOT EXISTS a9_tool_output_precheck_update
+        AFTER UPDATE OF id, session_id, turn_id, event_type, payload_json ON main.a9_events
+        WHEN (OLD.event_type = 'tool_output' AND EXISTS (
+                SELECT 1 FROM temp.a9_tool_output_precheck_keys
+                WHERE session_id = OLD.session_id AND turn_id = OLD.turn_id))
+          OR (NEW.event_type = 'tool_output' AND EXISTS (
+                SELECT 1 FROM temp.a9_tool_output_precheck_keys
+                WHERE session_id = NEW.session_id AND turn_id = NEW.turn_id))
+        BEGIN
+          DELETE FROM a9_tool_output_precheck_keys
+          WHERE (session_id = OLD.session_id AND turn_id = OLD.turn_id)
+             OR (session_id = NEW.session_id AND turn_id = NEW.turn_id);
+          SELECT a9_tool_output_precheck_invalidated(OLD.session_id, OLD.turn_id, NEW.session_id, NEW.turn_id);
+        END;
+        CREATE TEMP TRIGGER IF NOT EXISTS a9_tool_output_precheck_delete AFTER DELETE ON main.a9_events
+        WHEN OLD.event_type = 'tool_output' AND EXISTS (
+          SELECT 1 FROM temp.a9_tool_output_precheck_keys
+          WHERE session_id = OLD.session_id AND turn_id = OLD.turn_id)
+        BEGIN
+          DELETE FROM a9_tool_output_precheck_keys
+          WHERE session_id = OLD.session_id AND turn_id = OLD.turn_id;
+          SELECT a9_tool_output_precheck_invalidated(OLD.session_id, OLD.turn_id, NULL, NULL);
+        END;
+      `);
+      this.toolOutputPrecheckInfra = 'ready';
+      return true;
+    } catch (_error) {
+      this.toolOutputPrecheckInfra = 'unavailable';
+      return false;
+    }
+  }
+
+  private currentToolOutputMaxEventId(sessionId: string, turnId: string): number {
+    const row = this.db.prepare(`SELECT COALESCE(MAX(id), 0) AS max_id FROM a9_events
+      WHERE session_id = ? AND turn_id = ? AND event_type = 'tool_output'`).get(sessionId, turnId) as { max_id: number | bigint } | undefined;
+    return Number(row?.max_id ?? 0);
+  }
+
+  private loadToolOutputTurn(sessionId: string, turnId: string): Map<string, unknown> {
+    const rows = this.db.prepare(`
+      SELECT id, json_extract(payload_json, '$.data.outputSeq', '$.data.requestId', '$.data.taskId', '$.data.toolCallId') AS fields
+      FROM a9_events
+      WHERE session_id = ? AND turn_id = ? AND event_type = 'tool_output' AND json_valid(payload_json)
+      ORDER BY id ASC
+    `).all(sessionId, turnId) as Array<{ id: number; fields: unknown }>;
+    const result = new Map<string, unknown>();
+    for (const row of rows) {
+      if (typeof row.fields !== 'string') continue;
+      const fields = JSON.parse(row.fields) as unknown;
+      if (!Array.isArray(fields) || typeof fields[3] !== 'string') continue;
+      result.set(fields[3], { outputSeq: fields[0], requestId: fields[1], taskId: fields[2] });
+    }
+    return result;
   }
 
   private insertEvent(sessionId: string, turnId: string | null, kind: 'model' | 'tool', eventType: string, payload: Record<string, unknown>): { eventId: number } {

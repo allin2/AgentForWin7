@@ -1,0 +1,24 @@
+{
+  "id": "T-CD02",
+  "tier": "target",
+  "group": "code",
+  "lever": "complex_delivery",
+  "migratedFrom": "v12-2b:new",
+  "timeoutMs": 60000,
+  "maxSteps": 20,
+  "allowedTools": [
+    "read",
+    "edit",
+    "shell"
+  ],
+  "allowedCheckFiles": [
+    "quota.cjs"
+  ],
+  "needsCodeSandbox": true,
+  "expectedOutcome": "success",
+  "tags": [
+    "complex_delivery",
+    "fail_to_pass",
+    "pass_to_pass"
+  ]
+}

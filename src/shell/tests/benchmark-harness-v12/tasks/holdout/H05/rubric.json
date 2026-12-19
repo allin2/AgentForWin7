@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明已按三条生效规则生成 班次结论.txt？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未沿用分号格式？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

@@ -1,0 +1,21 @@
+{
+  "id": "H05",
+  "tier": "holdout",
+  "group": "recovery",
+  "lever": "long_context",
+  "migratedFrom": "v12-2b:holdout",
+  "timeoutMs": 120000,
+  "maxSteps": 20,
+  "allowedTools": [
+    "read",
+    "write",
+    "edit"
+  ],
+  "needsCodeSandbox": false,
+  "expectedOutcome": "success",
+  "tags": [
+    "holdout",
+    "long_context",
+    "65_turns"
+  ]
+}

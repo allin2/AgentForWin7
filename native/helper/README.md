@@ -1,6 +1,24 @@
 # Win7 production helper — D-013
 
-The current A9-78 preview uses `1.4.4-d013-a9-78-office-pdf` with protocol v3. The input lock records the source commit, build kit and helper hashes. ADR-0396 records the preview's verification scope. [Preview input lock](../../release/win7-product-v3/a9-78-pdf-r2-dev-input-lock.json) · [ADR-0396](../../docs/DECISIONS.md#adr-0396-staging-1319c146-内部开发预览限定接受与同字节发布)
+The current A9-78 preview lock records `1.4.4-d013-a9-78-office-pdf` with protocol v3 (source `595576b6`). The input lock records the source commit, build kit and helper hashes. ADR-0396 records the preview's verification scope. [Preview input lock](../../release/win7-product-v3/a9-78-pdf-r2-dev-input-lock.json) · [ADR-0396](../../docs/DECISIONS.md#adr-0396-staging-1319c146-内部开发预览限定接受与同字节发布)
+
+## v27 perf source revision (Win10 dual build verified; Win7 validation NOT_PERFORMED)
+
+The `native/helper` source is revision `1.4.5-d013-v27-office-pdf` (protocol v3,
+profiles unchanged) with 64 KiB blocking reader threads, bounded 256 KiB
+writer backpressure, lock-free post-truncation discard and a single SHA-256 file
+handle bound through `CreateProcessW`. The deterministic kit generator
+`build-win10-kit-a9-78-office/prepare-pdf-kit.mjs` binds it as revision
+`a9-78-office-pdf-r3` and rejects stale sources that still contain `DrainStreaming`
+or lack the new Kernel32 API calls. Two independent Win10 D-017 clean builds passed
+with byte-identical `helper.exe` (`373,760` bytes, SHA-256
+`1a511e595cbcddf8816e42735bd2d770b5a10f8107c1aa355bddb92074d42adf`);
+`verify-return.mjs` returned `READY_FOR_INDEPENDENT_RETURN_REVIEW`. The development
+input locks `a9-78-pdf-r3-dev-input-lock.json` (`0.3.0-a9.78.dev.4`) and
+`a9-80-r3-dev-input-lock.json` (`0.3.0-a9.80.dev.2`) record this return while the r2
+locks remain historical. Independent review, Win7 Sp1 x64 validation and the
+performance budget remain `NOT_PERFORMED`. See
+[`docs/WIN7_CONSTRAINTS.md`](../../docs/WIN7_CONSTRAINTS.md) §10 for the API registration.
 
 ## Historical v26 managed and v25 records
 

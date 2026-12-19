@@ -133,9 +133,151 @@ function canonicalize(value: unknown): unknown {
   return value;
 }
 
+interface BrowserNodeOrdinal {
+  page: number;
+  index: number;
+}
+
+interface BrowserPage {
+  index: number;
+  // Preserve the first page's target when a continuation supplies only its cursor.
+  ref?: BrowserNodeOrdinal;
+  frame?: number;
+}
+
+function maskBrowserHandles(value: Record<string, unknown>) {
+  const stable: Record<string, unknown> = { ...value };
+  for (const field of ['snapshot', 'frame', 'ref', 'cursor', 'nextCursor', 'option']) {
+    const id = stable[field];
+    if (typeof id === 'string' && /^[sfrco]_/.test(id)) stable[field] = id.slice(0, 2);
+  }
+  return stable;
+}
+
+function browserListing(entries: unknown[], field: 'ref' | 'frame', remember: (id: string) => void) {
+  const prefix = field === 'ref' ? 'r_' : 'f_';
+  return entries.map(entry => {
+    if (typeof entry === 'string' && entry.startsWith(prefix)) {
+      remember(entry);
+      return prefix;
+    }
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+    const row = entry as Record<string, unknown>;
+    const id = row[field] ?? row.id;
+    if (typeof id === 'string' && id.startsWith(prefix)) remember(id);
+    const stable = maskBrowserHandles(row);
+    if (typeof row.id === 'string' && row.id.startsWith(prefix)) stable.id = prefix;
+    return stable;
+  });
+}
+
+/** Tracks the active capture for progress comparisons. The browser port still receives its original handles. */
+class BrowserCapture {
+  private snapshot?: string;
+  private readonly refs = new Map<string, BrowserNodeOrdinal>();
+  private readonly frames = new Map<string, number>();
+  private readonly cursors = new Map<string, BrowserPage>();
+  // First-use ordinals also exist for fabricated handles. Only a capture can issue one.
+  private readonly issued = new Set<string>();
+
+  staleArgs(args: Record<string, unknown>) {
+    const masked = maskBrowserHandles(args);
+    let unknown = false;
+    for (const [field, id] of Object.entries(args)) {
+      if (masked[field] === id || typeof id !== 'string') continue;
+      if (this.issued.has(id)) masked[field] = id;
+      else unknown = true;
+    }
+    return unknown ? masked : undefined;
+  }
+
+  private refOrdinal(ref: string): BrowserNodeOrdinal {
+    // Ports without a node listing get first-use order.
+    const ordinal = this.refs.get(ref) ?? { page: -1, index: this.refs.size };
+    this.refs.set(ref, ordinal);
+    return ordinal;
+  }
+
+  private frameOrdinal(frame: string): number {
+    const ordinal = this.frames.get(frame) ?? this.frames.size;
+    this.frames.set(frame, ordinal);
+    return ordinal;
+  }
+
+  progressArgs(args: Record<string, unknown>) {
+    const { snapshot, ref, frame, cursor, option, ...target } = args;
+    const node = typeof ref === 'string' ? this.refOrdinal(ref) : undefined;
+    const frameIndex = typeof frame === 'string' ? this.frameOrdinal(frame) : undefined;
+    let page: BrowserPage | undefined;
+    if (typeof cursor === 'string') {
+      page = this.cursors.get(cursor) ?? { index: this.cursors.size + 1, ref: node, frame: frameIndex };
+      this.cursors.set(cursor, page);
+    }
+    // Each capture has one current snapshot. Keep known-stale snapshot arguments distinct.
+    const stale = this.snapshot !== undefined && snapshot !== this.snapshot;
+    return { ...target, snapshot: snapshot === undefined ? undefined : Number(stale),
+      ref: node, frame: frameIndex, cursor: page, option: typeof option === 'string' ? this.refOrdinal(option) : undefined };
+  }
+
+  recordBrowserCapture(tool: string, value: Record<string, unknown>, page: BrowserPage) {
+    const listsFrames = tool === 'browser_snapshot' && ((Array.isArray(value.frames) && value.frames.length > 0) ||
+      (typeof value.data === 'string' && /^f_[a-zA-Z0-9_-]+(?= )/m.test(value.data)));
+    if (tool === 'browser_snapshot' || tool === 'browser_text') {
+      if (typeof value.snapshot === 'string' && value.snapshot !== this.snapshot) {
+        if (tool === 'browser_snapshot' && page.index === 0) {
+          this.issued.clear();
+          this.refs.clear();
+          this.cursors.clear();
+          if (page.frame === undefined || listsFrames) this.frames.clear();
+        }
+        this.snapshot = value.snapshot;
+      }
+      for (const id of [value.snapshot, value.frame, value.cursor, value.nextCursor]) {
+        if (typeof id === 'string') this.issued.add(id);
+      }
+      // A frame-scoped read can renew the selected handle without listing the frame tree.
+      if (!listsFrames && page.frame !== undefined && typeof value.frame === 'string' && !this.frames.has(value.frame)) {
+        this.frames.set(value.frame, page.frame);
+      }
+      const nextPage = { ...page, index: page.index + 1 };
+      for (const cursor of [value.cursor, value.nextCursor]) {
+        if (typeof cursor === 'string' && !this.cursors.has(cursor)) this.cursors.set(cursor, nextPage);
+      }
+    }
+
+    // Match page content and offsets while ignoring the issued tokens.
+    const stable = maskBrowserHandles(value);
+    if (!['browser_click', 'browser_wait'].includes(tool)) delete stable.navEpoch;
+    if (tool !== 'browser_snapshot') return stable;
+
+    let index = 0;
+    const rememberRef = (id: string) => {
+      this.issued.add(id);
+      if (!this.refs.has(id)) this.refs.set(id, { page: page.index, index });
+      index++;
+    };
+    const rememberFrame = (id: string) => { this.issued.add(id); this.frameOrdinal(id); };
+    if (Array.isArray(stable.nodes)) stable.nodes = browserListing(stable.nodes, 'ref', rememberRef);
+    if (Array.isArray(stable.frames)) stable.frames = browserListing(stable.frames, 'frame', rememberFrame);
+    if (typeof stable.data === 'string') {
+      stable.data = stable.data.replace(/^([fr])_[a-zA-Z0-9_-]+(?= )/gm, (id, prefix) => {
+        if (prefix === 'r') rememberRef(id);
+        else rememberFrame(id);
+        return prefix + '_*';
+      }).replace(/"ref":"(o_[a-zA-Z0-9_-]+)"/g, (_, id) => {
+        rememberRef(id);
+        return '"ref":"o_*"';
+      });
+    }
+    return stable;
+  }
+}
+
 interface A9Attempt {
   key: string;
   digest?: string;
+  browserPage?: BrowserPage;
+  staleKey?: string;
   emptyPoll?: boolean;
   // undefined for opaque results, null when a workspace identity could not be verified.
   fileVersion?: string | null;
@@ -146,6 +288,8 @@ const hash = (value: unknown) => crypto.createHash('sha256').update(stableSerial
 /** Per-turn only. An approval resumes the existing attempt, never starts another. */
 export class A9ProgressWindow {
   private readonly recent: A9Attempt[] = [];
+  private capture?: BrowserCapture;
+  private relativeScroll = 0;
   private warning?: { next: A9Attempt; step: number; receipt?: { callId: string; digest: string }; delivered?: boolean };
 
   bindWarning(callId: string, content: string): void {
@@ -176,13 +320,24 @@ export class A9ProgressWindow {
 
   reset(): void {
     this.recent.length = 0;
+    this.capture = undefined;
+    this.relativeScroll = 0;
     this.warning = undefined;
   }
 
   begin(tool: string, args: Record<string, unknown>, step: number, invalid = false): { message: string; previous: A9Attempt } | undefined {
-    const key = (invalid ? 'invalid:' : 'call:') + hash([tool, args]);
+    // A different wait budget does not change the condition or its target.
+    if (tool === 'browser_wait' && !invalid) {
+      args = { ...args };
+      delete args.timeoutMs;
+    }
+    const target = !invalid && tool.startsWith('browser_') ? (this.capture ??= new BrowserCapture()).progressArgs(args) : undefined;
+    const key = (invalid ? 'invalid:' : 'call:') + hash([tool, target ?? args]);
+    const stale = target && this.capture?.staleArgs(args);
+    const staleKey = stale ? 'stale:' + hash([tool, stale]) : undefined;
     const [a, b] = this.recent.slice(-2);
-    if (!invalid && a?.key === key && b?.key === key && a.digest === b.digest) {
+    const repeatedStale = staleKey && a?.key === staleKey && b?.key === staleKey;
+    if (!invalid && (repeatedStale || (a?.key === key && b?.key === key && a.digest === b.digest))) {
       return { previous: b, message: b.emptyPoll ? '后台进程暂无新数据，已暂停轮询，未停止后台任务。'
         : `Agent loop detected: tool ${tool} repeated 3 times with identical arguments without making progress.` };
     }
@@ -190,7 +345,8 @@ export class A9ProgressWindow {
       return { previous: this.warning.next, message: '连续请求未取得新进展，已暂停。请调整参数或查询策略。' };
     }
     this.warning = undefined;
-    this.recent.push({ key });
+    const browserPage = target && (target.cursor ?? { index: 0, ref: target.ref, frame: target.frame });
+    this.recent.push({ key, browserPage, staleKey });
     if (this.recent.length > 6) this.recent.shift();
     return undefined;
   }
@@ -199,6 +355,10 @@ export class A9ProgressWindow {
   complete(tool: string, payload: any, step: number, invalid = false, fileVersion?: string | null): boolean {
     const current = this.recent[this.recent.length - 1];
     current.fileVersion = fileVersion;
+    // Normalize rotating tokens only after the browser confirmed a stale target.
+    if (current.staleKey && (payload?.error?.code ?? payload?.code) === 'A9_BROWSER_STALE_HANDLE') {
+      current.key = current.staleKey;
+    }
     const previous = this.recent.slice(0, -1).reverse().find(item => item.key === current.key);
     if (invalid) {
       current.digest = 'schema';
@@ -212,7 +372,14 @@ export class A9ProgressWindow {
       current.digest = hash([payload]);
     } else {
       const { callId, toolCallId, timestamp, durationMs, elapsedMs, updatedAt, ...stable } = payload;
-      current.digest = hash(stable);
+      // Delta-only ports can advance by equal amounts or return to the same spot.
+      if (tool === 'browser_scroll' && !Number.isFinite(stable.position) && Number.isFinite(stable.movedPx)) {
+        this.relativeScroll += stable.movedPx;
+        stable.position = this.relativeScroll;
+      }
+      const result = current.browserPage && this.capture ? this.capture.recordBrowserCapture(tool, stable, current.browserPage) : stable;
+      if (tool === 'browser_open' || tool === 'browser_close') this.capture = undefined;
+      current.digest = hash(result);
     }
     if (previous && (previous.digest !== current.digest || previous.fileVersion !== fileVersion)) {
       this.recent.splice(0, this.recent.length - 1);

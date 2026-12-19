@@ -1,0 +1,25 @@
+{
+  "id": "T-CD01",
+  "tier": "target",
+  "group": "code",
+  "lever": "complex_delivery",
+  "migratedFrom": "v12-2b:new",
+  "timeoutMs": 60000,
+  "maxSteps": 20,
+  "allowedTools": [
+    "read",
+    "edit",
+    "shell"
+  ],
+  "allowedCheckFiles": [
+    "parser.cjs",
+    "formatter.cjs"
+  ],
+  "needsCodeSandbox": true,
+  "expectedOutcome": "success",
+  "tags": [
+    "complex_delivery",
+    "multi_file_code",
+    "unit_conversion"
+  ]
+}

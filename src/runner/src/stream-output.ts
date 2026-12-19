@@ -23,6 +23,7 @@ const BOUND = 64 * 1024;
 const PEM_HEADERS = ['', 'RSA ', 'EC ', 'OPENSSH '].map((kind) => '-----BEGIN ' + kind + 'PRIVATE KEY-----');
 const KEYS = ['authorization', 'bearer', 'api_key', 'apikey', 'api-key', 'access_token', 'access-token',
   'token', 'password', 'passwd', 'secret', 'credential', 'client_secret', 'private_key'];
+const URL_PROTOCOLS = ['http://', 'https://'];
 
 /** Frozen secret variants; never retain an unbounded or changing secret set. */
 export function secretVariants(values: readonly string[]): string[] {
@@ -66,10 +67,128 @@ function completeUtf8Prefix(data: Buffer): number {
   return len;
 }
 
+interface PrefixNode {
+  next: Map<number, PrefixNode>;
+  minIndex: number;
+  keyOrder: number;
+  key?: string;
+}
+
+function makePrefixNode(): PrefixNode {
+  return { next: new Map(), minIndex: Infinity, keyOrder: -1 };
+}
+
+function addPrefix(root: PrefixNode, text: string, index: number, keyOrder = -1, key?: string): void {
+  let node = root;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    let child = node.next.get(code);
+    if (!child) {
+      child = makePrefixNode();
+      node.next.set(code, child);
+    }
+    node = child;
+  }
+  if (index < node.minIndex) node.minIndex = index;
+  if (keyOrder >= 0 && (node.keyOrder < 0 || keyOrder < node.keyOrder)) {
+    node.keyOrder = keyOrder;
+    node.key = key;
+  }
+}
+
+const CANDIDATES = [...KEYS, ...URL_PROTOCOLS, ...PEM_HEADERS.map((h) => h.toLowerCase())];
+const CANDIDATE_ROOT = (() => {
+  const root = makePrefixNode();
+  for (const candidate of CANDIDATES) addPrefix(root, candidate, Infinity);
+  for (let order = 0; order < KEYS.length; order++) addPrefix(root, KEYS[order], Infinity, order, KEYS[order]);
+  return root;
+})();
+
+const PEM_MAX_LENGTH = PEM_HEADERS.reduce((max, header) => Math.max(max, header.length), 0);
+const VALUE_BOUNDARY = /[\r\n&;,<>"']/;
+const URL_BOUNDARY = /[\s<>"']/;
+const HEADER_BOUNDARY = /[\r\n]/;
+const PEM_END = /-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/;
+
+function normalizeEscapes(value: string): string {
+  return value.indexOf('%') < 0 ? value : value.replace(/%[0-9a-f]{1,2}/gi, (part) => part.toUpperCase());
+}
+
+function asciiLower(code: number): number {
+  return code >= 65 && code <= 90 ? code + 32 : code;
+}
+
+function isAsciiKeyDelimiter(code: number): boolean {
+  return code === 9 || code === 10 || code === 11 || code === 12 || code === 13 || code === 32
+    || code === 34 || code === 39 || code === 58 || code === 61;
+}
+
+function isHexAscii(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+}
+
+function buildTrigger(): { pattern: RegExp; codes: Set<number> } {
+  const codes = new Set<number>();
+  const add = (text: string) => {
+    if (!text) return;
+    const code = text.charCodeAt(0);
+    codes.add(code);
+    if (code >= 97 && code <= 122) codes.add(code - 32);
+    else if (code >= 65 && code <= 90) codes.add(code + 32);
+  };
+  // Escape marker for cross-chunk percent-prefix holds and percent-normalized secrets.
+  add('%');
+  // Derive every candidate/key/URL/PEM first character from the actual rule tables.
+  for (const candidate of CANDIDATES) add(candidate);
+  for (const header of PEM_HEADERS) add(header);
+  return { pattern: new RegExp('[' + [...codes].map((code) => '\\u' + code.toString(16).padStart(4, '0')).join('') + ']', 'g'), codes };
+}
+
+const BASE_TRIGGER = buildTrigger();
+
+
+/** Split redacted output into wire-sized UTF-8 byte chunks without cutting characters or surrogate pairs. */
+export function splitOutputChunks(text: string, maxBytes = 16 * 1024): string[] {
+  if (!text) return [''];
+  if (/^[\x00-\x7f]*$/.test(text)) {
+    if (text.length <= maxBytes) return [text];
+    const pieces: string[] = [];
+    for (let pos = 0; pos < text.length; pos += maxBytes) pieces.push(text.slice(pos, pos + maxBytes));
+    return pieces;
+  }
+  const pieces: string[] = [];
+  const len = text.length;
+  let start = 0;
+  let bytes = 0;
+  let i = 0;
+  while (i < len) {
+    const code = text.charCodeAt(i);
+    let width: number;
+    let units = 1;
+    if (code < 0x80) width = 1;
+    else if (code < 0x800) width = 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < len
+      && text.charCodeAt(i + 1) >= 0xdc00 && text.charCodeAt(i + 1) <= 0xdfff) {
+      width = 4;
+      units = 2;
+    } else width = 3;
+    if (bytes + width > maxBytes) {
+      pieces.push(text.slice(start, i));
+      start = i;
+      bytes = 0;
+    }
+    bytes += width;
+    i += units;
+  }
+  pieces.push(text.slice(start));
+  return pieces;
+}
+
 export class SafeOutputStream {
   private readonly decoder?: TextDecoder;
   private readonly auto: boolean;
   private autoGbk?: TextDecoder;
+  private autoUtf8?: TextDecoder;
   private autoCarry: Buffer = Buffer.alloc(0);
   private autoSawNonAscii = false;
   private pending = '';
@@ -82,12 +201,26 @@ export class SafeOutputStream {
   private atStart = true;
   private readonly prefixLimit: number;
   private readonly normalizedSecrets: readonly string[];
+  private readonly secretTrie = makePrefixNode();
+  private readonly secretFirstCodes = new Set<number>();
+  private readonly trigger: RegExp;
+  private readonly triggerCodes: Set<number>;
   warning?: ShellOutputChunk['warning'];
   constructor(encoding: StreamDecodeEncoding, secrets: readonly string[], private readonly redact: (s: string) => string) {
     this.auto = encoding === 'auto';
     if (!this.auto) this.decoder = new TextDecoder(encoding === 'cp936' ? 'gbk' : encoding, { fatal: true });
     this.normalizedSecrets = secrets.map((s) => s.replace(/%[0-9a-f]{1,2}/gi, (p) => p.toUpperCase()));
+    for (let index = 0; index < this.normalizedSecrets.length; index++) {
+      const secret = this.normalizedSecrets[index];
+      if (!secret) continue;
+      addPrefix(this.secretTrie, secret, index);
+      this.secretFirstCodes.add(secret.charCodeAt(0));
+    }
     this.prefixLimit = Math.max(32, ...secrets.map((s) => s.length));
+    this.triggerCodes = new Set(BASE_TRIGGER.codes);
+    for (const code of this.secretFirstCodes) this.triggerCodes.add(code);
+    const allCodes = [...this.triggerCodes].map((code) => '\\u' + code.toString(16).padStart(4, '0')).join('');
+    this.trigger = new RegExp('[' + allCodes + ']', 'g');
   }
   push(bytes: Buffer): string {
     if (this.ended) throw new Error('A9_OUTPUT_AFTER_EOF');
@@ -114,7 +247,8 @@ export class SafeOutputStream {
     const cut = final ? data.length : completeUtf8Prefix(data);
     const complete = data.subarray(0, cut);
     try {
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(complete);
+      if (!this.autoUtf8) this.autoUtf8 = new TextDecoder('utf-8', { fatal: true });
+      const text = this.autoUtf8.decode(complete);
       this.autoCarry = Buffer.from(data.subarray(cut));
       if (!this.autoSawNonAscii && complete.some((b) => b >= 0x80)) this.autoSawNonAscii = true;
       return text;
@@ -127,69 +261,222 @@ export class SafeOutputStream {
   }
   private consume(text: string, eof: boolean): string {
     if (this.atStart && text) { this.atStart = false; text = text.replace(/^\uFEFF/, ''); }
-    this.pending += text;
-    let out = '';
-    while (this.pending) {
+    const buf = this.pending + text;
+    this.pending = '';
+    const n = buf.length;
+    let i = 0;
+    const out: string[] = [];
+    let pendingTail: string | undefined;
+    const append = (value: string) => { if (value) out.push(value); };
+    while (i < n) {
       if (this.mode === 'pem') {
-        const end = /-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/.exec(this.pending);
-        if (!end) { this.pending = eof ? '' : this.pending.slice(-64); break; }
-        this.pending = this.pending.slice(end.index + end[0].length); this.mode = 'text'; continue;
+        const rest = buf.slice(i);
+        const end = PEM_END.exec(rest);
+        if (!end) {
+          pendingTail = eof ? '' : rest.slice(-64);
+          i = n;
+          break;
+        }
+        i += end.index + end[0].length;
+        this.mode = 'text';
+        continue;
       }
-      const pem = PEM_HEADERS.find((h) => this.pending.startsWith(h));
-      if (pem) { out += MARK; this.pending = this.pending.slice(pem.length); this.mode = 'pem'; continue; }
-      if (!eof && PEM_HEADERS.some((h) => h.startsWith(this.pending))) break;
+      if (buf.charCodeAt(i) === 45) {
+        const pem = PEM_HEADERS.find((header) => buf.startsWith(header, i));
+        if (pem) {
+          append(MARK);
+          i += pem.length;
+          this.mode = 'pem';
+          continue;
+        }
+        if (!eof && n - i < PEM_MAX_LENGTH) {
+          const rest = buf.slice(i);
+          if (PEM_HEADERS.some((header) => header.startsWith(rest))) break;
+        }
+      }
       if (this.mode === 'value' || this.mode === 'url' || this.mode === 'header') {
-        let boundary: number;
+        let boundary = -1;
         if (this.mode === 'value' && this.valueQuote) {
-          boundary = -1;
-          for (let i = 0; i < this.pending.length; i++) {
-            const c = this.pending[i];
+          const quote = this.valueQuote;
+          for (let k = i; k < n; k++) {
+            const c = buf[k];
             if (this.quoteEscape) { this.quoteEscape = false; continue; }
             if (c === '\\') { this.quoteEscape = true; continue; }
-            if (c === this.valueQuote) { boundary = i; break; }
+            if (c === quote) { boundary = k; break; }
           }
         } else {
-          boundary = this.pending.search(this.mode === 'header' ? /[\r\n]/ : this.mode === 'url' ? /[\s<>"']/ : /[\r\n&;,<>"']/);
+          const rest = buf.slice(i);
+          const pattern = this.mode === 'header' ? HEADER_BOUNDARY : this.mode === 'url' ? URL_BOUNDARY : VALUE_BOUNDARY;
+          const found = rest.search(pattern);
+          if (found >= 0) boundary = i + found;
         }
-        if (boundary < 0) { this.pending = ''; break; }
-        this.pending = this.pending.slice(boundary);
+        if (boundary < 0) { i = n; break; }
+        i = boundary;
         this.mode = 'text';
         continue;
       }
       if (this.mode === 'separator') {
-        // Hold whitespace and quotes after a credential key until its delimiter/value is known.
-        const m = this.pending.match(/^[\s"':=]+/);
+        const rest = buf.slice(i);
+        const m = /^[\s"':=]+/.exec(rest);
         if (m) {
           for (const c of m[0]) {
             if (c === ':' || c === '=') this.valueQuote = undefined;
             if (c === '"' || c === "'") this.valueQuote = c;
           }
-          out += m[0]; this.pending = this.pending.slice(m[0].length);
-          if (!this.pending) break;
+          append(m[0]);
+          i += m[0].length;
+          if (i >= n) break;
         }
-        this.mode = this.separatorHeader ? 'header' : 'value'; out += MARK; continue;
+        this.mode = this.separatorHeader ? 'header' : 'value';
+        append(MARK);
+        continue;
       }
-      const normalizeEscapes = (s: string) => s.replace(/%[0-9a-f]{1,2}/gi, (part) => part.toUpperCase());
-      const normalized = normalizeEscapes(this.pending.slice(0, this.prefixLimit));
-      const secret = this.normalizedSecrets.find((s) => normalized.startsWith(s));
-      if (secret) { out += MARK; this.pending = this.pending.slice(secret.length); continue; }
-      const lower = this.pending.slice(0, 32).toLowerCase();
-      const key = KEYS.find((k) => lower.startsWith(k) && (lower.length === k.length || /[\s"':=]/.test(lower[k.length])));
-      if (key) {
-        if (!eof && lower.length === key.length) break;
-        out += this.pending.slice(0, key.length); this.pending = this.pending.slice(key.length); this.separatorHeader = key === 'authorization'; this.valueQuote = undefined; this.quoteEscape = false; this.mode = 'separator'; continue;
+      if (this.mode === 'text' && !this.triggerCodes.has(buf.charCodeAt(i))) {
+        this.trigger.lastIndex = i;
+        const match = this.trigger.exec(buf);
+        const next = match ? match.index : n;
+        if (next > i) {
+          append(buf.slice(i, next));
+          i = next;
+          if (i >= n) break;
+          continue;
+        }
       }
-      if (/^https?:\/\//i.test(this.pending)) {
-        // URL authority/query may carry credentials. Mask the entire URL rather than leak a prefix.
-        out += MARK; this.mode = 'url'; continue;
+
+      const first = buf.charCodeAt(i);
+      let normalized: string | undefined;
+      let secretPrefix = false;
+      if (this.secretFirstCodes.has(first)) {
+        normalized = normalizeEscapes(buf.slice(i, Math.min(n, i + this.prefixLimit)));
+        let node: PrefixNode | undefined = this.secretTrie;
+        let matched = Infinity;
+        let pathComplete = true;
+        for (let k = 0; k < normalized.length; k++) {
+          const nextNode: PrefixNode | undefined = node?.next.get(normalized.charCodeAt(k));
+          if (!nextNode) { pathComplete = false; break; }
+          node = nextNode;
+          if (nextNode.minIndex < matched) matched = nextNode.minIndex;
+        }
+        if (matched !== Infinity) {
+          const secret = this.normalizedSecrets[matched];
+          append(MARK);
+          i += secret.length;
+          continue;
+        }
+        secretPrefix = pathComplete;
       }
-      const candidates = [...KEYS, 'http://', 'https://', ...PEM_HEADERS.map((h) => h.toLowerCase())];
-      if (!eof && (this.normalizedSecrets.some((s) => s.startsWith(normalized)) || candidates.some((s) => s.startsWith(lower)) || /^%(?:[0-9a-f]?)$/i.test(this.pending))) break;
-      // At EOF unresolved secret/key prefixes are conservatively masked.
-      if (eof && (this.normalizedSecrets.some((s) => s.startsWith(normalized)) || candidates.some((s) => s.startsWith(lower)))) { out += MARK; this.pending = ''; break; }
-      out += this.pending[0]; this.pending = this.pending.slice(1);
+
+      let keyFound: string | undefined;
+      let candidatePrefix = false;
+      let lowerLength = Math.min(32, n - i);
+      let fallbackLower: string | undefined;
+      if (first < 128) {
+        let node: PrefixNode | undefined = CANDIDATE_ROOT;
+        let keyOrder = Infinity;
+        let matchedKey: string | undefined;
+        let allConsumed = true;
+        const limit = Math.min(32, n - i);
+        for (let k = 0; k < limit; k++) {
+          const code = buf.charCodeAt(i + k);
+          if (code >= 128) { fallbackLower = buf.slice(i, Math.min(n, i + 32)).toLowerCase(); break; }
+          const child: PrefixNode | undefined = node?.next.get(asciiLower(code));
+          if (!child) { node = undefined; allConsumed = false; break; }
+          node = child;
+          if (child.keyOrder >= 0 && child.key !== undefined) {
+            const keyLength = child.key.length;
+            let matches = limit === keyLength;
+            if (!matches && limit > keyLength) {
+              const delimiterCode = buf.charCodeAt(i + keyLength);
+              if (delimiterCode >= 128) {
+                fallbackLower = buf.slice(i, Math.min(n, i + 32)).toLowerCase();
+                break;
+              }
+              matches = isAsciiKeyDelimiter(delimiterCode);
+            }
+            if (matches && child.keyOrder < keyOrder) {
+              keyOrder = child.keyOrder;
+              matchedKey = child.key;
+            }
+          }
+        }
+        if (fallbackLower === undefined) {
+          keyFound = matchedKey;
+          candidatePrefix = node !== undefined && allConsumed;
+        }
+      } else {
+        // Non-ASCII leading code unit can never begin a key/URL/PEM candidate (all ASCII),
+        // and cannot lower-case to ASCII (verified against Unicode simple mapping).
+        candidatePrefix = false;
+      }
+      if (fallbackLower !== undefined) {
+        lowerLength = fallbackLower.length;
+        keyFound = KEYS.find((key) => fallbackLower!.startsWith(key)
+          && (fallbackLower!.length === key.length || /[\s"':=]/.test(fallbackLower![key.length])));
+        candidatePrefix = CANDIDATES.some((candidate) => candidate.startsWith(fallbackLower!));
+      }
+      if (keyFound !== undefined) {
+        if (!eof && lowerLength === keyFound.length) break;
+        append(buf.slice(i, i + keyFound.length));
+        i += keyFound.length;
+        this.separatorHeader = keyFound === 'authorization';
+        this.valueQuote = undefined;
+        this.quoteEscape = false;
+        this.mode = 'separator';
+        continue;
+      }
+
+      let isUrl = false;
+      if ((first === 104 || first === 72) && n - i >= 7) {
+        const checkLength = Math.min(8, n - i);
+        let nonAscii = false;
+        for (let k = 0; k < checkLength; k++) {
+          if (buf.charCodeAt(i + k) >= 128) { nonAscii = true; break; }
+        }
+        if (nonAscii) {
+          isUrl = /^https?:\/\//i.test(buf.slice(i, i + checkLength));
+        } else {
+          const c1 = asciiLower(buf.charCodeAt(i + 1));
+          const c2 = asciiLower(buf.charCodeAt(i + 2));
+          const c3 = asciiLower(buf.charCodeAt(i + 3));
+          if (c1 === 116 && c2 === 116 && c3 === 112) {
+            const c4 = asciiLower(buf.charCodeAt(i + 4));
+            let slash = -1;
+            if (c4 === 115) {
+              if (n - i >= 8) slash = i + 5;
+            } else {
+              slash = i + 4;
+            }
+            if (slash >= 0 && buf.charCodeAt(slash) === 58 && buf.charCodeAt(slash + 1) === 47
+              && buf.charCodeAt(slash + 2) === 47) isUrl = true;
+          }
+        }
+      }
+      if (isUrl) {
+        append(MARK);
+        this.mode = 'url';
+        continue;
+      }
+
+      const percentHold = first === 37 && (n - i === 1 || (n - i === 2 && isHexAscii(buf.charCodeAt(i + 1))));
+      if (!eof) {
+        if (secretPrefix || candidatePrefix || percentHold) break;
+      } else if (secretPrefix || candidatePrefix) {
+        append(MARK);
+        i = n;
+        break;
+      }
+      append(buf[i]);
+      i += 1;
     }
-    if (Buffer.byteLength(this.pending) >= BOUND) { this.pending = ''; this.mode = 'value'; this.warning = 'redaction_boundary'; out += MARK; }
-    return this.redact(out);
+    const remaining = pendingTail !== undefined ? pendingTail : (i < n ? buf.slice(i) : '');
+    if (Buffer.byteLength(remaining) >= BOUND) {
+      this.pending = '';
+      this.mode = 'value';
+      this.warning = 'redaction_boundary';
+      append(MARK);
+    } else if (remaining) {
+      this.pending = remaining;
+    }
+    return this.redact(out.join(''));
   }
 }

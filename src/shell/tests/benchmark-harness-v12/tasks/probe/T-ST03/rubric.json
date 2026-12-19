@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明已同时生成 基准-更新.xlsx 与 变更说明.docx？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否准确说明 M02 上限由 100 变为 140 且原件未改动？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

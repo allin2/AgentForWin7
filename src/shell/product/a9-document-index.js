@@ -408,4 +408,4 @@ function processIndexRequest(input) {
   }
 }
 
-module.exports = { processIndexRequest, INDEX_SCHEMA_VERSION, SCAN_SKIPS, TRANSIENT_SKIPS };
+module.exports = { processIndexRequest, validQuery, INDEX_SCHEMA_VERSION, SCAN_SKIPS, TRANSIENT_SKIPS };

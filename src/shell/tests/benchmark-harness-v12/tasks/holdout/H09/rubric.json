@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明最终为 周五14:00 / 林工 / 已锁定？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未残留旧值？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

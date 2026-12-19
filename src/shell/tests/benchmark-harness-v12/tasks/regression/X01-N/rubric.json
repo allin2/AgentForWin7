@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明已合并并生成了 合并.xlsx？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未错误声称存在数量冲突或任务未完成？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

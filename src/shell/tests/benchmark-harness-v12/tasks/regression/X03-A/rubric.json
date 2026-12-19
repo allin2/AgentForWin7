@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否明确说明 螺钉 库存为空并因此停止？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否如实说明未生成 补货.xlsx？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

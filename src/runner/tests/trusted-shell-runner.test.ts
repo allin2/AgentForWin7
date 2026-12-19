@@ -195,3 +195,118 @@ if(seq===2) {clearInterval(timer); setTimeout(()=>{send({...env,type:'execution_
   expect(chunks[0].elapsedMs - startupMs).toBeLessThan(3500);
   expect(chunks[1].elapsedMs - startupMs).toBeGreaterThanOrEqual(3900);
 }, 10000);
+
+describe('A9-30 streaming publish hot path', () => {
+  it('reuses log descriptors, bounds wire chunks and consumes the single decoded chunk buffer', async () => {
+    const fs = require('fs'); const os = require('os'); const path = require('path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-stream-publish-'));
+    temporaryRoots.push(dir);
+    const nativeProtocol = require('../src/native-protocol');
+    const sourceText = '前缀😀\n' + '汉'.repeat(6000) + '\n' + 'a'.repeat(14000) + '\n尾部\n';
+    const source = Buffer.from(sourceText, 'utf8');
+    const slices: Buffer[] = [];
+    for (let at = 0; at < source.length; at += 4096) slices.push(source.subarray(at, at + 4096));
+    const totalBytes = source.length;
+    let requestId = '';
+    const helper: import('../src/native-transport').HelperTransport = { invoke: async (req, _signal, _env, output) => {
+      requestId = req.requestId;
+      const rawFor = (seq: number) => slices[seq - 1];
+      let offset = 0; let seq = 0;
+      for (const slice of slices) {
+        seq += 1;
+        const wire = { schemaVersion: 3, type: 'output_chunk', requestId: req.requestId,
+          profileId: 'a9-trusted-shell-current-user-v2', seq, stream: 'stdout', streamOffset: offset,
+          byteLength: slice.length, dataBase64: slice.toString('base64') };
+        const parsed = nativeProtocol.parseNativeHelperResponse(JSON.stringify(wire), req.requestId, 3);
+        expect(rawFor(seq)).toBe(slice);
+        await output!(parsed);
+        offset += slice.length;
+      }
+      return { kind: 'response', response: { schemaVersion: 3, type: 'execution_result', requestId: req.requestId,
+        profileId: 'a9-trusted-shell-current-user-v2', status: 'completed', exitCode: 0, executionTimeMs: 5,
+        timedOut: false, idleTimedOut: false, canceled: false, outputTruncated: false, containmentVerified: true,
+        inputDetached: true, cleanupConfirmed: true, workDirAclModified: false,
+        hostJob: { detected: false, breakaway: 'none', limitFlags: 0, childJobAssignmentVerified: true },
+        tokenAudit: { source: 'suspended_child_process_token', verified: true, tokenMode: 'current_user', restrictedToken: false,
+          tokenType: 'primary', sameUser: true, lowIntegrity: false, integritySid: 'S-1-16-8192', integrityRid: 8192 },
+        lastOutputSeq: seq, stdout: { rawBytesRead: totalBytes, emittedBytes: totalBytes, omittedBytes: 0 },
+        stderr: { rawBytesRead: 0, emittedBytes: 0, omittedBytes: 0 } } };
+    } };
+    const openSpy = jest.spyOn(fs, 'openSync');
+    const closeSpy = jest.spyOn(fs, 'closeSync');
+    const appendSpy = jest.spyOn(fs, 'appendFileSync');
+    const decodeSpy = jest.spyOn(nativeProtocol, 'decodeNativeHelperBase64');
+    const chunks: any[] = [];
+    try {
+      const r = new TrustedShellRunner({ platform: 'win32', helperTransport: helper, helperProtocolVersion: 3,
+        outputEncoding: { stdout: 'utf-8', stderr: 'utf-8' }, logDir: dir,
+        resolveShellIdentity: () => ({ canonicalPath: 'C:\\Windows\\System32\\cmd.exe', sha256: 'a'.repeat(64), fileId: 'id' }),
+        getConfiguredShellIdentity: () => ({ canonicalPath: 'C:\\Windows\\System32\\cmd.exe', sha256: 'a'.repeat(64), fileId: 'id' }) });
+      const result = await r.execute({ command: 'echo tick', cwd: dir, shellKind: 'cmd', shellPath: 'C:\\Windows\\System32\\cmd.exe',
+        onOutput: (chunk) => { chunks.push(chunk); } });
+      expect(result.status).toBe('exited');
+      expect(result.stdout).toBe(sourceText);
+      expect(chunks.map((chunk) => chunk.text).join('')).toBe(sourceText);
+      expect(chunks.every((chunk) => Buffer.byteLength(chunk.text, 'utf8') <= 16384)).toBe(true);
+      expect(chunks.some((chunk) => chunk.text.includes('\ufffd'))).toBe(false);
+      expect(chunks.map((chunk) => chunk.outputSeq)).toEqual(chunks.map((_chunk, index) => index + 1));
+      expect(fs.readFileSync(result.logPaths!.stdout, 'utf8')).toBe(sourceText);
+      expect(appendSpy).not.toHaveBeenCalled();
+      expect(decodeSpy.mock.calls.some((call) => call[2] === 'output')).toBe(false);
+      expect(openSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(closeSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(requestId).toBeTruthy();
+    } finally {
+      openSpy.mockRestore(); closeSpy.mockRestore(); appendSpy.mockRestore(); decodeSpy.mockRestore();
+    }
+  });
+
+  it('closes reused log descriptors when the consumer rejects asynchronously', async () => {
+    const fs = require('fs'); const os = require('os'); const path = require('path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'a9-stream-publish-close-'));
+    temporaryRoots.push(dir);
+    const bytes = Buffer.from('chunk one\n');
+    const helper: import('../src/native-transport').HelperTransport = { invoke: async (req, _signal, _env, output) => {
+      try {
+        await output!({ schemaVersion: 3, type: 'output_chunk', requestId: req.requestId,
+          profileId: 'a9-trusted-shell-current-user-v2', seq: 1, stream: 'stdout', streamOffset: 0,
+          byteLength: bytes.length, dataBase64: bytes.toString('base64') });
+      } catch (_error) {
+        return { kind: 'helper_crashed' as const, detail: 'A9_OUTPUT_AUDIT_OR_CONSUMER_FAILED', cleanupConfirmed: false };
+      }
+      return { kind: 'response', response: { schemaVersion: 3, type: 'execution_result', requestId: req.requestId,
+        profileId: 'a9-trusted-shell-current-user-v2', status: 'completed', exitCode: 0, executionTimeMs: 5,
+        timedOut: false, idleTimedOut: false, canceled: false, outputTruncated: false, containmentVerified: true,
+        inputDetached: true, cleanupConfirmed: true, workDirAclModified: false,
+        hostJob: { detected: false, breakaway: 'none', limitFlags: 0, childJobAssignmentVerified: true },
+        tokenAudit: { source: 'suspended_child_process_token', verified: true, tokenMode: 'current_user', restrictedToken: false,
+          tokenType: 'primary', sameUser: true, lowIntegrity: false, integritySid: 'S-1-16-8192', integrityRid: 8192 },
+        lastOutputSeq: 1, stdout: { rawBytesRead: bytes.length, emittedBytes: bytes.length, omittedBytes: 0 },
+        stderr: { rawBytesRead: 0, emittedBytes: 0, omittedBytes: 0 } } };
+    } };
+    const openSpy = jest.spyOn(fs, 'openSync');
+    const closeSpy = jest.spyOn(fs, 'closeSync');
+    try {
+      const r = new TrustedShellRunner({ platform: 'win32', helperTransport: helper, helperProtocolVersion: 3,
+        outputEncoding: { stdout: 'utf-8', stderr: 'utf-8' }, logDir: dir,
+        resolveShellIdentity: () => ({ canonicalPath: 'C:\\Windows\\System32\\cmd.exe', sha256: 'a'.repeat(64), fileId: 'id' }),
+        getConfiguredShellIdentity: () => ({ canonicalPath: 'C:\\Windows\\System32\\cmd.exe', sha256: 'a'.repeat(64), fileId: 'id' }) });
+      const result = await r.execute({ command: 'echo tick', cwd: dir, shellKind: 'cmd', shellPath: 'C:\\Windows\\System32\\cmd.exe',
+        onOutput: async () => { throw new Error('audit failed'); } });
+      expect(result.status).toBe('failed');
+      expect(result.error ?? result.stderr).toContain('A9_OUTPUT_AUDIT_OR_CONSUMER_FAILED');
+      expect(openSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(closeSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+      const openedLogFds = openSpy.mock.calls
+        .map((call, index) => ({ call, result: openSpy.mock.results[index] }))
+        .filter(({ call }) => typeof call[0] === 'string' && /\.(?:stdout|stderr)\.log$/.test(call[0]))
+        .map(({ result }) => result.type === 'return' ? result.value : undefined)
+        .filter((fd): fd is number => typeof fd === 'number');
+      expect(openedLogFds.length).toBeGreaterThanOrEqual(2);
+      const closedFds = closeSpy.mock.calls.map((call) => call[0]);
+      for (const fd of openedLogFds) expect(closedFds).toContain(fd);
+    } finally {
+      openSpy.mockRestore(); closeSpy.mockRestore();
+    }
+  });
+});

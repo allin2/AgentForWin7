@@ -20,14 +20,22 @@
  *   ./helper/build-mac/logic_tests
  */
 
+#include <algorithm>
+#include <atomic>
 #include <cassert>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "argv_builder.h"
 #include "helper.h"
 #include "json_parser.h"
+#include "stream_writer.h"
 #include "whitelist.h"
 
 using namespace spike02;
@@ -618,7 +626,314 @@ static void TestRenderResult() {
     CHECK(v2Error.find("\"schemaVersion\":2") != std::string::npos);
 }
 
+static void TestOutputFramePlanning() {
+    ProcessResult result;
+    result.schemaVersion = 3;
+    result.profileId = L"a9-trusted-shell-current-user-v2";
+
+    // Full frame stays within the frozen 16 KiB output_chunk protocol bound.
+    const OutputFramePlan first = PlanOutputFrame(result, true, 1024 * 1024, 40000);
+    CHECK(first.payloadBytes == kMaxOutputFrameBytes);
+    CHECK(!first.emitTruncationNotice);
+    OutputSequenceTicket ticket = AllocateOutputSequence(result, true);
+    CHECK(ticket.seq == 1 && ticket.offset == 0);
+    CommitOutputSequence(&result, true, ticket, first.payloadBytes);
+    CHECK(result.lastOutputSeq == 1);
+    CHECK(result.stdoutRaw == 16384 && result.stdoutEmitted == 16384 && result.stdoutChunks == 1);
+
+    // Byte cap crossing emits the partial payload, then reports byte_limit.
+    ProcessResult capped;
+    const OutputFramePlan partial = PlanOutputFrame(capped, false, 10000, 65536);
+    CHECK(partial.payloadBytes == 10000);
+    CHECK(partial.emitTruncationNotice);
+    CHECK(std::string(partial.truncationReason) == "byte_limit");
+
+    // Chunk/event limit: a full 4096th frame is still allowed; the next block truncates.
+    ProcessResult eventLimited;
+    eventLimited.stderrChunks = 4095;
+    eventLimited.stderrEmitted = 5000;
+    eventLimited.stderrRaw = 5000;
+    const OutputFramePlan lastSlot = PlanOutputFrame(eventLimited, false, 1024 * 1024, 16384);
+    CHECK(lastSlot.payloadBytes == 16384);
+    CHECK(!lastSlot.emitTruncationNotice);
+    CommitOutputSequence(&eventLimited, false, AllocateOutputSequence(eventLimited, false),
+                         lastSlot.payloadBytes);
+    CHECK(eventLimited.stderrChunks == 4096);
+    const OutputFramePlan exhausted = PlanOutputFrame(eventLimited, false, 1024 * 1024, 65536);
+    CHECK(exhausted.payloadBytes == 0);
+    CHECK(exhausted.emitTruncationNotice);
+    CHECK(std::string(exhausted.truncationReason) == "event_limit");
+
+    // Cap reached exactly -> byte_limit with no payload.
+    ProcessResult atCap;
+    atCap.stdoutEmitted = 1024;
+    atCap.stdoutRaw = 1024;
+    const OutputFramePlan zeroPlan = PlanOutputFrame(atCap, true, 1024, 100);
+    CHECK(zeroPlan.payloadBytes == 0);
+    CHECK(zeroPlan.emitTruncationNotice);
+    CHECK(std::string(zeroPlan.truncationReason) == "byte_limit");
+
+    // Partial payload that also fills chunk slot 4096 uses event_limit (existing contract).
+    ProcessResult bothLimited;
+    bothLimited.stdoutChunks = 4095;
+    const OutputFramePlan bothPlan = PlanOutputFrame(bothLimited, true, 5000, 30000);
+    CHECK(bothPlan.payloadBytes == 5000);
+    CHECK(bothPlan.emitTruncationNotice);
+    CHECK(std::string(bothPlan.truncationReason) == "event_limit");
+}
+
+static void TestOutputSequenceConcurrencyAndRejection() {
+    // Enqueue rejection must not advance seq/offset/raw/emitted/chunks.
+    ProcessResult rejected;
+    rejected.schemaVersion = 3;
+    const OutputSequenceTicket firstTry = AllocateOutputSequence(rejected, true);
+    CHECK(firstTry.seq == 1 && firstTry.offset == 0);
+    // Simulated Enqueue failure: caller never calls CommitOutputSequence.
+    CHECK(rejected.lastOutputSeq == 0 && rejected.stdoutRaw == 0 &&
+          rejected.stdoutEmitted == 0 && rejected.stdoutChunks == 0);
+    const OutputSequenceTicket retry = AllocateOutputSequence(rejected, true);
+    CHECK(retry.seq == 1 && retry.offset == 0);
+    CommitOutputSequence(&rejected, true, retry, 42);
+    CHECK(rejected.lastOutputSeq == 1 && rejected.stdoutRaw == 42 &&
+          rejected.stdoutEmitted == 42 && rejected.stdoutChunks == 1);
+    const OutputSequenceTicket dropped = AllocateOutputSequence(rejected, true);
+    CHECK(dropped.seq == 2 && dropped.offset == 42);
+    // Simulated cancel/timeout rejection of this frame: still unchanged.
+    CHECK(rejected.lastOutputSeq == 1 && rejected.stdoutRaw == 42 &&
+          rejected.stdoutEmitted == 42 && rejected.stdoutChunks == 1);
+
+    // Two reader-like threads encode outside the lock, serialize seq allocation
+    // + enqueue + commit under the shared lock, and must produce 1..N with no gaps.
+    ProcessResult shared;
+    shared.schemaVersion = 3;
+    std::mutex lock;
+    std::vector<std::string> frames;
+    std::atomic<int> remaining(2);
+    auto reader = [&](bool isStdout, int count) {
+        const char streamName[] = "stdout";
+        for (int i = 0; i < count; ++i) {
+            const unsigned char payload[37] = {'a'};
+            const std::string encoded = Base64EncodeOutput(payload, sizeof(payload));
+            std::this_thread::yield();  // widen the lock-free encode window
+            std::lock_guard<std::mutex> guard(lock);
+            const OutputSequenceTicket ticket = AllocateOutputSequence(shared, isStdout);
+            const std::string frame = RenderOutputJsonWithBase64(
+                "concurrent", isStdout ? streamName : "stderr", ticket.seq,
+                ticket.offset, sizeof(payload), encoded);
+            frames.push_back(frame);
+            CommitOutputSequence(&shared, isStdout, ticket, sizeof(payload));
+        }
+        --remaining;
+    };
+    std::thread outThread(reader, true, 200);
+    std::thread errThread(reader, false, 200);
+    outThread.join();
+    errThread.join();
+    CHECK(remaining.load() == 0);
+    CHECK(shared.lastOutputSeq == 400);
+    CHECK(static_cast<long long>(frames.size()) == 400);
+    CHECK(shared.stdoutRaw == 200LL * 37 && shared.stdoutEmitted == 200LL * 37 &&
+          shared.stdoutChunks == 200);
+    CHECK(shared.stderrRaw == 200LL * 37 && shared.stderrEmitted == 200LL * 37 &&
+          shared.stderrChunks == 200);
+    std::vector<long long> seqs;
+    for (const std::string& frame : frames) {
+        const size_t pos = frame.find("\"seq\":");
+        CHECK(pos != std::string::npos);
+        if (pos == std::string::npos) continue;
+        size_t end = pos + 6;
+        while (end < frame.size() && frame[end] >= '0' && frame[end] <= '9') ++end;
+        seqs.push_back(std::stoll(frame.substr(pos + 6, end - (pos + 6))));
+    }
+    std::sort(seqs.begin(), seqs.end());
+    CHECK(seqs.size() == 400);
+    for (size_t i = 0; i < seqs.size(); ++i) {
+        CHECK(seqs[i] == static_cast<long long>(i + 1));
+    }
+}
+
+struct HostBackpressureQueue {
+    std::mutex mutex;
+    std::condition_variable cv;
+    size_t bytes = 0;
+    bool failed = false;
+    bool closing = false;
+    std::atomic<bool> stop{false};
+    int waiters = 0;
+};
+
+static StreamWriterAdmitDecision HostTryEnqueue(HostBackpressureQueue* queue,
+                                                size_t entryBytes,
+                                                unsigned long long waitLimitMs) {
+    const auto start = std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> guard(queue->mutex);
+    for (;;) {
+        const auto elapsed = static_cast<unsigned long long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start).count());
+        const StreamWriterAdmitDecision decision = DecideStreamWriterAdmit(
+            queue->failed, queue->closing, queue->stop.load(), queue->bytes,
+            entryBytes, elapsed, waitLimitMs);
+        if (decision == StreamWriterAdmitDecision::kEnqueue) {
+            queue->bytes += entryBytes;
+            return decision;
+        }
+        if (decision != StreamWriterAdmitDecision::kWait) return decision;
+        queue->waiters++;
+        queue->cv.notify_all();
+        queue->cv.wait_for(guard, std::chrono::milliseconds(5));
+        queue->waiters--;
+    }
+}
+
+static void TestBackpressureQueueWaitAndCancelWake() {
+    CHECK(kStreamWriterMaxFrameBytes == 32768);
+    CHECK(kStreamWriterMaxQueueBytes == 256 * 1024);
+    CHECK(DecideStreamWriterAdmit(false, false, false, 256 * 1024 - 100, 101,
+                                  0, 5000) == StreamWriterAdmitDecision::kWait);
+    CHECK(DecideStreamWriterAdmit(false, false, true, 0, 10, 0, 5000) ==
+          StreamWriterAdmitDecision::kStop);
+    CHECK(DecideStreamWriterAdmit(false, false, false, 256 * 1024, 10, 5000, 5000) ==
+          StreamWriterAdmitDecision::kTimeout);
+    CHECK(DecideStreamWriterAdmit(true, false, false, 0, 10, 0, 5000) ==
+          StreamWriterAdmitDecision::kRejected);
+    CHECK(DecideStreamWriterAdmit(false, true, false, 0, 10, 0, 5000) ==
+          StreamWriterAdmitDecision::kRejected);
+
+    const size_t entryBytes = kStreamWriterMaxFrameBytes + 1;  // includes trailing '\n'
+    const size_t sevenEntries = entryBytes * 7;
+    CHECK(sevenEntries + entryBytes > kStreamWriterMaxQueueBytes);
+
+    // Full 256 KiB queue waits, then wakes when the writer frees space.
+    {
+        HostBackpressureQueue queue;
+        queue.bytes = sevenEntries;
+        std::atomic<int> decision{99};
+        auto producer = std::thread([&]() {
+            decision.store(static_cast<int>(HostTryEnqueue(&queue, entryBytes, 2000)));
+        });
+        {
+            std::unique_lock<std::mutex> guard(queue.mutex);
+            queue.cv.wait_for(guard, std::chrono::milliseconds(1000),
+                              [&]() { return queue.waiters > 0; });
+            CHECK(queue.waiters == 1);
+            CHECK(queue.bytes == sevenEntries);
+            queue.bytes -= entryBytes;
+            queue.cv.notify_all();
+        }
+        producer.join();
+        CHECK(decision.load() == static_cast<int>(StreamWriterAdmitDecision::kEnqueue));
+        CHECK(queue.bytes == sevenEntries);
+    }
+
+    // Stop/cancel signal wakes a blocked enqueue promptly without consuming capacity.
+    {
+        HostBackpressureQueue queue;
+        queue.bytes = sevenEntries;
+        std::atomic<int> decision{99};
+        auto producer = std::thread([&]() {
+            decision.store(static_cast<int>(HostTryEnqueue(&queue, entryBytes, 5000)));
+        });
+        {
+            std::unique_lock<std::mutex> guard(queue.mutex);
+            queue.cv.wait_for(guard, std::chrono::milliseconds(1000),
+                              [&]() { return queue.waiters > 0; });
+            CHECK(queue.waiters == 1);
+            queue.stop.store(true);
+            queue.cv.notify_all();
+        }
+        producer.join();
+        CHECK(decision.load() == static_cast<int>(StreamWriterAdmitDecision::kStop));
+        CHECK(queue.bytes == sevenEntries);
+    }
+
+    // Bounded wait times out cleanly if no space or cancel arrives.
+    {
+        HostBackpressureQueue queue;
+        queue.bytes = sevenEntries;
+        const auto started = std::chrono::steady_clock::now();
+        const StreamWriterAdmitDecision decision =
+            HostTryEnqueue(&queue, entryBytes, 40);
+        const long long elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started).count();
+        CHECK(decision == StreamWriterAdmitDecision::kTimeout);
+        CHECK(elapsed >= 30);
+        CHECK(queue.bytes == sevenEntries);
+    }
+}
+
+static void TestTruncationDiscardJoinMerge() {
+    ProcessResult result;
+    result.schemaVersion = 3;
+    const std::string requestId = "trunc";
+    const long long cap = 20000;
+    const size_t blockSize = 65536;
+    std::vector<unsigned char> block(blockSize, 0x5A);
+    std::vector<std::string> frames;
+    long long privateRaw = 0;
+    size_t offset = 0;
+    while (offset < blockSize && !result.stderrTruncated) {
+        const OutputFramePlan plan = PlanOutputFrame(result, false, cap, blockSize - offset);
+        if (plan.emitTruncationNotice && plan.payloadBytes == 0) {
+            frames.push_back(RenderTruncatedJson(requestId, "stderr", plan.truncationReason));
+            MarkOutputStreamTruncated(&result, false);
+            privateRaw += static_cast<long long>(blockSize - offset);
+            break;
+        }
+        const std::string encoded = Base64EncodeOutput(block.data() + offset, plan.payloadBytes);
+        const OutputSequenceTicket ticket = AllocateOutputSequence(result, false);
+        frames.push_back(RenderOutputJsonWithBase64(requestId, "stderr", ticket.seq,
+                                                   ticket.offset, plan.payloadBytes, encoded));
+        CommitOutputSequence(&result, false, ticket, plan.payloadBytes);
+        offset += plan.payloadBytes;
+        if (plan.emitTruncationNotice) {
+            frames.push_back(RenderTruncatedJson(requestId, "stderr", plan.truncationReason));
+            MarkOutputStreamTruncated(&result, false);
+            privateRaw += static_cast<long long>(blockSize - offset);
+        }
+    }
+    // Subsequent lock-free discard reads: two more 64 KiB blocks.
+    privateRaw += static_cast<long long>(blockSize * 2);
+    MergeReaderPrivateRaw(&result, false, privateRaw);
+
+    const long long emitted = result.stderrEmitted;
+    const long long raw = result.stderrRaw;
+    const long long omitted = raw - emitted;
+    CHECK(emitted == 20000);
+    CHECK(raw == 196608);
+    CHECK(omitted == 176608);
+    CHECK(raw == emitted + omitted);
+    CHECK(result.stderrTruncated && result.outputTruncated);
+    CHECK(result.lastOutputSeq == 2);
+    CHECK(result.stderrChunks == 2);
+    CHECK(frames.size() == 3);
+    CHECK(frames[0].find("\"byteLength\":16384") != std::string::npos);
+    CHECK(frames[1].find("\"byteLength\":3616") != std::string::npos);
+    CHECK(frames[2].find("\"reason\":\"byte_limit\"") != std::string::npos);
+    const std::string rendered = RenderResultJson(requestId, result);
+    CHECK(rendered.find("\"rawBytesRead\":196608") != std::string::npos);
+    CHECK(rendered.find("\"emittedBytes\":20000") != std::string::npos);
+    CHECK(rendered.find("\"omittedBytes\":176608") != std::string::npos);
+    CHECK(rendered.find("\"outputTruncated\":true") != std::string::npos);
+
+    // A canceled/dropped truncation notice must not mark truncation or add omitted bytes.
+    ProcessResult canceled;
+    canceled.schemaVersion = 3;
+    const OutputFramePlan canceledPlan = PlanOutputFrame(canceled, true, 10000, 65536);
+    CHECK(canceledPlan.payloadBytes == 10000 && canceledPlan.emitTruncationNotice);
+    const OutputSequenceTicket canceledTicket = AllocateOutputSequence(canceled, true);
+    CommitOutputSequence(&canceled, true, canceledTicket, canceledPlan.payloadBytes);
+    // Truncation notice enqueue fails/stopped: no MarkOutputStreamTruncated, no privateRaw merge.
+    CHECK(canceled.stdoutRaw == 10000 && canceled.stdoutEmitted == 10000);
+    CHECK(!canceled.stdoutTruncated && !canceled.outputTruncated);
+    CHECK(canceled.lastOutputSeq == 1 && canceled.stdoutChunks == 1);
+}
+
 int main() {
+    TestOutputFramePlanning();
+    TestOutputSequenceConcurrencyAndRejection();
+    TestBackpressureQueueWaitAndCancelWake();
+    TestTruncationDiscardJoinMerge();
     std::wstring releaseId; std::string releaseError;
     CHECK(ParseReleaseControl(R"({"schemaVersion":3,"type":"release","requestId":"r","releaseId":"release_1"})", L"r", &releaseId, &releaseError));
     CHECK(releaseId == L"release_1");

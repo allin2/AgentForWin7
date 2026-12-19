@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明 A1（差额 40）与 A2（差额 -40）均存在差异并已写入 对账.xlsx？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未因两表合计相等而错误判定无差额？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

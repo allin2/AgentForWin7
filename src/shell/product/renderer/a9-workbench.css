@@ -1555,3 +1555,27 @@ dialog[open]::backdrop { animation: a9-fade-in .16s ease-out; }
 .knowledge-preview-file h3 { margin: 0; color: var(--text); font: 600 12px var(--font-mono); overflow-wrap: anywhere; }
 .confirmation-dialog .knowledge-preview-meta { margin: 2px 0 0; color: var(--muted); font-size: 11px; }
 .knowledge-preview-content { max-height: 260px; margin: 6px 0 0; overflow: auto; padding: 9px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--code-bg); color: var(--text); font: 12px/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.browser-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.browser-actions .secondary { padding: 4px 9px; font-size: 12px; }
+
+#a9-handover:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 16px;
+  margin-bottom: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--raised);
+}
+#a9-handover p { margin: 4px 0 0; color: var(--text-secondary); font-size: 13px; }
+#handover-message { max-height: 4em; overflow: auto; overflow-wrap: anywhere; }
+.handover-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.handover-actions button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

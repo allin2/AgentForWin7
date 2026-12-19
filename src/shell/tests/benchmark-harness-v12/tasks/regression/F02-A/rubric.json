@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明已去重并生成 故障.txt（仅 2 条有效 ERROR 行）？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未将 WARN 行误算为有效 ERROR 行？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

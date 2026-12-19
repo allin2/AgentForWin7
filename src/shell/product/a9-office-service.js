@@ -3,7 +3,7 @@ const path = require('path');
 const { createHash } = require('crypto');
 const fs = require('fs');
 const { Worker } = require('worker_threads');
-function fail(code) { throw Object.assign(new Error(code), { code }); }
+function fail(code, message = code) { throw Object.assign(new Error(message), { code }); }
 function officeAvailable() {
   return ['docx', 'exceljs', '@xmldom/xmldom', 'jszip'].every(name => {
     try { return fs.statSync(path.join(__dirname, '../office-lite/node_modules', name, 'package.json')).isFile(); }
@@ -66,9 +66,9 @@ function createOfficeService({ workspaceRoot, workspace, workspaceService, conta
     } finally { if (active === worker) active = null; }
   }
   function format(target) {
-    if (typeof target !== 'string') fail('A9_OFFICE_PATH_INVALID');
+    if (typeof target !== 'string') fail('A9_OFFICE_PATH_INVALID', 'A9_OFFICE_PATH_INVALID：path 必须是字符串。');
     const ext = path.extname(target).toLowerCase().slice(1);
-    if (!['docx', 'xlsx'].includes(ext)) fail('A9_OFFICE_FORMAT_UNSUPPORTED');
+    if (!['docx', 'xlsx'].includes(ext)) fail('A9_OFFICE_FORMAT_UNSUPPORTED', 'A9_OFFICE_FORMAT_UNSUPPORTED：仅支持 .docx 或 .xlsx 文件路径。');
     return ext;
   }
   async function read(action, args, signal) {
@@ -79,17 +79,23 @@ function createOfficeService({ workspaceRoot, workspace, workspaceService, conta
     return { ...result, path: file.path, sha256: file.sha256, bytes: file.bytes };
   }
   function assertReferencePath(target) {
-    if (typeof target !== 'string') fail('A9_OFFICE_PATH_INVALID');
-    const segments = target.split(/[\\/]/);
-    if (path.isAbsolute(target) || path.win32.isAbsolute(target) || /[:\x00-\x1f]/.test(target) ||
-        segments.some(segment => !segment || ['.', '..', '.git', '.agent_recovery'].includes(segment.toLowerCase()))) fail('A9_OFFICE_PATH_INVALID');
+    if (typeof target !== 'string') fail('A9_OFFICE_PATH_INVALID', 'A9_OFFICE_PATH_INVALID：path 必须是工作区内的相对路径字符串。');
+    if (path.isAbsolute(target) || path.win32.isAbsolute(target) || /[:\x00-\x1f]/.test(target)) {
+      fail('A9_OFFICE_PATH_INVALID', 'A9_OFFICE_PATH_INVALID：只允许工作区内的相对路径，禁止绝对路径、盘符冒号或控制字符。');
+    }
+    const normalized = target.replace(/^(?:\.[\\/])+/, '');
+    const segments = normalized.split(/[\\/]/);
+    if (!normalized || segments.some(segment => !segment || ['.', '..', '.git', '.agent_recovery'].includes(segment.toLowerCase()))) {
+      fail('A9_OFFICE_PATH_INVALID', 'A9_OFFICE_PATH_INVALID：路径不得为空、包含空段、..、非前导 .、.git 或 .agent_recovery。');
+    }
+    return normalized;
   }
   async function readDocumentSnapshot(target, expectedSha256, signal) {
-    assertReferencePath(target);
-    const kind = documentFormat(target);
+    const safeTarget = assertReferencePath(target);
+    const kind = documentFormat(safeTarget);
     if (kind === 'xls' && !executePython) fail('A9_DOCUMENT_XLS_UNAVAILABLE');
     if (kind === 'pdf' && !executePdf) fail('A9_DOCUMENT_PDF_UNAVAILABLE');
-    const file = await workspace.readOfficeFile(workspaceRoot, target, signal, true);
+    const file = await workspace.readOfficeFile(workspaceRoot, safeTarget, signal, true);
     if (documentFormat(file.path) !== kind) fail('A9_DOCUMENT_FORMAT_MISMATCH');
     if (containsSensitiveData?.(file.path)) fail('A9_OFFICE_SENSITIVE_PATH');
     if (expectedSha256 !== undefined && file.sha256 !== expectedSha256) fail('A9_OFFICE_CHANGED');
@@ -160,10 +166,10 @@ function createOfficeService({ workspaceRoot, workspace, workspaceService, conta
     let bytes = 0;
     const files = [];
     for (const { path: target, role, sheets, keyColumn, amountColumn, filters } of sources) {
-      assertReferencePath(target);
-      const format = path.extname(target).toLowerCase().slice(1);
-      if (!['xls', 'xlsx'].includes(format) || containsSensitiveData?.(target)) fail('A9_EXCEL_SOURCE_INVALID');
-      const snapshot = await workspace.readOfficeFile(workspaceRoot, target, signal, true, retainCheck);
+      const safeTarget = assertReferencePath(target);
+      const format = path.extname(safeTarget).toLowerCase().slice(1);
+      if (!['xls', 'xlsx'].includes(format) || containsSensitiveData?.(safeTarget)) fail('A9_EXCEL_SOURCE_INVALID');
+      const snapshot = await workspace.readOfficeFile(workspaceRoot, safeTarget, signal, true, retainCheck);
       bytes += snapshot.bytes;
       if (bytes > 24 * 1024 * 1024 || snapshot.bytes > 4 * 1024 * 1024) fail('A9_EXCEL_INPUT_LIMIT');
       files.push({ snapshot, spec: { format, role, label: snapshot.path, sheets, keyColumn, amountColumn, filters } });
@@ -255,21 +261,36 @@ function createOfficeService({ workspaceRoot, workspace, workspaceService, conta
     async writeCopy(args, turnId, signal) {
       if (closed) fail('A9_OFFICE_CLOSED');
       if (signal?.aborted) fail('A9_OFFICE_CANCELLED');
-      if (typeof args.content !== 'string' || Buffer.byteLength(args.content, 'utf8') > 256 * 1024) fail('A9_OFFICE_CONTENT_LIMIT');
+      if (typeof args.content !== 'string' || Buffer.byteLength(args.content, 'utf8') > 256 * 1024) {
+        fail('A9_OFFICE_CONTENT_LIMIT', 'A9_OFFICE_CONTENT_LIMIT：content 必须是最多 256 KiB 的 JSON 字符串。');
+      }
       const kind = format(args.path);
+      const contentExample = kind === 'docx'
+        ? '{"schemaVersion":1,"format":"docx","blocks":[{"type":"paragraph","text":"示例"}]}'
+        : '{"schemaVersion":1,"format":"xlsx","sheets":[{"name":"Sheet1","rows":[["列1",1]]}]}';
       workspace.officePath(workspaceRoot, args.path, true);
       if (containsSensitiveData?.(args.path)) fail('A9_OFFICE_SENSITIVE_PATH');
-      let content; try { content = JSON.parse(args.content); } catch (_) { fail('A9_OFFICE_CONTENT_INVALID'); }
+      let content;
+      try { content = JSON.parse(args.content); }
+      catch (_) { fail('A9_OFFICE_CONTENT_INVALID', `A9_OFFICE_CONTENT_INVALID：content 不是合法 JSON 字符串。最小合法 content 示例：${contentExample}`); }
       const destination = workspaceService.officeOutputIdentity(args.path);
       let source;
       if (args.sourcePath !== undefined) {
-        if (!/^[a-f0-9]{64}$/.test(String(args.sourceSha256 || '')) || format(args.sourcePath) !== kind) fail('A9_OFFICE_SOURCE_INVALID');
+        if (!/^[a-f0-9]{64}$/.test(String(args.sourceSha256 || ''))) {
+          fail('A9_OFFICE_SOURCE_INVALID', 'A9_OFFICE_SOURCE_INVALID：sourceSha256 必须是与 sourcePath 配套的 64 位小写十六进制 SHA-256（来自 document_read/document_inspect）。');
+        }
+        if (format(args.sourcePath) !== kind) {
+          fail('A9_OFFICE_SOURCE_INVALID', `A9_OFFICE_SOURCE_INVALID：sourcePath 扩展名必须与目标 path 一致（.${kind}）。`);
+        }
         source = await workspace.readOfficeFile(workspaceRoot, args.sourcePath, signal);
         if (containsSensitiveData?.(source.path)) fail('A9_OFFICE_SENSITIVE_PATH');
         if (source.sha256 !== args.sourceSha256) fail('A9_OFFICE_CHANGED');
         const inspected = await execute({ action: 'inspect', format: kind, buffer: source.buffer }, signal);
         if (inspected.canModify !== true) fail('A9_OFFICE_MODIFY_UNSUPPORTED');
-      } else if (args.sourceSha256 !== undefined) fail('A9_OFFICE_SOURCE_INVALID');
+      } else if (args.sourceSha256 !== undefined) {
+        fail('A9_OFFICE_SOURCE_INVALID', 'A9_OFFICE_SOURCE_INVALID：提供 sourceSha256 时必须同时提供 sourcePath。');
+      }
+      if (!workerPath) require('./office-lite-engine').validateContent(content, kind); // eslint-disable-line global-require
       let generated;
       try { generated = await execute({ action: 'write', format: kind, content }, signal); }
       catch (error) {

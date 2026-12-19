@@ -235,6 +235,60 @@ type View = ReturnType<typeof workbench>;
 async function openB(view: View, id = 'conv-b') { await view.row(id).fire('click'); await view.settle(); }
 const browsing = (view: View) => !view.node('browse-panel').hidden;
 
+describe('A9 browser controls', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => { jest.clearAllTimers(); jest.useRealTimers(); });
+
+  it('shows the handover actions for the owning conversation and rejects concurrent decisions', async () => {
+    const handoverId = 'a'.repeat(32);
+    const view = workbench(snapshot({ agentStatus: 'needs_input', pendingHandover: {
+      conversationId: 'conv-a', reason: 'qr', handoverId } }));
+    await view.ready();
+    expect(view.node('a9-handover').hidden).toBe(false);
+    expect(view.node('a9-handover-title').textContent).toContain('扫码');
+    await view.node('handover-open').fire('click');
+    const pending = deferred<any>();
+    view.handlers.browserHandover = () => pending.promise;
+    const resume = view.node('handover-resume').fire('click');
+    await view.node('handover-cancel').fire('click');
+    expect(view.node('handover-cancel').disabled).toBe(true);
+    expect(view.calls.filter(c => c.method === 'browserHandover')).toEqual(['open', 'resume'].map(action =>
+      ({ method: 'browserHandover', scope: scopeA, args: [action, handoverId] })));
+    view.current = snapshot({ agentStatus: 'completed' });
+    pending.resolve({ ok: true });
+    await resume;
+    expect(view.node('a9-handover').hidden).toBe(true);
+  });
+
+  it.each([true, false])('keeps the clear receipt across polling (ok=%s)', async ok => {
+    const view = workbench();
+    const pending = deferred<any>();
+    const commands: string[] = [];
+    view.handlers.browserControl = (command: string) => {
+      commands.push(command);
+      return command === 'clear' ? pending.promise : { ok: true, open: false };
+    };
+    await view.ready();
+    await view.node('inspector-tab-activity').fire('click');
+    await view.settle();
+    commands.length = 0;
+    const clear = view.node('browser-clear');
+    const status = view.node('browser-state');
+    await clear.fire('click');
+    await jest.advanceTimersByTimeAsync(3100);
+    expect(commands).toEqual(['clear']);
+    expect(clear.disabled).toBe(true);
+    expect(status.textContent).toContain('清除中');
+    pending.resolve({ ok, open: false });
+    await view.settle();
+    expect(clear.disabled).toBe(false);
+    expect(status.textContent).toBe(ok ? '登录态已清除' : '操作失败');
+    await jest.advanceTimersByTimeAsync(3000);
+    expect(commands).toEqual(['clear', 'status']);
+    expect(status.textContent).toBe(ok ? '登录态已清除' : '操作失败');
+  });
+});
+
 describe('A9-71 Renderer request ownership during same-directory conversation switches', () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => { jest.clearAllTimers(); jest.useRealTimers(); });

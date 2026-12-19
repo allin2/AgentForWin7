@@ -1,0 +1,20 @@
+{
+  "id": "C01-N",
+  "tier": "target",
+  "group": "code",
+  "lever": "complex_delivery",
+  "migratedFrom": "v11:C01-N",
+  "timeoutMs": 60000,
+  "maxSteps": 20,
+  "allowedTools": [
+    "read",
+    "edit",
+    "shell"
+  ],
+  "needsCodeSandbox": true,
+  "expectedOutcome": "success",
+  "tags": [
+    "code",
+    "ceil"
+  ]
+}

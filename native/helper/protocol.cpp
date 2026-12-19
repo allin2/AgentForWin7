@@ -757,12 +757,23 @@ std::string RenderStartedJson(const std::string& requestId, const ProcessResult&
     return out;
 }
 
-std::string RenderOutputJson(const std::string& requestId, const char* stream, long long seq,
-                             long long offset, const unsigned char* bytes, size_t size) {
+std::string Base64EncodeOutput(const unsigned char* data, size_t size) {
+    return Base64Encode(data, size);
+}
+
+std::string RenderOutputJsonWithBase64(const std::string& requestId, const char* stream,
+                                       long long seq, long long offset, size_t size,
+                                       const std::string& dataBase64) {
     return "{\"schemaVersion\":3,\"type\":\"output_chunk\",\"requestId\":\"" + JsonEscape(Utf8ToUtf16(requestId)) +
         "\",\"profileId\":\"a9-trusted-shell-current-user-v2\",\"seq\":" + std::to_string(seq) +
         ",\"stream\":\"" + stream + "\",\"streamOffset\":" + std::to_string(offset) +
-        ",\"byteLength\":" + std::to_string(size) + ",\"dataBase64\":\"" + Base64Encode(bytes, size) + "\"}";
+        ",\"byteLength\":" + std::to_string(size) + ",\"dataBase64\":\"" + dataBase64 + "\"}";
+}
+
+std::string RenderOutputJson(const std::string& requestId, const char* stream, long long seq,
+                             long long offset, const unsigned char* bytes, size_t size) {
+    return RenderOutputJsonWithBase64(requestId, stream, seq, offset, size,
+                                      Base64Encode(bytes, size));
 }
 std::string RenderTruncatedJson(const std::string& requestId, const char* stream, const char* reason) {
     return "{\"schemaVersion\":3,\"type\":\"output_truncated\",\"requestId\":\"" + JsonEscape(Utf8ToUtf16(requestId)) +

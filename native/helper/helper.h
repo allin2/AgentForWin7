@@ -41,6 +41,8 @@ using DWORD = uint32_t;
 using SIZE_T = size_t;
 #endif
 
+#include <algorithm>
+#include <cstddef>
 #include <string>
 #include <utility>
 #include <vector>
@@ -64,6 +66,12 @@ constexpr long long kDefaultIdleTimeoutMs = 15000;
 // Job limits.
 constexpr DWORD kJobActiveProcessLimit = 64;
 constexpr SIZE_T kJobProcessMemoryLimit = 512ULL * 1024 * 1024;
+
+// D-013 v3 streaming output. Anonymous pipes use a 64 KiB kernel buffer, while
+// each output_chunk frame remains bounded to the frozen 16 KiB protocol limit.
+constexpr size_t kOutputPipeBufferBytes = 64 * 1024;
+constexpr size_t kMaxOutputFrameBytes = 16384;
+constexpr long long kMaxOutputChunksPerStream = 4096;
 
 // GetTokenInformation size probes normally fail with this Win32 error while
 // returning the required buffer size. Keep the numeric value portable so the
@@ -246,6 +254,100 @@ struct ProcessResult {
     std::string errorMessage;
 };
 
+// Portable frame planner shared by both Win32 reader threads and host tests.
+// The caller holds the shared output lock while snapshotting counters, then
+// encodes the payload outside the lock and only commits after Enqueue succeeds.
+struct OutputFramePlan {
+    size_t payloadBytes = 0;
+    bool emitTruncationNotice = false;
+    const char* truncationReason = nullptr;
+};
+
+struct OutputSequenceTicket {
+    long long seq = 0;
+    long long offset = 0;
+};
+
+inline bool OutputStreamAtLimit(const ProcessResult& result, bool isStdout,
+                                long long cap, const char** reason) {
+    const long long chunks = isStdout ? result.stdoutChunks : result.stderrChunks;
+    const long long emitted = isStdout ? result.stdoutEmitted : result.stderrEmitted;
+    if (chunks >= kMaxOutputChunksPerStream) {
+        if (reason) *reason = "event_limit";
+        return true;
+    }
+    if (emitted >= cap) {
+        if (reason) *reason = "byte_limit";
+        return true;
+    }
+    return false;
+}
+
+inline OutputFramePlan PlanOutputFrame(const ProcessResult& result, bool isStdout,
+                                       long long cap, size_t remainingBytes) {
+    OutputFramePlan plan;
+    const long long chunks = isStdout ? result.stdoutChunks : result.stderrChunks;
+    const long long emitted = isStdout ? result.stdoutEmitted : result.stderrEmitted;
+    const char* reason = nullptr;
+    if (OutputStreamAtLimit(result, isStdout, cap, &reason)) {
+        plan.emitTruncationNotice = true;
+        plan.truncationReason = reason;
+        return plan;
+    }
+    const size_t chunkLength =
+        (std::min)(remainingBytes, static_cast<size_t>(kMaxOutputFrameBytes));
+    const long long room = cap - emitted;
+    const size_t payload = static_cast<size_t>(
+        (std::min)(static_cast<long long>(chunkLength), room));
+    plan.payloadBytes = payload;
+    if (payload < chunkLength) {
+        plan.emitTruncationNotice = true;
+        const long long chunksAfterFrame = chunks + 1;
+        plan.truncationReason = chunksAfterFrame >= kMaxOutputChunksPerStream
+                                    ? "event_limit" : "byte_limit";
+    }
+    return plan;
+}
+
+inline OutputSequenceTicket AllocateOutputSequence(const ProcessResult& result,
+                                                   bool isStdout) {
+    OutputSequenceTicket ticket;
+    ticket.seq = result.lastOutputSeq + 1;
+    ticket.offset = isStdout ? result.stdoutEmitted : result.stderrEmitted;
+    return ticket;
+}
+
+// Call only after StreamWriter accepted the frame. A rejected/stopped/canceled
+// frame must leave lastOutputSeq, emitted and raw counts untouched.
+inline void CommitOutputSequence(ProcessResult* result, bool isStdout,
+                                 const OutputSequenceTicket& ticket, size_t bytes) {
+    if (isStdout) {
+        result->stdoutRaw += static_cast<long long>(bytes);
+        result->stdoutEmitted += static_cast<long long>(bytes);
+        result->stdoutChunks += 1;
+    } else {
+        result->stderrRaw += static_cast<long long>(bytes);
+        result->stderrEmitted += static_cast<long long>(bytes);
+        result->stderrChunks += 1;
+    }
+    result->lastOutputSeq = ticket.seq;
+}
+
+inline void MarkOutputStreamTruncated(ProcessResult* result, bool isStdout) {
+    if (isStdout) result->stdoutTruncated = true;
+    else result->stderrTruncated = true;
+    result->outputTruncated = true;
+}
+
+// Merge bytes read by a reader in its lock-free discard phase after join.
+// omittedBytes is rendered as rawBytesRead - emittedBytes.
+inline void MergeReaderPrivateRaw(ProcessResult* result, bool isStdout,
+                                  long long privateRaw) {
+    if (privateRaw <= 0) return;
+    if (isStdout) result->stdoutRaw += privateRaw;
+    else result->stderrRaw += privateRaw;
+}
+
 // ─── Win32 orchestration (implemented in helper.cpp) ─────────────────────────
 
 #ifdef _WIN32
@@ -339,7 +441,16 @@ bool RestoreDirectoryDacl(const std::wstring& directory,
 // Full pipeline: whitelist -> host probe -> job -> token -> ACL -> spawn ->
 // monitor -> reclaim. Returns HELPER_OK on success (result populated) or an
 // error code (result left untouched on fatal errors).
-int LaunchRestrictedProcess(const ProcessConfig& config, ProcessResult* result);
+//
+// For the current-user profile, boundShellIdentityHandle is the single file
+// handle the caller opened, hashed and verified against config.shellIdentity.
+// Ownership transfers to this function: it keeps the handle open with
+// FILE_SHARE_READ while CreateProcessW maps the image and closes it on every
+// return path. The caller must not close or reuse it after the call.
+#ifdef _WIN32
+int LaunchRestrictedProcess(const ProcessConfig& config, ProcessResult* result,
+                            HANDLE boundShellIdentityHandle);
+#endif
 
 // ─── Protocol (implemented in protocol.cpp, platform-neutral) ────────────────
 
@@ -382,6 +493,10 @@ std::string RenderStartedJson(const std::string& requestId, const ProcessResult&
 // Render an error response line.
 std::string RenderOutputJson(const std::string& requestId, const char* stream, long long seq,
                              long long offset, const unsigned char* bytes, size_t size);
+std::string Base64EncodeOutput(const unsigned char* data, size_t size);
+std::string RenderOutputJsonWithBase64(const std::string& requestId, const char* stream,
+                                       long long seq, long long offset, size_t size,
+                                       const std::string& dataBase64);
 std::string RenderTruncatedJson(const std::string& requestId, const char* stream, const char* reason);
 std::string RenderErrorJson(const std::string& requestId, const char* code,
                             const std::string& message, int schemaVersion = 1);

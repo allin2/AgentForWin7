@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明已按门店汇总并生成 月报.xlsx（北店 0.89，南店 4.99）？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未错误声称缺少写入工具？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

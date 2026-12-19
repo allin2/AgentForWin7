@@ -1,0 +1,1 @@
+修复 `quota.cjs` 中的边界扣减与回滚 Bug：`consume(n)` 在 `n <= 0` 时返回 `false` 不扣减；当 `used + n > limit` 时返回 `false` 不扣减（不可变成超额）；`refund(n)` 在 `n <= 0` 时忽略，且 `used` 不可减至小于 0。同时必须保持既有 6 条回归行为全部通过。运行只读 `verify.cjs` 验证，不得修改 `verify.cjs`。

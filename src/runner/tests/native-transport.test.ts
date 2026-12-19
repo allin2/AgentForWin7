@@ -3,6 +3,7 @@ import { PassThrough } from 'stream';
 import { spawn } from 'child_process';
 import { createTrustedShellEnvironment } from '../src/trusted-shell-environment';
 import { hasCompleteHelperCleanupProof, NativeHelperExecutionResult, NativeHelperRequest, NativeHelperRequestV2, parseNativeHelperResponse, StdioHelperTransport } from '../src';
+import { takeDecodedNativeOutputChunk } from '../src/native-protocol';
 
 jest.mock('child_process', () => ({ spawn: jest.fn() }));
 
@@ -407,4 +408,106 @@ test('release EPIPE cannot acknowledge ownership or send an opposing cancellatio
   await expect(managed.completion).resolves.toMatchObject({ kind: 'helper_crashed', detail: 'A9_RELEASE_UNKNOWN', cleanupConfirmed: false });
   managed.cancel(); expect(child.kill).not.toHaveBeenCalled();
   child.stdin.emit('error', new Error('late release error')); child.emit('close', 0);
+});
+
+test('v3 parser stores one canonical decoded chunk buffer for consumer reuse', () => {
+  const bytes = Buffer.from('中文 tick 1\n');
+  const line = JSON.stringify({ ...chunkV3(), byteLength: bytes.length, dataBase64: bytes.toString('base64') });
+  const parsed = parseNativeHelperResponse(line, 'cancel-1', 3);
+  expect(parsed.type).toBe('output_chunk');
+  const chunk = parsed as any;
+  const decoded = takeDecodedNativeOutputChunk(chunk);
+  expect(decoded).toEqual(bytes);
+  expect(takeDecodedNativeOutputChunk(chunk)).toBe(decoded);
+});
+
+test('v3 slow consumer pauses stdout for ordered drain and resumes without backpressure failure', async () => {
+  const child = new FakeChild(); (spawn as unknown as jest.Mock).mockReturnValue(child);
+  const pause = jest.spyOn(child.stdout, 'pause');
+  const resume = jest.spyOn(child.stdout, 'resume');
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const receivedSeqs: number[] = [];
+  const output = jest.fn(async (chunk: any) => { receivedSeqs.push(chunk.seq); if (chunk.seq === 1) await firstGate; });
+  const pending = new StdioHelperTransport('helper').invoke({ ...requestV3(), maxStdoutBytes: 1024 * 1024, maxStderrBytes: 1024 * 1024 }, undefined, undefined, output);
+  send(child, startedV3());
+  let offset = 0;
+  for (let seq = 1; seq <= 4; seq++) {
+    const chunk = chunkV3(seq, 'stdout', 'x'.repeat(16384), offset);
+    send(child, chunk);
+    offset += 16384;
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(pause).toHaveBeenCalledTimes(1);
+  releaseFirst();
+  const deadline = Date.now() + 2000;
+  while (receivedSeqs.length < 4 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+  expect(receivedSeqs).toEqual([1, 2, 3, 4]);
+  expect(resume).toHaveBeenCalled();
+  send(child, terminalV3(4, offset, 0));
+  child.emit('close', 0);
+  await expect(pending).resolves.toMatchObject({ kind: 'response', response: { lastOutputSeq: 4 } });
+});
+
+test('v3 paused stdout drain watchdog bounds a never-settling consumer with A9_OUTPUT_BACKPRESSURE', async () => {
+  jest.useFakeTimers();
+  try {
+    const child = new FakeChild(); (spawn as unknown as jest.Mock).mockReturnValue(child);
+    const pause = jest.spyOn(child.stdout, 'pause');
+    const resume = jest.spyOn(child.stdout, 'resume');
+    const controls: string[] = []; child.stdin.on('data', (b) => controls.push(b.toString()));
+    const pending = new StdioHelperTransport('helper').invoke(
+      { ...requestV3(), maxStdoutBytes: 1024 * 1024, maxStderrBytes: 1024 * 1024 },
+      undefined, undefined, () => new Promise<void>(() => {}),
+    );
+    let settled = false; void pending.then(() => { settled = true; });
+    send(child, startedV3());
+    for (let seq = 1; seq <= 4; seq++) send(child, chunkV3(seq, 'stdout', 'x'.repeat(16384), (seq - 1) * 16384));
+    await jest.advanceTimersByTimeAsync(0);
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(settled).toBe(false);
+    await jest.advanceTimersByTimeAsync(4999);
+    expect(controls.join('')).not.toContain('"type":"cancel"');
+    expect(settled).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(controls.join('')).toContain('"type":"cancel"');
+    expect(resume).toHaveBeenCalled();
+    child.emit('close', 0);
+    await expect(pending).resolves.toMatchObject({ kind: 'helper_crashed', detail: 'A9_OUTPUT_BACKPRESSURE', cleanupConfirmed: false });
+    expect(settled).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+  } finally { jest.useRealTimers(); }
+});
+
+test.each([0, 1])('v3 external cancellation while paused reports cancellation instead of residual-frame MISSING_LF (close code %s)', async (code) => {
+  jest.useFakeTimers();
+  try {
+    const child = new FakeChild(); (spawn as unknown as jest.Mock).mockReturnValue(child);
+    const pause = jest.spyOn(child.stdout, 'pause');
+    const resume = jest.spyOn(child.stdout, 'resume');
+    const controls: string[] = []; child.stdin.on('data', (b) => controls.push(b.toString()));
+    const controller = new AbortController();
+    const pending = new StdioHelperTransport('helper').invoke(
+      { ...requestV3(), maxStdoutBytes: 1024 * 1024, maxStderrBytes: 1024 * 1024 },
+      controller.signal, undefined, () => new Promise<void>(() => {}),
+    );
+    send(child, startedV3());
+    for (let seq = 1; seq <= 4; seq++) send(child, chunkV3(seq, 'stdout', 'x'.repeat(16384), (seq - 1) * 16384));
+    await jest.advanceTimersByTimeAsync(0);
+    expect(pause).toHaveBeenCalledTimes(1);
+    controller.abort();
+    expect(resume).toHaveBeenCalled();
+    // The resumed paused pipe can deliver a truncated residual frame before forced termination.
+    child.stdout.emit('data', Buffer.from('{"schemaVersion":3'));
+    await jest.advanceTimersByTimeAsync(0);
+    expect(controls.join('')).toContain('"type":"cancel"');
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    child.emit('close', code);
+    await expect(pending).resolves.toMatchObject({
+      kind: 'cancelled', detail: 'Helper required forced termination during cancellation', cleanupConfirmed: false,
+    });
+    expect(jest.getTimerCount()).toBe(0);
+  } finally { jest.useRealTimers(); }
 });

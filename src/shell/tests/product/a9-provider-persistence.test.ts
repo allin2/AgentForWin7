@@ -810,8 +810,11 @@ describe('R4: provider config persistence and DPAPI integration', () => {
       expect((await runtime.submitTurn('MARKER-FIRST-USER', { toolScenario: 'office' })).ok).toBe(true);
       const scoped = requests.find(request => request.tools.some((tool: any) => tool.function.name === 'tool_catalog_enable'));
       expect(scoped).toBeDefined();
-      expect(scoped.tools.length).toBeLessThanOrEqual(11);
-      expect(scoped.tools.some((tool: any) => tool.function.name === 'shell')).toBe(false);
+      expect(scoped.tools.map((tool: any) => tool.function.name).sort()).toEqual([
+        'ask_user', 'batch_organize_plan', 'document_diff', 'document_extract', 'document_read',
+        'document_search', 'document_write_copy', 'mail_source_read', 'office_workflow_help', 'read',
+        'tool_catalog_enable', 'update_plan', 'workspace_scan_metadata', 'write',
+      ]);
       const count = requests.length;
       await expect(runtime.configureProvider({ quickSwitch: true, baseUrl: fixture.baseUrl, model: 'invented' }))
         .rejects.toMatchObject({ code: 'A9_PROVIDER_QUICK_MODEL_UNAVAILABLE' });

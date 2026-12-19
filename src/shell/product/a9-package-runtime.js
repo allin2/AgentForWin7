@@ -23,6 +23,11 @@ function loadA9PackageRuntime(options) {
   const manifestPath = path.join(releaseRoot, 'release-manifest.json');
   const manifest = readJson(manifestPath, 'A9_PACKAGE_MANIFEST');
   validateDescriptor(descriptor, manifest);
+  if (descriptor.browser !== undefined || manifest.layout?.browser !== undefined) {
+    const profile = readJson(path.join(applicationRoot, 'package.json'), 'A9_PACKAGE_PROFILE').runtime_profile;
+    if (descriptor.browser !== 'INTRANET_BUILTIN_INTERACTIVE_V1' || manifest.layout?.browser !== descriptor.browser
+        || profile?.browser !== descriptor.browser) throw new Error('A9_PACKAGE_BROWSER_PROFILE_INVALID');
+  }
 
   const storageRoot = resolveReleasePath(applicationRoot, descriptor.storage_module_root, releaseRoot);
   const storageBinding = resolveReleasePath(applicationRoot, descriptor.storage_native_binding, releaseRoot);
@@ -55,6 +60,7 @@ function loadA9PackageRuntime(options) {
   return Object.freeze({
     schemaVersion: 1,
     releaseId: descriptor.release_id,
+    browser: descriptor.browser,
     version: descriptor.version,
     releaseRoot,
     applicationRoot,
@@ -82,8 +88,16 @@ const OFFICE_IDENTITIES = Object.freeze({
   'A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF-R2': Object.freeze({
     profile: 'D-013-a9-78-office-pdf-a9-trusted-shell-current-user', version: '0.3.0-a9.78.dev.3', pdf: true, candidateSource: true,
   }),
+  'A9-78-DEVELOPER-INPUTS-D013-OFFICE-PDF-R3': Object.freeze({
+    profile: 'D-013-a9-78-office-pdf-a9-trusted-shell-current-user', version: '0.3.0-a9.78.dev.4', pdf: true, candidateSource: true,
+  }),
   'A9-80-DEVELOPER-INPUTS-D013-OFFICE-PDF-R2': Object.freeze({
     profile: 'D-013-a9-78-office-pdf-a9-trusted-shell-current-user', version: '0.3.0-a9.80.dev.1',
+    releaseId: 'WIN7-CODING-AGENT-A9-80-DEV', status: 'A9_80_DEVELOPER_CHECK_NOT_WIN7_CANDIDATE',
+    pdf: true, candidateSource: true,
+  }),
+  'A9-80-DEVELOPER-INPUTS-D013-OFFICE-PDF-R3': Object.freeze({
+    profile: 'D-013-a9-78-office-pdf-a9-trusted-shell-current-user', version: '0.3.0-a9.80.dev.2',
     releaseId: 'WIN7-CODING-AGENT-A9-80-DEV', status: 'A9_80_DEVELOPER_CHECK_NOT_WIN7_CANDIDATE',
     pdf: true, candidateSource: true,
   }),

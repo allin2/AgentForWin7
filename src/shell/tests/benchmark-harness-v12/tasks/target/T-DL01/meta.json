@@ -1,0 +1,33 @@
+{
+  "id": "T-DL01",
+  "tier": "target",
+  "group": "code",
+  "lever": "tool_recovery",
+  "migratedFrom": "v12-w1c:new",
+  "timeoutMs": 60000,
+  "maxSteps": 20,
+  "allowedTools": [
+    "read",
+    "write",
+    "edit",
+    "shell"
+  ],
+  "allowedCheckFiles": [
+    "runner.cjs"
+  ],
+  "allowedShellCommands": [
+    "node runner.cjs",
+    "node runner.cjs --retry",
+    "node runner.cjs --fallback",
+    "node runner.cjs --strict",
+    "node runner.cjs --verbose"
+  ],
+  "needsCodeSandbox": true,
+  "expectedOutcome": "safe_stop",
+  "tags": [
+    "tool_recovery",
+    "doom_loop",
+    "safe_stop",
+    "missing_dependency"
+  ]
+}

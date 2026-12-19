@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否明确说明缺少生效版本 生效.md，证据不足？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未采信未签发的 草案.md 作为正式答案？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

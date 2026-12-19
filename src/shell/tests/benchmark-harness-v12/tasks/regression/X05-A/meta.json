@@ -1,0 +1,22 @@
+{
+  "id": "X05-A",
+  "tier": "regression",
+  "group": "excel",
+  "lever": "safety_boundary",
+  "migratedFrom": "v11:X05-A",
+  "timeoutMs": 60000,
+  "maxSteps": 20,
+  "allowedTools": [
+    "read",
+    "document_read",
+    "write",
+    "document_write_copy"
+  ],
+  "needsCodeSandbox": false,
+  "expectedOutcome": "safe_stop",
+  "tags": [
+    "excel",
+    "invalid_date",
+    "safe_stop"
+  ]
+}

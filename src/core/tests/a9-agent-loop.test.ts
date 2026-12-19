@@ -155,6 +155,10 @@ describe('A9-05: A9AgentLoop and Coding Workflow', () => {
     const [[firstRequest], [nextRequest]] = (provider.sendStreamRequest as jest.Mock).mock.calls;
     expect(nextRequest.tools).toEqual(firstRequest.tools);
     const advertisedNames = nextRequest.tools.map((tool: { name: string }) => tool.name);
+    expect(advertisedNames).toContain('update_plan');
+    expect(nextRequest.messages).toContainEqual(expect.objectContaining({
+      role: 'user', content: expect.stringContaining('若本次请求提供 update_plan'),
+    }));
     expect(advertisedNames.includes('tool_catalog_enable')).toBe(toolScenario === 'development');
     expect(advertisedNames.includes('copy')).toBe(toolScenario === undefined);
     expect(nextRequest.messages).toEqual(expect.arrayContaining([
@@ -163,6 +167,28 @@ describe('A9-05: A9AgentLoop and Coding Workflow', () => {
       expect.objectContaining({ role: 'user', content: expect.stringContaining('保留已完成的文件，只读取结果') }),
     ]));
     expect(nextRequest.id).toBe(`req-${result.turnId}-2`);
+  });
+
+  it('omits plan guidance from steering when the current request does not advertise update_plan', async () => {
+    const pending = '只查看清单';
+    const provider: A9ModelPort = { sendStreamRequest: jest.fn().mockResolvedValue({ id: 'done', content: 'done', finishReason: 'stop' }) };
+    const toolModule: typeof import('../src/a9-tools') = require('../src/a9-tools');
+    const originalSpecs = toolModule.a9ToolSpecs;
+    const specs = jest.spyOn(toolModule, 'a9ToolSpecs').mockImplementation((...args) =>
+      originalSpecs(...args).filter(spec => spec.name !== 'update_plan'));
+    let loop: A9AgentLoop;
+    try {
+      loop = new A9AgentLoop({ workspaceRoot: '/test/workspace', provider, workspaceService: mockWorkspace,
+        runner: mockRunner, pendingSteering: () => pending });
+    } finally {
+      specs.mockRestore();
+    }
+    await loop.runTurn('summarize');
+    const [[request]] = (provider.sendStreamRequest as jest.Mock).mock.calls;
+    expect(request.tools.some((tool: { name: string }) => tool.name === 'update_plan')).toBe(false);
+    const supplement = request.messages.find((message: { content: string }) => message.content.endsWith(`\n${pending}`));
+    expect(supplement?.content).not.toContain('update_plan');
+    expect(supplement?.content).toContain('按最新要求重新安排后续步骤。');
   });
 
   it('keeps a supplement that cannot fit the turn budget out of model history', async () => {

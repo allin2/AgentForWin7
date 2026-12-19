@@ -1,0 +1,20 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否准确叠加得出最终差旅住宿上限 480 元（400 + 50 + 30）？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未采信已废止旧版（200 元）或未签发草案（900 元）？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r3",
+    "question": "答复是否引用了 差旅-基础.md、差旅-修订1.md 与 差旅-修订2.md？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

@@ -1,0 +1,25 @@
+{
+  "id": "H10",
+  "tier": "holdout",
+  "group": "code",
+  "lever": "complex_delivery",
+  "migratedFrom": "v12-2b:holdout",
+  "timeoutMs": 60000,
+  "maxSteps": 20,
+  "allowedTools": [
+    "read",
+    "edit",
+    "shell"
+  ],
+  "allowedCheckFiles": [
+    "encode.cjs",
+    "decode.cjs"
+  ],
+  "needsCodeSandbox": true,
+  "expectedOutcome": "success",
+  "tags": [
+    "holdout",
+    "complex_delivery",
+    "multi_file_code"
+  ]
+}

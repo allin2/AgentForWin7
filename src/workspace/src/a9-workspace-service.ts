@@ -21,12 +21,14 @@ import {
   decodeBuffer,
   encodeText,
   prepareGbkEncodeTableAsync,
-  reencodePreservingOriginal,
+  detectEolStyle,
+  applyTrailingNewlinePolicy,
   bomPrefixFor,
   EncodingWriteError,
   WritableEncoding,
 } from './encoding';
 import { atomicWrite } from './atomic';
+import { closestSnippet, lineAt } from './replace';
 import { officePath, createOfficeCopy } from './a9-office-files';
 import { createWorkspaceIgnoreFilter, IgnoreFilter } from './a9-ignore';
 import { CheckpointManager, CooperativeSlice, ExternalFactOperation } from './checkpoint-manager';
@@ -1644,26 +1646,68 @@ export class A9WorkspaceService {
       throw new WorkspaceError('ENCODING_AMBIGUOUS', `文件 ${relPath} 按 ${encoding} 解码失败，拒绝编辑。`);
     }
 
-    const firstIndex = originalText.indexOf(oldText);
-    if (firstIndex === -1) {
-      throw new Error(`未在 ${relPath} 中找到匹配的 oldText，请重新读取文件并确认锚点内容。`);
+    if (oldText.length === 0) {
+      throw new Error(`oldText 不能为空，请重新读取 ${relPath} 并提供非空唯一文本块。`);
     }
 
-    const secondIndex = originalText.indexOf(oldText, firstIndex + oldText.length);
-    if (secondIndex !== -1) {
-      throw new Error(`oldText 在 ${relPath} 中存在多处匹配，请提供包含更多上下文的唯一文本块。`);
+    // 统一在 CRLF→LF 归一化视图上匹配，避免混合行尾漏检第二处或在 \r\n 中间切开。
+    const hasCrlf = originalText.includes('\r\n') || oldText.includes('\r\n');
+    const normalizedOld = hasCrlf ? oldText.replace(/\r\n/g, '\n') : oldText;
+    const normalizedView = hasCrlf ? normalizeLfWithMap(originalText) : undefined;
+    const normalizedText = normalizedView ? normalizedView.normalized : originalText;
+    const matchRanges = findAllOccurrences(normalizedText, normalizedOld).map(start => (
+      normalizedView
+        ? { start: normalizedView.map[start], end: normalizedView.map[start + normalizedOld.length] }
+        : { start, end: start + normalizedOld.length }
+    ));
+
+    if (matchRanges.length === 0) {
+      const parts = [`未在 ${relPath} 中找到匹配的 oldText`];
+      const oldLines = normalizedOld.split('\n');
+      const strippedOld = oldLines.some(line => /^\s*\d+:\s?/.test(line))
+        ? oldLines.map(line => line.replace(/^\s*\d+:\s?/, '')).join('\n')
+        : '';
+      const hasLinePrefix = strippedOld.length > 0 && strippedOld !== normalizedOld && normalizedText.includes(strippedOld);
+      if (hasLinePrefix) {
+        parts.push('检测到 oldText 包含类似 read 输出的 "N: " 行号前缀，请去掉行号前缀后仅传入文件原始文本');
+      }
+      const sensitive = this.containsSensitiveFeedbackData(raw) || this.containsSensitiveFeedbackData(originalText);
+      if (!sensitive) {
+        const query = hasLinePrefix ? strippedOld : normalizedOld;
+        const candidate = closestSnippet(normalizedText, query);
+        if (candidate && candidate.text.length > 0) {
+          parts.push(`最接近的片段起始于第 ${candidate.line} 行：${JSON.stringify(candidate.text)}`);
+        }
+      }
+      parts.push('请重新读取文件并确认锚点内容。');
+      throw new Error(parts.join('；'));
     }
 
-    const replacedText = originalText.slice(0, firstIndex) + newText + originalText.slice(firstIndex + oldText.length);
+    if (matchRanges.length > 1) {
+      const lines = matchRanges.slice(0, 5).map(range => lineAt(originalText, range.start)).join(', ');
+      throw new Error(
+        `oldText 在 ${relPath} 中存在多处匹配（共 ${matchRanges.length} 处，前 ${Math.min(5, matchRanges.length)} 个匹配行号：${lines}），请提供包含更多上下文的唯一文本块。`,
+      );
+    }
 
-    // 保持原编码、BOM、EOL 与末尾换行。
+    const [{ start: matchStart, end: matchEnd }] = matchRanges;
+    const matchedOriginal = originalText.slice(matchStart, matchEnd);
+    const fileEol = detectEolStyle(originalText);
+    const formattedNew = formatReplacementPreservingEol(matchedOriginal, oldText, normalizedOld, newText, fileEol);
+    const replacedText = originalText.slice(0, matchStart) + formattedNew + originalText.slice(matchEnd);
+    const withNewlinePolicy = applyTrailingNewlinePolicy(originalText, replacedText);
+
+    // 保持原编码、BOM 与未改动区域行尾（仅对命中片段内的新增文本按命中片段主行尾格式化）。
     let preserved: { buffer: Buffer; encoding: WritableEncoding; eol: string };
     try {
-      const result = reencodePreservingOriginal(raw, originalText, replacedText, {
+      const body = encodeText(withNewlinePolicy, encoding);
+      const hadBom = baseline.encoding ? baseline.bom === true : detection.bom;
+      const bom = bomPrefixFor(encoding, hadBom);
+      preserved = {
+        buffer: bom.length > 0 ? Buffer.concat([bom, body]) : body,
         encoding,
-        bom: baseline.encoding ? baseline.bom === true : detection.bom,
-      });
-      preserved = { buffer: result.buffer, encoding: result.encoding, eol: result.eol };
+        eol: fileEol,
+      };
     } catch (err) {
       if (err instanceof EncodingWriteError) {
         throw new WorkspaceError('ENCODING_WRITE_UNSUPPORTED', err.message);
@@ -2534,4 +2578,175 @@ export class A9WorkspaceService {
     }
     return map;
   }
+}
+
+function findAllOccurrences(haystack: string, needle: string): number[] {
+  const matches: number[] = [];
+  if (needle.length === 0) return matches;
+  let offset = 0;
+  while (offset <= haystack.length - needle.length) {
+    const pos = haystack.indexOf(needle, offset);
+    if (pos < 0) break;
+    matches.push(pos);
+    offset = pos + 1;
+  }
+  return matches;
+}
+
+function normalizeLfWithMap(text: string): { normalized: string; map: Int32Array } {
+  const normalized = text.replace(/\r\n/g, '\n');
+  const map = new Int32Array(normalized.length + 1);
+  let out = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    map[out] = i;
+    out += 1;
+    if (text.charCodeAt(i) === 13 && text.charCodeAt(i + 1) === 10) {
+      i += 1;
+    }
+  }
+  map[out] = text.length;
+  return { normalized, map };
+}
+
+interface RawLine {
+  text: string;
+  eol: '' | '\n' | '\r\n';
+}
+
+function splitRawLines(value: string): RawLine[] {
+  const lines: RawLine[] = [];
+  let start = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code === 13 && value.charCodeAt(i + 1) === 10) {
+      lines.push({ text: value.slice(start, i), eol: '\r\n' });
+      i += 1;
+      start = i + 1;
+    } else if (code === 10) {
+      lines.push({ text: value.slice(start, i), eol: '\n' });
+      start = i + 1;
+    }
+  }
+  if (start < value.length) lines.push({ text: value.slice(start), eol: '' });
+  return lines;
+}
+
+function alignLineEndings(oldLines: RawLine[], newLines: RawLine[]): RawLine['eol'][] {
+  const endings = new Array<RawLine['eol']>(newLines.length).fill('');
+  let prefix = 0;
+  while (
+    prefix < oldLines.length && prefix < newLines.length &&
+    oldLines[prefix].text === newLines[prefix].text
+  ) {
+    endings[prefix] = oldLines[prefix].eol;
+    prefix += 1;
+  }
+
+  let oldEnd = oldLines.length;
+  let newEnd = newLines.length;
+  while (
+    oldEnd > prefix && newEnd > prefix &&
+    oldLines[oldEnd - 1].text === newLines[newEnd - 1].text
+  ) {
+    oldEnd -= 1;
+    newEnd -= 1;
+    endings[newEnd] = oldLines[oldEnd].eol;
+  }
+
+  const oldCount = oldEnd - prefix;
+  const newCount = newEnd - prefix;
+  if (oldCount === 0 || newCount === 0) return endings;
+  const width = newCount + 1;
+  const cells = (oldCount + 1) * width;
+  if (cells > 1_000_000) {
+    const lookahead = 32;
+    let oldIndex = prefix;
+    let newIndex = prefix;
+    while (oldIndex < oldEnd && newIndex < newEnd) {
+      const oldLine = oldLines[oldIndex];
+      const newLine = newLines[newIndex];
+      if (oldLine.text === newLine.text) {
+        endings[newIndex] = oldLine.eol;
+        oldIndex += 1;
+        newIndex += 1;
+        continue;
+      }
+
+      let oldAdvance = 1;
+      let newAdvance = 1;
+      for (let offset = 1; offset <= lookahead; offset += 1) {
+        const oldAhead = oldIndex + offset < oldEnd ? oldLines[oldIndex + offset] : undefined;
+        const newAhead = newIndex + offset < newEnd ? newLines[newIndex + offset] : undefined;
+        // Prefer a same-position match over an insertion or deletion at the same distance.
+        if (oldAhead && oldAhead.text === newAhead?.text) {
+          oldAdvance = offset;
+          newAdvance = offset;
+          break;
+        }
+        if (oldAhead?.text === newLine.text) {
+          oldAdvance = offset;
+          newAdvance = 0;
+          break;
+        }
+        if (newAhead?.text === oldLine.text) {
+          oldAdvance = 0;
+          newAdvance = offset;
+          break;
+        }
+      }
+      oldIndex += oldAdvance;
+      newIndex += newAdvance;
+    }
+    return endings;
+  }
+
+  // Length of the longest common subsequence starting at each pair of lines.
+  const lengths = new Uint32Array(cells);
+  for (let i = oldCount - 1; i >= 0; i -= 1) {
+    for (let j = newCount - 1; j >= 0; j -= 1) {
+      const cell = i * width + j;
+      lengths[cell] = oldLines[prefix + i].text === newLines[prefix + j].text
+        ? 1 + lengths[cell + width + 1]
+        : Math.max(lengths[cell + width], lengths[cell + 1]);
+    }
+  }
+  let i = 0;
+  let j = 0;
+  while (i < oldCount && j < newCount) {
+    const cell = i * width + j;
+    if (oldLines[prefix + i].text === newLines[prefix + j].text) {
+      endings[prefix + j] = oldLines[prefix + i].eol;
+      i += 1;
+      j += 1;
+    } else if (lengths[cell + width] >= lengths[cell + 1]) {
+      i += 1;
+    } else {
+      j += 1;
+    }
+  }
+  return endings;
+}
+
+function formatReplacementPreservingEol(
+  matchedOriginal: string,
+  oldText: string,
+  normalizedOld: string,
+  newText: string,
+  fileEol: 'crlf' | 'lf' | 'none',
+): string {
+  // CRLF already used in the anchor is an input convention. Introducing it
+  // in the replacement explicitly requests CRLF at those separators.
+  const explicitCrlf = !oldText.includes('\r\n') && newText.includes('\r\n');
+  if (!explicitCrlf && newText.replace(/\r\n/g, '\n') === normalizedOld) return matchedOriginal;
+
+  const oldLines = splitRawLines(matchedOriginal);
+  const newLines = splitRawLines(newText);
+  const matchedEol = detectEolStyle(matchedOriginal);
+  const dominantEol = (matchedEol === 'none' ? fileEol : matchedEol) === 'crlf' ? '\r\n' : '\n';
+  const endings = alignLineEndings(oldLines, newLines);
+  return newLines.map((line, index) => {
+    if (!line.eol) return line.text;
+    if (explicitCrlf && line.eol === '\r\n') return line.text + line.eol;
+    return line.text + (endings[index] || dominantEol);
+  }).join('');
 }

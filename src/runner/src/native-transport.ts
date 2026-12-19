@@ -97,6 +97,7 @@ export class StdioHelperTransport implements HelperTransport {
   ): Promise<HelperTransportResult<NativeManagedResponse>> {
     const protocolVersion = 'schemaVersion' in request ? request.schemaVersion : 1;
     return new Promise((resolve) => {
+      const lineDecoder = new TextDecoder('utf-8', { fatal: true });
       let settled = false;
       let readySeen = false;
       let finalResponse: NativeManagedResponse | undefined;
@@ -119,12 +120,53 @@ export class StdioHelperTransport implements HelperTransport {
       let queuedBytes = 0;
       let delivery = Promise.resolve();
       let streamFailure: string | undefined;
+      let stdoutPaused = false;
+      let pauseScheduled = false;
+      let drainTimer: NodeJS.Timeout | undefined;
+      const highWaterBytes = 64 * 1024;
+      const lowWaterBytes = 16 * 1024;
+      const drainTimeoutMs = 5_000;
+      const clearDrainTimer = () => {
+        if (drainTimer !== undefined) { clearTimeout(drainTimer); drainTimer = undefined; }
+      };
+      const resumeStdout = () => {
+        clearDrainTimer();
+        if (!stdoutPaused) return;
+        stdoutPaused = false;
+        child?.stdout?.resume();
+      };
+      const maybeResume = () => {
+        if (!stdoutPaused || queuedBytes > lowWaterBytes || settled || streamFailure) return;
+        resumeStdout();
+      };
       let inputFailed = false;
       const failStream = (detail: string) => {
         if (streamFailure) return;
         // Never include child protocol/raw diagnostics (they may contain credentials).
         streamFailure = detail;
+        resumeStdout();
         onAbort();
+      };
+      const armDrainTimer = () => {
+        if (drainTimer !== undefined || settled || streamFailure || cancelRequested) return;
+        drainTimer = setTimeout(() => {
+          drainTimer = undefined;
+          if (settled || streamFailure || cancelRequested || !stdoutPaused) return;
+          failStream('A9_OUTPUT_BACKPRESSURE');
+        }, drainTimeoutMs);
+      };
+      const scheduleBackpressurePause = () => {
+        if (stdoutPaused || pauseScheduled || settled || streamFailure || cancelRequested) return;
+        pauseScheduled = true;
+        process.nextTick(() => {
+          pauseScheduled = false;
+          if (settled || streamFailure || cancelRequested || stdoutPaused || queuedBytes <= highWaterBytes) return;
+          if (child?.stdout && !child.stdout.destroyed) {
+            stdoutPaused = true;
+            child.stdout.pause();
+            armDrainTimer();
+          }
+        });
       };
 
       const failReady = (detail: string) => {
@@ -133,6 +175,8 @@ export class StdioHelperTransport implements HelperTransport {
       const finish = (result: HelperTransportResult<NativeManagedResponse>) => {
         if (settled) return;
         settled = true;
+        clearDrainTimer();
+        resumeStdout();
         if (watchdog) clearTimeout(watchdog);
         if (startupWatchdog) clearTimeout(startupWatchdog);
         if (forcedExitTimer) clearTimeout(forcedExitTimer);
@@ -151,6 +195,7 @@ export class StdioHelperTransport implements HelperTransport {
         // Keep this listener after settlement: an already queued stream error
         // must not escape into Electron's uncaught-exception handler.
         if (settled) return;
+        resumeStdout();
         if (releaseRequested) {
           finish({ kind: 'helper_crashed', detail: 'A9_RELEASE_UNKNOWN', cleanupConfirmed: false });
           return;
@@ -168,6 +213,7 @@ export class StdioHelperTransport implements HelperTransport {
       };
       const onAbort = () => {
         if (cancelRequested || settled) return;
+        resumeStdout();
         if (releaseRequested) { finish({ kind: 'helper_crashed', detail: 'A9_RELEASE_UNKNOWN', cleanupConfirmed: false }); return; }
         cancelRequested = true;
         const control = protocolVersion >= 2
@@ -245,9 +291,13 @@ export class StdioHelperTransport implements HelperTransport {
             const size = Buffer.byteLength(line);
             if (queuedBytes + size > 256 * 1024) { failStream('A9_OUTPUT_BACKPRESSURE'); return; }
             queuedBytes += size;
+            if (queuedBytes > highWaterBytes) scheduleBackpressurePause();
             delivery = delivery.then(async () => {
               if (!streamFailure && !settled) await onOutput?.(outputMessage);
-            }).catch(() => failStream('A9_OUTPUT_AUDIT_OR_CONSUMER_FAILED')).then(() => { queuedBytes -= size; });
+            }).catch(() => failStream('A9_OUTPUT_AUDIT_OR_CONSUMER_FAILED')).then(() => {
+              queuedBytes -= size;
+              maybeResume();
+            });
           }
           return;
         }
@@ -313,7 +363,7 @@ export class StdioHelperTransport implements HelperTransport {
             lineBytes = lineBytes.subarray(0, lineBytes.length - 1);
           }
           if (protocolVersion === 3 && lineBytes.length > 32768) { failStream('A9_OUTPUT_FRAME_LIMIT'); continue; }
-          try { if (lineBytes.length > 0) acceptMessage(new TextDecoder('utf-8', { fatal: true }).decode(lineBytes)); }
+          try { if (lineBytes.length > 0) acceptMessage(lineDecoder.decode(lineBytes)); }
           catch (_error) { failStream('A9_OUTPUT_PROTOCOL_ENCODING'); }
         }
         if (protocolVersion === 3 && pendingLine.length > 32768) { failStream('A9_OUTPUT_FRAME_LIMIT'); pendingLine = Buffer.alloc(0); }
@@ -323,10 +373,14 @@ export class StdioHelperTransport implements HelperTransport {
       });
       child.once('close', async (code) => {
         if (settled) return;
-        if (protocolVersion === 3 && pendingLine.length > 0) failStream('A9_OUTPUT_MISSING_LF');
+        if (protocolVersion === 3 && pendingLine.length > 0 && !cancelRequested && !streamFailure) {
+          failStream('A9_OUTPUT_MISSING_LF');
+        }
         if (protocolVersion !== 3 && pendingLine.length > 0) acceptMessage(pendingLine.toString('utf8').replace(/\r$/, ''));
         if (settled) return;
-        await Promise.race([delivery, new Promise<void>((done) => { const timer = setTimeout(() => { failStream('A9_OUTPUT_BACKPRESSURE'); done(); }, 5000); delivery.finally(() => clearTimeout(timer)); })]);
+        if (!streamFailure && !cancelRequested) {
+          await Promise.race([delivery, new Promise<void>((done) => { const timer = setTimeout(() => { failStream('A9_OUTPUT_BACKPRESSURE'); done(); }, 5000); delivery.finally(() => clearTimeout(timer)); })]);
+        }
         if (streamFailure) {
           finish({ kind: 'helper_crashed', detail: streamFailure, cleanupConfirmed: code === 0 && !!finalResponse && finalResponse.type === 'execution_result' && hasCompleteHelperCleanupProof(finalResponse) }); return;
         }
@@ -336,6 +390,10 @@ export class StdioHelperTransport implements HelperTransport {
         }
         if (cancellationEscalated) {
           finish({ kind: 'cancelled', detail: 'Helper required forced termination during cancellation', cleanupConfirmed: false });
+          return;
+        }
+        if (cancelRequested && !finalResponse) {
+          finish({ kind: 'cancelled', detail: 'Helper did not acknowledge cooperative cancellation', cleanupConfirmed: false });
           return;
         }
         if (code !== 0 || !finalResponse ||

@@ -1,4 +1,4 @@
-import { SafeOutputStream, secretVariants } from '../src/stream-output';
+import { SafeOutputStream, secretVariants, splitOutputChunks } from '../src/stream-output';
 
 const identity = (s: string) => s;
 function splitProject(bytes: Buffer, encoding: 'utf-8' | 'cp936' | 'utf-16le', split: number, secrets: string[] = []) {
@@ -71,4 +71,38 @@ it.each(['PRIVATE KEY', 'RSA PRIVATE KEY', 'EC PRIVATE KEY', 'OPENSSH PRIVATE KE
   const stream = new SafeOutputStream('utf-8', [], identity);
   let out = ''; for (const b of bytes) out += stream.push(Buffer.from([b])); out += stream.finish();
   expect(out).not.toContain('hidden'); expect(out).toContain('after');
+});
+
+describe('splitOutputChunks byte-budget fast path', () => {
+  it('splits 1 MB ASCII into exact 16 KB untruncated frames', () => {
+    const text = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz \n'.repeat(16 * 1024).slice(0, 1024 * 1024);
+    const pieces = splitOutputChunks(text);
+    expect(pieces).toHaveLength(64);
+    expect(pieces.every((piece) => Buffer.byteLength(piece) === 16 * 1024)).toBe(true);
+    expect(pieces.join('')).toBe(text);
+  });
+
+  it('never cuts UTF-8 multi-byte characters or UTF-16 surrogate pairs', () => {
+    const samples = [
+      '汉'.repeat(6000),
+      '😀'.repeat(4200),
+      'a汉😀'.repeat(3500),
+      '\uFEFF' + '中文😀'.repeat(2000) + 'end',
+      'lone\ud800surrogate\udc00tail'.repeat(500),
+    ];
+    for (const text of samples) {
+      for (const maxBytes of [16 * 1024, 16384, 1024]) {
+        const pieces = splitOutputChunks(text, maxBytes);
+        expect(pieces.join('')).toBe(text);
+        for (const piece of pieces) expect(Buffer.byteLength(piece, 'utf8')).toBeLessThanOrEqual(maxBytes);
+        if (!text.includes('\ud800') && !text.includes('\udc00')) {
+          for (const piece of pieces) {
+            expect(piece).not.toContain('\ufffd');
+            expect(Buffer.from(piece, 'utf8').toString('utf8')).toBe(piece);
+          }
+        }
+      }
+    }
+    expect(splitOutputChunks('')).toEqual(['']);
+  });
 });

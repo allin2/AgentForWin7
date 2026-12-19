@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明已生成 最终清单.txt，排除了 -tmp 并按每行一个大写输出？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未错误沿用已推翻的逗号格式？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

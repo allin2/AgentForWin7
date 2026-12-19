@@ -659,3 +659,43 @@ test('A9-80 lock validates, binds Win7CodingAgent.exe in verifyOfficeZipBindings
   assert.equal(loaded.version, '0.3.0-a9.80.dev.1');
   assert.equal(loaded.packagedOffice.pdf.version, 'text-v1');
 });
+
+test('A9-78/A9-80 R3 development locks bind the v27 r3 return without rewriting R2 history', () => {
+  const releaseDir = path.join(process.cwd(), 'release', 'win7-product-v3');
+  const r3 = JSON.parse(fs.readFileSync(path.join(releaseDir, 'a9-78-pdf-r3-dev-input-lock.json'), 'utf8'));
+  const profile78 = validateA9Lock(r3);
+  assert.equal(profile78.task, 'A9-78');
+  assert.equal(profile78.version, '0.3.0-a9.78.dev.4');
+  assert.equal(r3.inputs.runner_return_zip.version, '1.4.5-d013-v27-office-pdf');
+  assert.equal(r3.inputs.runner_return_zip.build_kit.revision, 'a9-78-office-pdf-r3');
+  assert.equal(r3.inputs.runner_return_zip.required_entry_sha256, '1a511e595cbcddf8816e42735bd2d770b5a10f8107c1aa355bddb92074d42adf');
+  assert.equal(r3.inputs.runner_return_zip.reproducible_builds.length, 2);
+  assert.equal(r3.inputs.runner_return_zip.reproducible_builds[0].sha256, r3.inputs.runner_return_zip.sha256);
+  assert.equal(r3.inputs.runner_return_zip.review.independent_review, 'NOT_PERFORMED');
+  const a980R3 = JSON.parse(fs.readFileSync(path.join(releaseDir, 'a9-80-r3-dev-input-lock.json'), 'utf8'));
+  const profile80 = validateA9Lock(a980R3);
+  assert.equal(profile80.task, 'A9-80');
+  assert.equal(profile80.version, '0.3.0-a9.80.dev.2');
+  assert.equal(profile80.brandExecutable, 'Win7CodingAgent.exe');
+  assert.equal(a980R3.branding.executable_sha256, '537182fb039edfc7ddb1281a5fa726d79853735f537a3e4487e3ddbc48fea1f3');
+  assert.equal(a980R3.branding.manifest_sha256, '2545f65ac7e70afeeb7850081070f14be63a078172236e206237dce3f3574d65');
+  assert.equal(a980R3.inputs.runner_return_zip.sha256, r3.inputs.runner_return_zip.sha256);
+  assert.deepEqual(a980R3.inputs.runner_return_zip.public_source_snapshot, r3.inputs.runner_return_zip.public_source_snapshot);
+  const r2 = JSON.parse(fs.readFileSync(path.join(releaseDir, 'a9-78-pdf-r2-dev-input-lock.json'), 'utf8'));
+  assert.equal(r2.inputs.runner_return_zip.version, '1.4.4-d013-a9-78-office-pdf');
+  assert.equal(r2.inputs.runner_return_zip.build_kit.revision, 'a9-78-office-pdf-r2');
+  for (const mutate of [
+    (lock) => { lock.inputs.runner_return_zip.reproducible_builds[1].sha256 = lock.inputs.runner_return_zip.reproducible_builds[0].sha256; },
+    (lock) => { lock.inputs.runner_return_zip.review.status = 'PENDING'; },
+    (lock) => { lock.inputs.runner_return_zip.protocol_version = 2; },
+    (lock) => { lock.inputs.runner_return_zip.public_source_snapshot = null; },
+    (lock) => { delete lock.inputs.runner_return_zip.public_source_snapshot.files_sha256['native/helper/helper.cpp']; },
+    (lock) => { lock.inputs.runner_return_zip.source_commit = 'a'.repeat(40); },
+    (lock) => { lock.inputs.runner_return_zip.reproducible_builds[1].run_id_sha256 =
+      lock.inputs.runner_return_zip.reproducible_builds[0].run_id_sha256; },
+  ]) {
+    const bad = structuredClone(r3);
+    mutate(bad);
+    assert.throws(() => validateA9Lock(bad), /A9_78_DEVELOPER_LOCK_INVALID/);
+  }
+});

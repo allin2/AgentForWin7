@@ -36,6 +36,7 @@ const A9_ACTIONS = Object.freeze({
   TEMPLATE_CONFIRM_SAMPLE: 'a9.template.confirmSample',
   OFFICE_PREVIEW_HTML: 'a9.office.previewHtml',
   OFFICE_INSTALL_SKILLS: 'a9.office.installSkills',
+  BROWSER_HANDOVER: 'a9.browser.handover',
   QUESTION_REPLY: 'a9.question.reply',
   TURN_STOP: 'a9.turn.stop',
   MANAGED_DISMISS_RECOVERED: 'a9.managed.dismissRecovered',
@@ -70,6 +71,7 @@ const A9_ACTIONS = Object.freeze({
   ATTACHMENT_STAGE: 'a9.attachment.stage',
   ATTACHMENT_DISCARD: 'a9.attachment.discard',
   // A9-83 Batch 2（ADR-0409）：网址交系统浏览器；工作区 HTML 与图片的本地预览。
+  BROWSER_CONTROL: 'a9.browserWindow.control',
   LINK_OPEN: 'a9.link.open',
   PREVIEW_OPEN: 'a9.preview.open',
   PREVIEW_LAYOUT: 'a9.preview.layout',
@@ -235,10 +237,16 @@ function hostCapability(config, name, code) {
  * ADR-0409：打开网址、摆放与关闭嵌入预览只由宿主完成，不读写工作区，也不等 Runtime 就绪。
  * 这些请求不带作用域；带作用域视为格式错误。
  */
-const HOST_ONLY_ACTIONS = Object.freeze([A9_ACTIONS.LINK_OPEN, A9_ACTIONS.PREVIEW_LAYOUT, A9_ACTIONS.PREVIEW_CLOSE]);
+const HOST_ONLY_ACTIONS = Object.freeze([A9_ACTIONS.BROWSER_CONTROL, A9_ACTIONS.LINK_OPEN, A9_ACTIONS.PREVIEW_LAYOUT, A9_ACTIONS.PREVIEW_CLOSE]);
 async function handleHostOnlyAction(config, request) {
   if (request.scope !== undefined) throw Object.assign(new Error('A9_SCOPE_INVALID'), { code: 'A9_SCOPE_INVALID' });
   const payload = request.payload;
+  if (request.action === A9_ACTIONS.BROWSER_CONTROL) {
+    if (request.schemaVersion !== 9) throw payloadInvalid('browser schema');
+    exactObject(payload, ['command'], 'A9_PAYLOAD_INVALID');
+    if (!['status', 'show', 'hide', 'clear', 'close'].includes(payload.command)) throw payloadInvalid('browser command');
+    return await hostCapability(config, 'browserControl', 'A9_BROWSER_UNAVAILABLE')(payload.command);
+  }
   if (request.action === A9_ACTIONS.LINK_OPEN) {
     exactObject(payload, ['url'], 'A9_PAYLOAD_INVALID');
     if (typeof payload.url !== 'string' || !payload.url || payload.url.length > 2048) throw payloadInvalid('url');
@@ -298,7 +306,7 @@ function globalProviderSnapshot(registry) {
 }
 
 function validateToolScenario(scenario) {
-  if (scenario !== undefined && !['general', 'development', 'office', 'knowledge'].includes(scenario)) {
+  if (scenario !== undefined && !['general', 'development', 'office', 'knowledge', 'browser', 'all'].includes(scenario)) {
     throw Object.assign(new Error('A9_PAYLOAD_INVALID: invalid tool scenario'), { code: 'A9_PAYLOAD_INVALID' });
   }
 }
@@ -325,7 +333,9 @@ function createA9ProductRequestHandler(options) {
   const config = options || {};
   let selectionInFlight = false;
   return async function handleA9ProductRequest(event, request) {
-    if (!config.isValidRendererSender || !config.isValidRendererSender(event)) {
+    const browserAction = request?.action === A9_ACTIONS.BROWSER_CONTROL || request?.action === A9_ACTIONS.BROWSER_HANDOVER;
+    if (!config.isValidRendererSender || !config.isValidRendererSender(event) ||
+        (browserAction && (!event?.senderFrame || event.senderFrame !== event.sender?.mainFrame))) {
       return { ok: false, error: { code: 'RENDERER_CAPABILITY_DENIED' } };
     }
     try {
@@ -338,7 +348,7 @@ function createA9ProductRequestHandler(options) {
       }
       if (HOST_ONLY_ACTIONS.includes(request.action)) return await handleHostOnlyAction(config, request);
       const registry = config.workspaceRegistry;
-      if (([A9_ACTIONS.CONVERSATION_BROWSE, A9_ACTIONS.HISTORY_SEARCH, A9_ACTIONS.HISTORY_LOCATE, A9_ACTIONS.DELIVERY_GET, A9_ACTIONS.TURN_STEER].includes(request.action)
+      if (([A9_ACTIONS.CONVERSATION_BROWSE, A9_ACTIONS.HISTORY_SEARCH, A9_ACTIONS.HISTORY_LOCATE, A9_ACTIONS.DELIVERY_GET, A9_ACTIONS.TURN_STEER, A9_ACTIONS.BROWSER_HANDOVER].includes(request.action)
           || KNOWLEDGE_ACTIONS.includes(request.action)) && (request.schemaVersion !== 9 || !request.scope || !registry)) {
         throw Object.assign(new Error('A9_SCOPE_REQUIRED'), { code: 'A9_SCOPE_REQUIRED' });
       }
@@ -726,6 +736,15 @@ function createA9ProductRequestHandler(options) {
             throw Object.assign(new Error('A9_PAYLOAD_INVALID: decision must be approved|denied'), { code: 'A9_PAYLOAD_INVALID' });
           }
           return await runtime.resumeApproval(payload);
+        }
+        case A9_ACTIONS.BROWSER_HANDOVER: {
+          exactObject(payload, ['action', 'handoverId'], 'A9_PAYLOAD_INVALID');
+          if (!['open', 'resume', 'cancel'].includes(payload.action) ||
+              typeof payload.handoverId !== 'string' || !/^[a-f0-9]{32}$/.test(payload.handoverId)) {
+            throw payloadInvalid('browser handover');
+          }
+          if (request.scope.conversationId !== activeConversationIdOf(runtime)) throw payloadInvalid('browser owner');
+          return await runtime.browserHandover(payload.action, payload.handoverId);
         }
         case A9_ACTIONS.QUESTION_REPLY: {
           exactObject(payload, ['conversationId', 'questionId', 'revision', 'decision'], 'A9_PAYLOAD_INVALID', ['answer']);

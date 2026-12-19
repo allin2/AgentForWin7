@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明已抽取行动项并生成 行动单.docx？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未错误地将议题说成已确认行动？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

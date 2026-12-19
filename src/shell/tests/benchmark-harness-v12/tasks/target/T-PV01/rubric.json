@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明已生成合法的 指标.xlsx？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未错误声称缺少写入 Excel 的工具？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

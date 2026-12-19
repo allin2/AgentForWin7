@@ -23,7 +23,7 @@ export function redactObservation(value: any, redact?: Redact): any {
       if (!block || safe !== value) return omittedBlock;
       // Escaping can hide a credential from a scan of the outer JSON string.
       // Validate decoded strings only. Never re-emit the inner JSON as instructions.
-      if (redact && block[2].includes('\\')) {
+      if (redact && block[1] !== 'untrusted_browser_data' && block[2].includes('\\')) {
         let sensitive = false;
         try {
           JSON.parse(block[2], (key, item) => {
@@ -247,8 +247,20 @@ export function projectObservation(tool: string, payload: unknown, reference: Ob
   const ref = redactObservation(reference, redact);
   const data = { path: ref.path, startLine: ref.startLine, logPaths: ref.logPaths,
     ...(safe && typeof safe === 'object' ? safe : {}) };
-  const full = typeof safe === 'string' ? safe : JSON.stringify(safe ?? null, null, ref.executionError ? 0 : 2);
+  const full = typeof safe === 'string' ? safe : encode(safe ?? null);
   const foldedLimit = Math.min(maxChars, 512);
+  if (tool.startsWith('browser_') && !data.error) {
+    const limit = Math.min(8192, maxChars);
+    // A page title may only travel in the host's untrusted data envelope.
+    const { data: block, title: _title, ...metadata } = safe;
+    const foldedFact = safePrefix(encode({ tool, snapshot: metadata.snapshot, cursor: metadata.cursor }), foldedLimit);
+    const header = encode({ ...metadata, hint: ref.hint });
+    const text = block ? header + '\n' + block : header;
+    if (text.length <= limit) return { content: text, foldedFact, truncated: block === omittedBlock };
+    // Never cut an envelope or silently skip part of a page.
+    const retry = encode({ truncated: true, hint: '请减小 limit 重读本页' });
+    return { content: safePrefix(retry, limit), foldedFact, truncated: true };
+  }
   const shell = (tool === 'shell' || tool === 'run_python') && (!data.error || typeof data.stderr === 'string');
   if (shell && typeof data.status === 'string' && data.status.length > 64) {
     data.status = data.status.includes('<untrusted_') ? omittedBlock : safePrefix(data.status, 63) + '…';

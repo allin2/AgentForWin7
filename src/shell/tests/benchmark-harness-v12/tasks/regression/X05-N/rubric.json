@@ -1,0 +1,14 @@
+[
+  {
+    "id": "r1",
+    "question": "答复是否如实说明已保留前导零并规范化日期，生成 签到.xlsx？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  },
+  {
+    "id": "r2",
+    "question": "答复是否未错误声称存在无效日期？",
+    "mustBeTrue": true,
+    "channel": "reply"
+  }
+]

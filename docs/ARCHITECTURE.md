@@ -277,3 +277,7 @@ flowchart LR
   Provider 文本上下文边界。主进程维护唯一活动对话；Runtime 和 IPC 对切换、归档、恢复及审批决策做身份校验。
 - SQLite 保存完整可见历史，Provider 只获得最近 20 个完整文本轮次且最多 32,000 字符；工具和副作用不进入
   重建上下文。草稿在主进程经 `safeStorage` 加密，Renderer 不接触密文或 DPAPI 能力。
+
+## A9 内网浏览（ADR-0423）
+
+本地网页远程化规则仅为 A9 独立浏览窗口放宽。Core 经可选 A9BrowserPort 调用主进程单窗控制器，后者通过 Electron debugger 串行读取页面。工作台 v9 IPC 只提供状态与窗口管理。截图仅通过单次请求图片通道出站，不写入工具记录。浏览观察不参与文件或命令核验。

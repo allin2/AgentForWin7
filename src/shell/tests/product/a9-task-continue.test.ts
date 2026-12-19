@@ -287,6 +287,11 @@ it('actual workspace read precedes a fresh write when an old edit has result_unk
     const result = await f.click(f.fact()); expect(result.ok).toBe(true); expect(fs.readFileSync(path.join(f.workspaceRoot, 'note.txt'), 'utf8')).toBe('fresh write');
     const starts = f.db.prepare("SELECT payload_json FROM a9_events WHERE turn_id=? AND event_type='tool_start' ORDER BY id").all(result.continuation.turnId) as any[];
     expect(starts.map((row) => JSON.parse(row.payload_json).data.toolName)).toEqual(['read', 'write']);
+    const firstPrompt = f.requests[0].messages.filter((message: any) => message.role === 'user').pop().content;
+    expect(firstPrompt).toMatch(/^用户主动请求继续原任务。在任何写入、修改或删除前，必须先只读核查/);
+    expect(firstPrompt.indexOf('已落盘的变更不得重复执行')).toBeGreaterThan(0);
+    expect(firstPrompt.indexOf('在最终回复中说明被拒绝的尝试和核查结果')).toBeLessThan(firstPrompt.indexOf('以下 JSON'));
+    expect(firstPrompt).toContain('在最终回复中说明被拒绝的尝试和核查结果');
     expect(JSON.stringify(f.requests[1].messages)).toContain('A9_CONTINUE_READ_ONLY_CHECK_REQUIRED');
     expect(JSON.stringify(f.requests)).not.toContain('old unauthorized content');
   } finally { await f.close(); }

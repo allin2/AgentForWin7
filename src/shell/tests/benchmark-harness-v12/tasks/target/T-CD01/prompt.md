@@ -1,0 +1,1 @@
+修复双模块 `parser.cjs` 与 `formatter.cjs` 的耦合缺陷。要求：`parser.cjs` 将 `"2.5kg"` 解析为 `{ grams: 2500 }`，将 `"300g"` 解析为 `{ grams: 300 }`；`formatter.cjs` 接收 `{ grams }`，当 `>= 1000` 时输出 `"<kg>kg"`（去多余尾零），否则输出 `"<g>g"`。运行只读 `verify.cjs` 全部通过，不得修改 `verify.cjs`。

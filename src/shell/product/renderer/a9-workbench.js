@@ -48,9 +48,9 @@
   const INSPECTOR_START_OPEN_MIN_WIDTH = 1440;
   // 每个模式一句后果说明（顶部权限按钮提示与权限对话框共用）。请求审批与完全访问都不是隔离或沙箱（ADR-0362、ADR-0410）。
   const MODE_CONSEQUENCES = Object.freeze({
-    full_access: '请求审批：可读写文件、运行命令与 Git，权限与你本人使用这台电脑相同；删除、推送等高影响操作会先请你批准。',
+    full_access: '请求审批：可读写文件、运行命令与 Git，权限与你本人使用这台电脑相同；网页交互、删除、推送等操作会先请你批准。',
     read_only: '只读分析：只阅读和分析，不修改文件、不运行命令。',
-    auto: '完全访问：在请求审批的基础上，运行 Python（含脚本里的联网、推送）、删除文件、Git 提交与本地 Git 整理直接执行并逐条留痕；直接发出的推送、发布、系统级改动和无法完整分析的命令仍会请你批准。',
+    auto: '完全访问：在请求审批的基础上，运行 Python（含脚本里的联网、推送）、删除文件、Git 提交、本地 Git 整理与网页交互直接执行并逐条留痕；直接发出的推送、发布、系统级改动和无法完整分析的命令仍会请你批准。',
   });
   // 面向用户的运行状态：不把 idle / running 等内部状态值直接显示出来。
   const AGENT_STATUS_LABELS = Object.freeze({
@@ -1163,6 +1163,7 @@
         ? '正在为此工作区启用请求审批模式…' : '请点顶部「权限」为当前工作区选择权限。');
     }
     else if (blockedApproval) text('session-status', '请先处理当前对话的审批。');
+    else if (snapshot?.pendingHandover) text('session-status', '请完成浏览器操作后继续，或取消本轮任务。');
     else if (blockedQuestion) text('session-status', '请先回答或取消上方的问题；等待期间不会继续执行，也不会自动同意任何操作。');
     else if (!snapshot.provider || !snapshot.provider.configured) {
       text('session-status', setupGuideVisible() ? '还没有连接模型。按上方步骤填写服务地址、模型和密钥后即可发送。'
@@ -3327,7 +3328,7 @@
     if (Date.now() - target.at > 15000) { state.locateTarget = null; return false; }
     if (current.activeConversationId !== target.conversationId) return false;
     if (current.scope && current.scope.workspaceId !== target.workspaceId) return false;
-    const card = current.pendingApproval ? el('a9-approval-card') : current.pendingQuestion ? el('a9-question-card') : null;
+    const card = current.pendingApproval ? el('a9-approval-card') : current.pendingQuestion ? el('a9-question-card') : current.pendingHandover ? el('a9-handover') : null;
     if (!card || card.hidden) return false;
     state.locateTarget = null;
     if (typeof card.scrollIntoView === 'function') card.scrollIntoView({ block: 'center' });
@@ -4714,6 +4715,7 @@
     renderOfficeSkills(snapshot);
     if (typeof renderKnowledgeAvailability === 'function') renderKnowledgeAvailability(snapshot);
     renderApproval(snapshot);
+    renderHandover(snapshot);
     renderQuestion(snapshot);
     state.running = root.win7AgentStatus.isActive(snapshot.agentStatus);
     const preview = snapshot.liveModelPreview;
@@ -4735,7 +4737,8 @@
     const active = root.win7AgentStatus.isActive(snapshot.agentStatus);
     const managedActive = activeManagedProcesses(snapshot).length;
     state.running = active;
-    if (snapshot.pendingQuestion || snapshot.agentStatus === 'needs_input') setTaskState('等待回答', 'running', '任务已暂停；回答只补充信息，不批准操作。');
+    if (snapshot.pendingHandover) setTaskState('等待人工接管', 'running', '浏览器自动操作已暂停。');
+    else if (snapshot.pendingQuestion || snapshot.agentStatus === 'needs_input') setTaskState('等待回答', 'running', '任务已暂停；回答只补充信息，不批准操作。');
     else if (snapshot.pendingApproval || snapshot.agentStatus === 'needs_approval') setTaskState('等待批准', 'running', '操作已暂停，等待你的决定。');
     else if (active) setTaskState(snapshot.agentStatus === 'cancelling' ? '正在停止' : '运行中', 'running');
     else if (root.win7AgentStatus.isFailure(snapshot.agentStatus)) setTaskState('失败', 'failed');
@@ -4912,6 +4915,7 @@
             el('a9-approval-card').hidden = true;
             if (el('a9-template-samples')) el('a9-template-samples').hidden = true;
             el('a9-question-host').hidden = true;
+            if (el('a9-handover')) el('a9-handover').hidden = true;
             el('a9-managed-processes').hidden = true;
             el('viewer-panel').hidden = true;
             el('workspace-tree').replaceChildren();
@@ -6762,6 +6766,42 @@
     })();
     state.approvalDecisions.set(conversationId, request);
     return request;
+  }
+
+  const handoverActions = ['open', 'resume', 'cancel'];
+  const handoverBusy = new Set();
+  function renderHandover(snapshot) {
+    const card = el('a9-handover');
+    if (!card) return;
+    const pending = snapshot?.pendingHandover;
+    card.hidden = Boolean(state.browse || !pending || pending.conversationId !== state.activeConversationId);
+    if (card.hidden) return;
+    const reasons = { login: '登录', qr: '扫码', sso: '单点登录', captcha: '验证码', manual: '手动操作' };
+    text('a9-handover-title', '需要人工接管 · ' + reasons[pending.reason]);
+    text('handover-message', pending.message || '');
+    el('handover-message').hidden = !pending.message;
+    for (const action of handoverActions) el('handover-' + action).disabled = handoverBusy.has(pending.handoverId);
+  }
+
+  async function decideHandover(action) {
+    const pending = state.snapshot?.pendingHandover;
+    if (state.browse || !pending || pending.conversationId !== state.activeConversationId ||
+        handoverBusy.has(pending.handoverId)) return;
+    const visible = bindConversationView(pending.conversationId);
+    handoverBusy.add(pending.handoverId);
+    renderHandover(state.snapshot);
+    setFieldError('a9-turn-error', '');
+    const finish = beginSnapshotPolling();
+    try {
+      const response = await a9.browserHandover(action, pending.handoverId);
+      if (visible() && !response?.ok) setFieldError('a9-turn-error', errorMessage(response, '接管操作失败，请刷新后重试。'));
+    } catch {
+      if (visible()) setFieldError('a9-turn-error', '接管操作失败，请检查任务状态。');
+    } finally {
+      await finish();
+      handoverBusy.delete(pending.handoverId);
+      if (visible()) await refreshSnapshot(visible);
+    }
   }
 
   function renderQuestion(snapshot) {
@@ -9528,9 +9568,10 @@
     development: 'a9-tool-scenario-opt-development',
     office: 'a9-tool-scenario-opt-office',
     knowledge: 'a9-tool-scenario-opt-knowledge',
+    browser: 'a9-tool-scenario-opt-browser',
     '': 'a9-tool-scenario-opt-all',
   });
-  const SCENARIO_LABELS = Object.freeze({ general: '通用', development: '开发', office: '办公资料', knowledge: '知识管理', '': '完整工具' });
+  const SCENARIO_LABELS = Object.freeze({ general: '通用', development: '开发', office: '办公资料', knowledge: '知识管理', browser: '浏览器', '': '完整工具' });
   const SCENARIO_VALUES = Object.freeze(Object.keys(SCENARIO_OPTION_IDS));
   const scenarioMenu = capsuleMenu({
     buttonId: 'a9-tool-scenario-button',
@@ -9991,7 +10032,7 @@
       clearGlobalError();
       closeDialog(el('conversation-new-dialog'));
       closeDialog(el('a9-mode-dialog'));
-      ['a9-managed-processes', 'a9-template-samples', 'a9-approval-card', 'a9-question-host', 'a9-empty-state', 'viewer-panel'].forEach((id) => { if (el(id)) el(id).hidden = true; });
+      ['a9-managed-processes', 'a9-template-samples', 'a9-approval-card', 'a9-question-host', 'a9-handover', 'a9-empty-state', 'viewer-panel'].forEach((id) => { if (el(id)) el(id).hidden = true; });
       // A9-56（ADR-0324）：本入口的新对话首轮使用 full_access，发送前即在权限标签可见；创建后可照常切换。
       // ADR-0410：完全访问按工作区或对话保存，新对话总是从请求审批开始。
       const modeButton = el('a9-mode-open');
@@ -10377,6 +10418,7 @@
     if (snapshot.pendingApproval || snapshot.agentStatus === 'needs_approval') {
       return { label: '等待批准', kind: 'attention', hint: '执行对话有待批准的操作，请返回执行对话处理；此处不显示也不能处理审批。' };
     }
+    if (snapshot.pendingHandover) return { label: '等待人工接管', kind: 'attention', hint: '返回执行对话继续或取消。' };
     if (snapshot.pendingQuestion || snapshot.agentStatus === 'needs_input') {
       return { label: '等待回答', kind: 'attention', hint: '执行对话在等待你的回答，请返回执行对话处理。' };
     }
@@ -10860,6 +10902,56 @@
     return card;
   }
 
+  function bindBrowserControls() {
+    const section = el('browser-controls');
+    if (!section || typeof api?.a9?.browserControl !== 'function') return;
+    section.hidden = false;
+    const toggle = el('browser-toggle');
+    const close = el('browser-close');
+    const clear = el('browser-clear');
+    const status = el('browser-state');
+    let visible = false;
+    let revision = 0;
+    let clearing = false;
+    let keepReceipt = false;
+    async function update(command) {
+      if (state.browse || clearing) return;
+      const request = ++revision;
+      if (command === 'clear') {
+        clearing = clear.disabled = true;
+        toggle.disabled = close.disabled = true;
+        status.textContent = '登录态清除中…';
+      }
+      try {
+        const response = await api.a9.browserControl(command);
+        if (request !== revision) return;
+        if (!response?.ok) throw new Error('A9_BROWSER_CONTROL_FAILED');
+        visible = response.visible;
+        toggle.textContent = visible ? '隐藏' : '显示';
+        toggle.disabled = close.disabled = !response.open;
+        // A poll can land immediately after a long clear. Leave its receipt
+        // visible for at least one refresh interval.
+        if (command === 'status' && keepReceipt && !response.open) return;
+        status.textContent = command === 'clear' ? '登录态已清除'
+          : !response.open ? '已关闭' : visible ? '已显示' : '后台运行';
+      } catch {
+        if (request === revision) status.textContent = '操作失败';
+      } finally {
+        if (request === revision) keepReceipt = command === 'clear';
+        if (command === 'clear') clearing = clear.disabled = false;
+      }
+    }
+    toggle.addEventListener('click', () => void update(visible ? 'hide' : 'show'));
+    close.addEventListener('click', () => void update('close'));
+    clear.addEventListener('click', () => void update('clear'));
+    const panel = el('inspector-panel-activity');
+    function refresh() {
+      if (currentInspectorTab() === 'activity' && !document.hidden && !panel.hidden && section.getClientRects().length) void update('status');
+    }
+    el('inspector-tab-activity').addEventListener('click', () => void update('status'));
+    root.setInterval(refresh, 3000);
+  }
+
   function bind() {
     if (typeof root.addEventListener === 'function') root.addEventListener('beforeunload', () => {
       state.browseGeneration += 1;
@@ -11162,6 +11254,10 @@
       setButtonBusy(btn, true);
       try { await refreshSnapshot(); } finally { setButtonBusy(btn, false); }
     });
+    bindBrowserControls();
+    for (const action of handoverActions) {
+      el('handover-' + action)?.addEventListener('click', () => decideHandover(action));
+    }
     ['activity-refresh', 'file-activity-refresh'].forEach((id) => el(id).addEventListener('click', () => { void loadConversationEvents(); }));
     el('a9-output-copy').addEventListener('click', copyOutput);
     el('workspace-up').addEventListener('click', () => { const parts = state.explorerPath.split(/[\\/]+/).filter(Boolean); parts.pop(); void refreshWorkspace(parts.join('/')); });

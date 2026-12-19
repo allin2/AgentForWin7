@@ -317,3 +317,4 @@ export {
 export type { A9ShellOutput } from './a9-agent-loop';
 
 export { evidenceKind, type EvidenceKind } from './a9-verification-evidence';
+export * from './a9-browser-tools';

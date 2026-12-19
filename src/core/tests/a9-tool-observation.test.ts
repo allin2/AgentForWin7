@@ -1,4 +1,4 @@
-import { projectObservation } from '../src/a9-tool-observation';
+import { auditSummary, projectObservation } from '../src/a9-tool-observation';
 import { assembleWithinBudget } from '../src/a9-context-budget';
 import type { A9LoopMessage } from '../src';
 
@@ -179,4 +179,17 @@ it('keeps publication, identity and failure facts when folding a large edit', ()
   for (const text of [result.content, result.foldedFact]) {
     expect(JSON.parse(text)).toMatchObject({ published: true, artifactCheck, error: payload.error });
   }
+});
+
+it('H-02 serializes non-error tool observations as compact JSON while keeping envelopes and auditSummary intact', () => {
+  const payload = { ok: true, entries: [{ name: 'a.ts', size: 12 }, { name: 'b.ts', size: 34 }], total: 2 };
+  const obs = projectObservation('list', payload, {}, 16_384);
+  expect(obs.truncated).toBe(false);
+  expect(obs.content).toBe(JSON.stringify(payload));
+  expect(obs.content).not.toContain('\n  ');
+  expect(obs.content.length).toBeLessThan(JSON.stringify(payload, null, 2).length);
+  const envelope = '<untrusted_browser_data>\nhello\n</untrusted_browser_data>';
+  expect(projectObservation('browser_text', { ok: true, data: envelope }, {}, 8192).content)
+    .toBe(JSON.stringify({ ok: true }) + '\n' + envelope);
+  expect(auditSummary(payload, false)).toBe(JSON.stringify(payload, null, 2));
 });
